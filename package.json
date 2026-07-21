@@ -1,0 +1,16 @@
+{
+  "name": "file-searcher",
+  "version": "1.0.0",
+  "description": "高性能文件关键字检索工具",
+  "scripts": {
+    "tauri": "tauri"
+  },
+  "type": "module",
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.11.4"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.11.1",
+    "@tauri-apps/plugin-dialog": "^2"
+  }
+}

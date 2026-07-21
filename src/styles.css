@@ -1,0 +1,422 @@
+/* ============================================================
+   文件关键字检索工具 - 样式表
+   ============================================================
+   这个文件控制页面"长什么样"：
+   - 颜色主题（暗色风格）
+   - 布局（元素怎么排列）
+   - 交互效果（鼠标悬停变色、按钮按下动画）
+   ============================================================ */
+
+/* ============ 第一部分：全局重置 ============ */
+
+/* * 选择器匹配所有元素 */
+* {
+  margin: 0;           /* 去掉所有元素默认的外边距 */
+  padding: 0;          /* 去掉所有元素默认的内边距 */
+  box-sizing: border-box; /* 让 padding 和 border 算在元素宽度内，更方便布局 */
+}
+
+/* ============ 第二部分：CSS 变量（调色盘） ============ */
+
+/* :root 代表文档根元素，在这里定义全局 CSS 变量 */
+/* 这套配色叫 Catppuccin Mocha，一个非常流行的暗色主题 */
+:root {
+  /* ---- 背景色 ---- */
+  --bg-primary: #1e1e2e;    /* 主背景：深紫黑色 */
+  --bg-secondary: #181825;  /* 次背景：更深一点 */
+  --bg-surface: #252536;    /* 卡片/面板背景 */
+  --bg-hover: #313244;      /* 鼠标悬停时的背景 */
+
+  /* ---- 文字颜色 ---- */
+  --text-primary: #cdd6f4;  /* 主文字：浅灰白 */
+  --text-secondary: #a6adc8;/* 次要文字：灰色 */
+  --text-muted: #6c7086;    /* 辅助文字：暗灰色 */
+
+  /* ---- 强调色 ---- */
+  --accent: #89b4fa;        /* 蓝色强调色（搜索按钮、链接） */
+  --accent-hover: #74c7ec;  /* 强调色悬停变亮 */
+  --danger: #f38ba8;        /* 红色警告色（停止按钮） */
+  --danger-hover: #eba0ac;  /* 警告色悬停 */
+  --border: #45475a;        /* 边框颜色 */
+  --highlight: #f9e2af;     /* 黄色高亮（搜索结果中的关键字） */
+  --success: #a6e3a1;       /* 绿色成功色（完成状态） */
+
+  /* ---- 字体 ---- */
+  --font-mono: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
+      /* 等宽字体：用于代码、行号等需要对齐的文字 */
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI',
+               'PingFang SC', 'Microsoft YaHei', sans-serif;
+      /* 无衬线字体：用于正文，好看易读 */
+}
+
+/* ============ 第三部分：全局样式 ============ */
+
+html, body {
+  height: 100%;         /* 填满整个窗口高度 */
+  overflow: hidden;     /* 禁止页面滚动（内部区域自己滚动） */
+}
+
+body {
+  font-family: var(--font-sans);        /* 用好看的无衬线字体 */
+  background: var(--bg-primary);        /* 深色背景 */
+  color: var(--text-primary);           /* 浅色文字 */
+  font-size: 14px;                      /* 基础字号 */
+  line-height: 1.5;                     /* 行高（1.5 倍字号） */
+}
+
+/* ============ 第四部分：页面布局 ============ */
+
+/* #app 是最大的容器，用 Flexbox 纵向排列所有子元素 */
+#app {
+  display: flex;              /* 启用 Flexbox 布局 */
+  flex-direction: column;     /* 子元素纵向排列（从上到下） */
+  height: 100vh;              /* 占满整个视口高度 */
+}
+
+/* ============ 第五部分：顶部工具栏 ============ */
+
+header#toolbar {
+  display: flex;              /* 横向排列标题和按钮 */
+  align-items: center;        /* 垂直居中 */
+  justify-content: space-between; /* 标题在左，按钮在右 */
+  padding: 12px 20px;         /* 上下12px 左右20px 的内边距 */
+  background: var(--bg-secondary);  /* 深色背景 */
+  border-bottom: 1px solid var(--border); /* 底部分隔线 */
+  -webkit-app-region: drag;   /* 允许用户拖拽这个区域来移动窗口 */
+}
+
+header#toolbar h1 {
+  font-size: 18px;
+  font-weight: 600;           /* 半粗体 */
+  color: var(--accent);       /* 蓝色标题 */
+}
+
+/* 工具栏里的操作按钮区域——不允许拖拽 */
+header#toolbar .toolbar-actions {
+  -webkit-app-region: no-drag;
+}
+
+/* ============ 第六部分：按钮样式 ============ */
+
+/* 所有按钮的通用样式 */
+.btn {
+  padding: 8px 18px;          /* 内边距让按钮有呼吸感 */
+  border: none;               /* 去掉默认边框 */
+  border-radius: 6px;         /* 圆角 */
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;            /* 鼠标变手形 */
+  transition: all 0.15s ease; /* 所有变化动画 0.15 秒 */
+  font-family: var(--font-sans);
+}
+
+/* 按钮被按下时的反馈 */
+.btn:active {
+  transform: scale(0.97);     /* 稍微缩小，模拟按下去 */
+}
+
+/* 主要按钮（搜索按钮） */
+.btn-primary {
+  background: var(--accent);          /* 蓝色背景 */
+  color: var(--bg-primary);           /* 深色文字 */
+}
+
+.btn-primary:hover {
+  background: var(--accent-hover);    /* 悬停变亮 */
+}
+
+/* 危险按钮（停止按钮） */
+.btn-danger {
+  background: var(--danger);          /* 红色背景 */
+  color: var(--bg-primary);
+}
+
+.btn-danger:hover {
+  background: var(--danger-hover);
+}
+
+/* 禁用状态的按钮 */
+.btn-danger:disabled {
+  opacity: 0.4;               /* 半透明 */
+  cursor: not-allowed;        /* 鼠标变禁止符号 */
+}
+
+/* 小按钮（浏览按钮） */
+.btn-small {
+  padding: 6px 12px;
+  font-size: 13px;
+  background: var(--bg-surface);      /* 面板背景色 */
+  color: var(--text-primary);
+  border: 1px solid var(--border);    /* 加边框 */
+}
+
+.btn-small:hover {
+  background: var(--bg-hover);
+}
+
+/* ============ 第七部分：搜索面板 ============ */
+
+#search-panel {
+  padding: 16px 20px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+}
+
+/* 搜索输入行：关键字 + 搜索按钮 横向排列 */
+.search-row {
+  display: flex;
+  gap: 12px;                  /* 元素间间距 12px */
+  margin-bottom: 12px;        /* 和下面选项行留空 */
+}
+
+/* 关键字输入框组：占满剩余空间 */
+.search-input-group {
+  flex: 1;                    /* 弹性增长，占满可用宽度 */
+}
+
+/* 输入框上面的小标签 */
+.search-input-group label {
+  display: block;             /* 块级元素，占一行 */
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-bottom: 4px;
+}
+
+.search-input-group input {
+  width: 100%;                /* 输入框填满容器宽度 */
+}
+
+/* 选项行：所有选项横向排列，可以换行 */
+.options-row {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;            /* 空间不够时换行 */
+  align-items: flex-end;      /* 底部对齐 */
+}
+
+.option-group {
+  min-width: 140px;           /* 每个选项组最小宽度 */
+}
+
+.option-group label {
+  display: block;
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-bottom: 4px;
+}
+
+/* 复选框特殊处理：横向排列 */
+.checkbox-group {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  padding-top: 18px;          /* 因为上面有 label 占位，这里对齐 */
+}
+
+.checkbox-group label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.checkbox-group input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent); /* 复选框颜色改为蓝色 */
+}
+
+/* 目录输入框 + 浏览按钮横向排列 */
+.dir-input {
+  display: flex;
+  gap: 8px;
+}
+
+.dir-input input {
+  flex: 1;                    /* 输入框占满剩余空间 */
+}
+
+/* ============ 第八部分：输入框和选择框 ============ */
+
+input[type="text"],
+input[type="number"],
+select {
+  padding: 7px 12px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-family: var(--font-sans);
+  outline: none;              /* 去掉默认的聚焦蓝框 */
+  transition: border-color 0.15s;
+}
+
+/* 聚焦（点击输入框）时边框变蓝 */
+input[type="text"]:focus,
+input[type="number"]:focus,
+select:focus {
+  border-color: var(--accent);
+}
+
+select {
+  cursor: pointer;
+  min-width: 80px;
+}
+
+input[type="number"] {
+  width: 100px;
+}
+
+/* ============ 第九部分：状态栏 ============ */
+
+#status-bar {
+  display: flex;
+  justify-content: space-between;  /* 左右分开 */
+  padding: 8px 20px;
+  background: var(--bg-secondary);
+  font-size: 12px;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border);
+}
+
+#status-stats {
+  color: var(--success);      /* 统计信息用绿色 */
+}
+
+/* ============ 第十部分：结果面板 ============ */
+
+#results-panel {
+  flex: 1;                    /* 占满剩余空间 */
+  overflow: hidden;           /* 超出部分隐藏 */
+  display: flex;
+  flex-direction: column;     /* 表头和列表纵向排列 */
+}
+
+/* 结果表头 */
+#results-header {
+  display: flex;
+  padding: 10px 20px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  text-transform: uppercase;  /* 大写字母 */
+  letter-spacing: 0.5px;     /* 字母间距 */
+}
+
+/* 四列的宽度比例 */
+.col-path { flex: 3; }                   /* 路径列占 3 份 */
+.col-line { flex: 0 0 70px; text-align: center; }  /* 行号固定 70px */
+.col-content { flex: 5; }                /* 内容列占 5 份 */
+.col-size { flex: 0 0 80px; text-align: right; }   /* 大小固定 80px，右对齐 */
+
+/* 结果列表容器——可以滚动 */
+#results-list {
+  flex: 1;
+  overflow-y: auto;           /* 纵向超出时显示滚动条 */
+  padding: 0;
+}
+
+/* 占位文字（"输入关键字开始搜索..."） */
+#results-list .placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 200px;
+  color: var(--text-muted);
+  font-size: 15px;
+}
+
+/* ============ 第十一部分：搜索结果条目 ============ */
+
+/* 每条结果都是一个横向的行 */
+.result-item {
+  display: flex;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  cursor: pointer;            /* 可点击 */
+  transition: background 0.1s;
+}
+
+/* 鼠标悬停时背景变亮 */
+.result-item:hover {
+  background: var(--bg-hover);
+}
+
+/* 文件路径：蓝色，超出显示省略号 */
+.result-item .col-path {
+  color: var(--accent);
+  overflow: hidden;
+  text-overflow: ellipsis;    /* 超出时显示 ... */
+  white-space: nowrap;        /* 不换行 */
+}
+
+/* 行号：黄色等宽字体 */
+.result-item .col-line {
+  color: var(--highlight);
+  font-family: var(--font-mono);
+  text-align: center;
+}
+
+/* 匹配内容 */
+.result-item .col-content {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+/* 高亮标记（<mark> 标签） */
+.result-item .col-content mark {
+  background: rgba(249, 226, 175, 0.3); /* 半透明黄色背景 */
+  color: var(--highlight);              /* 黄色文字 */
+  border-radius: 2px;
+  padding: 0 2px;
+}
+
+/* 文件大小 */
+.result-item .col-size {
+  color: var(--text-muted);
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+/* ============ 第十二部分：自定义滚动条 ============ */
+
+/* 滚动条整体宽度 */
+#results-list::-webkit-scrollbar {
+  width: 8px;
+}
+
+/* 滚动条轨道 */
+#results-list::-webkit-scrollbar-track {
+  background: var(--bg-primary);
+}
+
+/* 滚动条滑块 */
+#results-list::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 4px;
+}
+
+/* 滚动条滑块悬停 */
+#results-list::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+/* ============ 第十三部分：底部 ============ */
+
+footer#footer {
+  padding: 6px 20px;
+  background: var(--bg-secondary);
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-muted);
+  text-align: center;
+}

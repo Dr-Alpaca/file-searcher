@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<!-- ============================================================
+     文件关键字检索工具 - 前端主页面
+     ============================================================
+     这是用户看到的完整界面，用 HTML 定义了页面的"骨架"。
+     所有的"零件"（输入框、按钮、列表）都在这里定义。
+     ============================================================ -->
+
+<html lang="zh-CN">
+<head>
+  <!-- 字符编码：告诉浏览器用 UTF-8 解析，支持中文 -->
+  <meta charset="UTF-8" />
+
+  <!-- 视口设置：让页面在普通屏幕和高 DPI 屏幕上都清晰 -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+  <!-- 浏览器标签页上显示的标题 -->
+  <title>文件关键字检索工具</title>
+
+  <!-- 引入样式表（CSS 文件），负责页面好不好看 -->
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- ==========================================================
+       #app 是页面的最外层容器
+       CSS 用了 Flexbox 布局，让页面填满整个窗口
+       ========================================================== -->
+  <div id="app">
+
+    <!-- ============== 顶部工具栏 ============== -->
+    <!-- header 是语义化标签，表示"页眉" -->
+    <header id="toolbar">
+      <!-- 标题：显示在窗口左上角 -->
+      <h1>🔍 文件关键字检索</h1>
+      <div class="toolbar-actions">
+        <!-- 停止按钮：搜索时启用，平时禁用 -->
+        <!-- disabled 属性让它一开始是灰色不可点击的 -->
+        <button id="btn-stop" class="btn btn-danger" disabled>
+          ⏹ 停止
+        </button>
+      </div>
+    </header>
+
+    <!-- ============== 搜索配置面板 ============== -->
+    <!-- section 是语义化标签，表示"一块区域" -->
+    <section id="search-panel">
+
+      <!-- 第一行：关键字输入 + 搜索按钮 -->
+      <div class="search-row">
+        <!-- 关键字输入组 -->
+        <div class="search-input-group">
+          <!-- label 的 for 属性关联 input 的 id -->
+          <!-- 点击"关键字"文字，输入框会自动获得焦点 -->
+          <label for="input-keyword">关键字</label>
+          <input type="text" id="input-keyword" placeholder="输入搜索关键字..." />
+        </div>
+        <!-- 搜索按钮：主要操作，蓝色醒目 -->
+        <button id="btn-search" class="btn btn-primary">🔎 搜索</button>
+      </div>
+
+      <!-- 第二行：各种配置选项 -->
+      <div class="options-row">
+        <!-- 搜索目录 -->
+        <div class="option-group">
+          <label for="input-root">搜索目录</label>
+          <div class="dir-input">
+            <!-- 文本输入框：可以手动输入路径 -->
+            <input type="text" id="input-root" placeholder="选择或输入目录路径..." />
+            <!-- 浏览按钮：打开系统文件夹选择器 -->
+            <button id="btn-browse" class="btn btn-small">📁 浏览</button>
+          </div>
+        </div>
+
+        <!-- 文件类型过滤 -->
+        <div class="option-group">
+          <label for="input-ext">文件类型过滤</label>
+          <input type="text" id="input-ext" placeholder="如: txt,md,rs (留空=全部)" />
+        </div>
+
+        <!-- 复选框：正则模式和大小写 -->
+        <div class="option-group checkbox-group">
+          <label>
+            <input type="checkbox" id="chk-regex" />
+            正则模式
+          </label>
+          <label>
+            <input type="checkbox" id="chk-case" />
+            区分大小写
+          </label>
+        </div>
+
+        <!-- 搜索深度选择 -->
+        <div class="option-group">
+          <label for="input-max-depth">最大深度</label>
+          <select id="input-max-depth">
+            <option value="0">不限</option>
+            <option value="1">1层</option>
+            <!-- selected 表示默认选中 3 层 -->
+            <option value="3" selected>3层</option>
+            <option value="5">5层</option>
+            <option value="10">10层</option>
+          </select>
+        </div>
+
+        <!-- 最大文件大小 -->
+        <div class="option-group">
+          <label for="input-max-size">最大文件 (MB)</label>
+          <!-- min="0" max="1000" 限制输入范围 -->
+          <input type="number" id="input-max-size" value="10" min="0" max="1000" />
+        </div>
+      </div>
+    </section>
+
+    <!-- ============== 状态栏 ============== -->
+    <!-- 显示搜索状态和统计信息 -->
+    <section id="status-bar">
+      <!-- 左侧：状态文字（"就绪" / "搜索中..." / "搜索完成"） -->
+      <span id="status-text">就绪</span>
+      <!-- 右侧：统计数据（"找到 42 条匹配"） -->
+      <span id="status-stats"></span>
+    </section>
+
+    <!-- ============== 搜索结果面板 ============== -->
+    <!-- 这是页面的主体部分，占据大部分空间 -->
+    <section id="results-panel">
+
+      <!-- 表头：显示列名 -->
+      <div id="results-header">
+        <span class="col-path">文件路径</span>
+        <span class="col-line">行号</span>
+        <span class="col-content">匹配内容</span>
+        <span class="col-size">大小</span>
+      </div>
+
+      <!-- 结果列表：动态填充，搜索完成后 JS 会把结果放这里 -->
+      <div id="results-list">
+        <!-- 占位文字：还没搜索时显示 -->
+        <div class="placeholder">输入关键字开始搜索...</div>
+      </div>
+    </section>
+
+    <!-- ============== 底部信息栏 ============== -->
+    <footer id="footer">
+      <span id="footer-info">File Searcher v0.1.0 | Rust + Tauri</span>
+    </footer>
+  </div>
+
+  <!-- 引入 JavaScript 文件 -->
+  <!-- type="module" 表示这是一个 ES 模块，可以用 import 语法 -->
+  <script type="module" src="main.js"></script>
+
+  <!-- 诊断脚本：如果 main.js 加载失败，这里会显示提示 -->
+  <script>
+    window.addEventListener('error', function(e) {
+      var bar = document.getElementById('status-text');
+      if (bar) bar.textContent = '❌ JS加载错误: ' + (e.message || '未知');
+    });
+  </script>
+</body>
+</html>

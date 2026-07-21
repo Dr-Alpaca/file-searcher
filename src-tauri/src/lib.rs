@@ -1,0 +1,449 @@
+// ============================================================
+// 文件关键字检索工具 - Rust 后端核心代码
+// ============================================================
+// 这个文件是程序的大脑，负责：
+// 1. 遍历用户指定的目录
+// 2. 找到所有文本文件
+// 3. 搜索文件中匹配关键字的行
+// 4. 把结果返回给前端界面
+// ============================================================
+
+// --- 引入外部依赖（相当于 import）---
+use regex::Regex;               // 正则表达式引擎
+use serde::Serialize;           // 序列化 trait，让 Rust 结构体能转成 JSON
+use std::fs::File;              // 文件操作
+use std::io::{BufRead, BufReader}; // 缓冲读取文件（高效！）
+use std::path::Path;            // 跨平台路径处理
+use tauri;                      // Tauri 框架
+use tauri::Emitter;             // 提供 emit() 方法，用于向前端发送事件
+use walkdir::WalkDir;           // 目录遍历库
+
+// ============================================================
+// 第一部分：数据结构定义
+// ============================================================
+
+/// 搜索结果中的一条记录
+/// #[derive(...)] 是 Rust 的"自动实现"魔法
+/// - Debug: 可以打印调试
+/// - Serialize: 可以转成 JSON 发给前端
+/// - Clone: 可以复制
+#[derive(Debug, Serialize, Clone)]
+pub struct SearchResult {
+    /// 文件的完整路径（如 D:/projects/main.rs）
+    pub path: String,
+
+    /// 纯文件名（如 main.rs）
+    pub filename: String,
+
+    /// 匹配在第几行（从 1 开始计数）
+    pub line_number: usize,
+
+    /// 匹配的那一行的文本内容
+    pub line_content: String,
+
+    /// 文件大小（单位：字节）
+    pub file_size: u64,
+
+    /// 最后修改时间（Unix 时间戳，秒）
+    /// 比如 1690123456 表示 2023年7月23日
+    pub modified: u64,
+}
+
+/// 搜索配置 —— 从前端 JavaScript 传过来的参数
+/// 注意这里用的是 serde::Deserialize（反序列化），
+/// 因为数据是从 JSON 转成 Rust 结构体
+#[derive(Debug, serde::Deserialize)]
+pub struct SearchConfig {
+    /// 要搜索的关键字（比如 "hello" 或正则 "hel+o"）
+    pub keyword: String,
+
+    /// 从哪个目录开始搜索（比如 "D:/projects"）
+    pub root_dir: String,
+
+    /// 是否把 keyword 当作正则表达式来用
+    pub use_regex: bool,
+
+    /// 是否区分大小写
+    pub case_sensitive: bool,
+
+    /// 只搜索哪些扩展名（逗号分隔，空字符串 = 全部）
+    /// 比如 "txt,rs,md" 表示只搜这三种文件
+    pub file_extensions: String,
+
+    /// 跳过超过这个大小的文件（单位 MB，0 = 不限）
+    pub max_file_size_mb: u64,
+
+    /// 最多返回多少条结果（0 = 不限）
+    pub max_results: usize,
+
+    /// 搜索目录深度（0 = 不限）
+    /// 比如 1 只搜当前目录，3 搜到第三层子目录
+    pub max_depth: usize,
+}
+
+/// 搜索完成后的统计信息
+#[derive(Debug, Serialize, Clone)]
+pub struct SearchStats {
+    /// 搜索了多少个文件
+    pub files_searched: u64,
+
+    /// 找到了多少条匹配
+    pub matches_found: u64,
+
+    /// 花了多少毫秒
+    pub elapsed_ms: u64,
+}
+
+/// 搜索进度 —— 实时发送给前端的进度信息
+/// 这样界面上能显示"正在搜 xxx 文件"
+#[derive(Debug, Serialize, Clone)]
+pub struct SearchProgress {
+    /// 当前正在搜索的文件路径
+    pub current_file: String,
+
+    /// 已经搜了多少个文件
+    pub files_searched: u64,
+}
+
+// 这个目前没用到，可以删掉，先留着占位
+static mut LAST_CONFIG: Option<String> = None;
+
+// ============================================================
+// 第二部分：判断文件是否为文本文件
+// ============================================================
+
+/// 判断一个文件是不是文本文件
+///
+/// 为什么要这个函数？
+/// 我们不能搜索 .exe、.jpg、.zip 这类二进制文件，
+/// 否则会搜出乱码，而且浪费性能。
+///
+/// 判断方法分两步：
+/// 1. 先看扩展名（.txt、.rs、.md 等 40+ 种常见文本格式）
+/// 2. 如果扩展名不在白名单里，读前 512 字节检测有没有空字节（\0）
+///    二进制文件通常有很多 \0，文本文件几乎没有
+fn is_text_file(path: &Path) -> bool {
+    // ---- 第一步：扩展名白名单检查 ----
+    // 获取文件扩展名（比如 main.rs 的扩展名是 "rs"）
+    if let Some(ext) = path.extension() {
+        // to_string_lossy() 处理非 UTF-8 文件名时不会崩溃
+        let ext = ext.to_string_lossy().to_lowercase();
+
+        // match 是 Rust 的模式匹配，类似 switch 的超级增强版
+        // | 表示"或"，这一行就列出了 40+ 种文本格式
+        match ext.as_str() {
+            // 文档类
+            "txt" | "md" | "log" | "csv" | "tsv"
+            // 网页类
+            | "html" | "htm" | "css" | "js" | "ts" | "jsx" | "tsx" | "vue" | "svelte" | "astro"
+            // 数据配置类
+            | "json" | "xml" | "yaml" | "yml" | "toml" | "ini" | "cfg" | "conf"
+            | "properties" | "env" | "lock"
+            // 编程语言
+            | "py" | "rs" | "go" | "java" | "c" | "cpp" | "h" | "hpp" | "cs"
+            | "php" | "rb" | "pl" | "sh" | "bat" | "ps1" | "sql" | "r" | "swift"
+            | "kt" | "scala" | "dart"
+            // 其他
+            | "gitignore" | "dockerfile" | "makefile" | "cmake" | "gradle"
+            | "lst" => return true,
+
+            // 不在白名单里的扩展名，继续往下走
+            _ => {}
+        }
+    }
+
+    // ---- 第二步：启发式检测（读文件内容判断）----
+    // 尝试打开文件
+    if let Ok(mut f) = File::open(path) {
+        use std::io::Read;
+
+        // 准备一个 512 字节的缓冲区
+        let mut buf = [0u8; 512];
+
+        // 尝试读取前 512 个字节
+        if let Ok(n) = f.read(&mut buf) {
+            // 文件为空 → 不是文本文件（没什么好搜的）
+            if n == 0 {
+                return false;
+            }
+
+            // 统计前 n 个字节中空字节（值为 0）的个数
+            // 二进制文件里 \0 很常见，文本文件几乎不会出现
+            let null_count = buf[..n].iter().filter(|&&b| b == 0).count();
+
+            // 如果空字节比例小于 1%，认为是文本文件
+            // 这个阈值经过实践检验，效果很好
+            return (null_count as f64 / n as f64) < 0.01;
+        }
+    }
+
+    // 文件打不开或者判断不了 → 保守起见，不算文本文件
+    false
+}
+
+// ============================================================
+// 第三部分：核心搜索函数
+// ============================================================
+
+/// 执行搜索的主函数
+///
+/// #[tauri::command] 是 Tauri 的注解
+/// 被它标记的函数可以被前端 JavaScript 直接调用！
+/// 比如前端可以写：invoke('search_files', { config: {...} })
+#[tauri::command]
+fn search_files(
+    // app_handle 是 Tauri 的"应用句柄"
+    // 用它来向前端发送进度事件
+    app_handle: tauri::AppHandle,
+
+    // 搜索配置，从前端传过来
+    config: SearchConfig,
+) -> Result<Vec<SearchResult>, String> {
+    // ---- 计时开始 ----
+    // Instant::now() 获取当前时间，用于计算搜索耗时
+    let start = std::time::Instant::now();
+
+    // 存放搜索结果的动态数组（Vec = vector = 可变数组）
+    let mut results: Vec<SearchResult> = Vec::new();
+
+    // 统计搜了多少个文件
+    let mut files_searched: u64 = 0;
+
+    // ---- 第一步：编译匹配模式 ----
+    // Box<dyn Fn(&str) -> bool + Send + Sync> 的意思是：
+    // 一个"函数指针"，接收字符串返回布尔值
+    // Send: 可以在线程间传递
+    // Sync: 可以在多线程中共享
+    //
+    // 这样做的目的是：不管用哪种匹配方式（正则、大小写敏感等），
+    // 最终都用同一个 pattern() 函数去匹配，代码更统一
+    let pattern: Box<dyn Fn(&str) -> bool + Send + Sync> = if config.use_regex {
+        // ---- 模式1：正则表达式匹配 ----
+        // Regex::new() 编译正则表达式
+        // map_err() 把编译错误转成字符串返回
+        // ? 是 Rust 的错误传播语法：如果出错，直接 return Err(...)
+        let re = Regex::new(&config.keyword)
+            .map_err(|e| format!("正则表达式错误: {}", e))?;
+
+        // 返回一个闭包（匿名函数），调用 re.is_match() 判断是否匹配
+        // move 关键字把 re 的所有权移进闭包
+        Box::new(move |line: &str| re.is_match(line))
+    } else if config.case_sensitive {
+        // ---- 模式2：区分大小写的普通文本匹配 ----
+        let kw = config.keyword.clone();
+        // 用 String::contains() 判断是否包含关键字
+        Box::new(move |line: &str| line.contains(&kw))
+    } else {
+        // ---- 模式3：不区分大小写的普通文本匹配（默认） ----
+        // 把关键字和行都转成小写再比较
+        let kw = config.keyword.to_lowercase();
+        Box::new(move |line: &str| line.to_lowercase().contains(&kw))
+    };
+
+    // ---- 第二步：解析文件扩展名过滤 ----
+    // 把用户输入的 "txt,rs,md" 转成 ["txt", "rs", "md"]
+    // 如果用户没填，extensions 就是空的 Vec
+    let extensions: Vec<String> = if config.file_extensions.is_empty() {
+        Vec::new()
+    } else {
+        config.file_extensions
+            .split(',')                    // 按逗号分割
+            .map(|s| s.trim()              // 去掉前后空格
+                 .trim_start_matches('.')  // 去掉开头的点（用户可能写 ".rs" 或 "rs"）
+                 .to_lowercase())          // 统一转小写
+            .collect()                     // 收集成 Vec
+    };
+
+    // ---- 第三步：解析深度限制 ----
+    // max_depth = 0 表示不限，用 usize::MAX 表示"无限大"
+    let max_depth = if config.max_depth == 0 {
+        usize::MAX
+    } else {
+        config.max_depth
+    };
+
+    // ---- 第四步：解析文件大小限制 ----
+    // max_file_size_mb = 0 表示不限，用 u64::MAX
+    // 否则把 MB 转成字节（1MB = 1024*1024 字节）
+    let max_file_size = if config.max_file_size_mb == 0 {
+        u64::MAX
+    } else {
+        config.max_file_size_mb * 1024 * 1024
+    };
+
+    // ---- 第五步：遍历目录 ----
+    // WalkDir 会递归遍历指定目录下的所有文件和子目录
+    // 就像在文件管理器里一层层点开文件夹一样
+    let walker = WalkDir::new(&config.root_dir)
+        .max_depth(max_depth)      // 限制遍历深度
+        .follow_links(false)       // 不跟随符号链接（避免死循环）
+        .into_iter();              // 转成迭代器（可以逐条处理）
+
+    // filter_entry 可以在遍历时"过滤"掉不需要的条目
+    // 遍历过程中，每遇到一个文件/目录都会调用这个闭包
+    for entry in walker.filter_entry(|e| {
+        // 跳过隐藏目录（以 . 开头的，比如 .git、.vscode）
+        // 隐藏目录通常包含不需要搜索的文件
+        let file_name = e.file_name().to_string_lossy();
+        !file_name.starts_with('.')
+    }) {
+        // 处理可能的错误（比如权限不足无法访问）
+        // 遇到错误就跳过，不中断整个搜索
+        let entry = match entry {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+
+        // 只处理文件，跳过目录
+        // entry.file_type() 判断是文件还是文件夹
+        if !entry.file_type().is_file() {
+            continue;
+        }
+
+        let path = entry.path();
+
+        // 获取文件大小（元数据）
+        let file_size = match entry.metadata() {
+            Ok(m) => m.len(),
+            Err(_) => continue,
+        };
+
+        // ---- 大小过滤 ----
+        // 如果文件超过用户设定的最大值，跳过
+        if file_size > max_file_size {
+            continue;
+        }
+
+        // ---- 扩展名过滤 ----
+        // 如果用户指定了扩展名过滤，检查文件扩展名是否在列表里
+        if !extensions.is_empty() {
+            if let Some(ext) = path.extension() {
+                let ext = ext.to_string_lossy().to_lowercase();
+                if !extensions.contains(&ext) {
+                    continue; // 扩展名不匹配，跳过
+                }
+            } else {
+                continue; // 没有扩展名，跳过
+            }
+        }
+
+        // ---- 文本文件检测 ----
+        // 跳过非文本文件（二进制文件、图片等）
+        if !is_text_file(path) {
+            continue;
+        }
+
+        // ---- 到这里，这个文件就是要搜索的目标了 ----
+        files_searched += 1;
+
+        // ---- 发送进度到前端 ----
+        // 每搜一个文件就通知前端一次
+        // 前端收到后会更新状态栏文字
+        let _ = app_handle.emit(
+            "search-progress",   // 事件名称（前端用这个名称监听）
+            SearchProgress {
+                current_file: path.to_string_lossy().to_string(),
+                files_searched,
+            },
+        );
+
+        // ---- 打开文件并逐行搜索 ----
+        let file = match File::open(path) {
+            Ok(f) => f,
+            Err(_) => continue, // 打不开就跳过（比如被占用）
+        };
+
+        // BufReader 是"缓冲读取器"
+        // 它一次性读取一大块到内存，再逐行返回
+        // 比逐字节读取快几百倍！
+        let reader = BufReader::new(file);
+
+        // 预取一些后面会用到的信息
+        let path_str = path.to_string_lossy().to_string();
+        let filename = path.file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+
+        // 获取文件修改时间，转成 Unix 时间戳（秒）
+        let modified = entry.metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+
+        // ---- 逐行匹配 ----
+        // reader.lines() 返回一个迭代器，每次返回一行
+        // enumerate() 给每行加一个序号（0, 1, 2, ...）
+        for (line_num, line) in reader.lines().enumerate() {
+            // 处理可能的解码错误（非 UTF-8 字符）
+            // 如果一行读不出来，直接跳出这个文件
+            let line = match line {
+                Ok(l) => l,
+                Err(_) => break,
+            };
+
+            // 用之前编译好的 pattern 函数判断这行是否匹配
+            if pattern(&line) {
+                // 匹配成功！保存到结果列表
+                results.push(SearchResult {
+                    path: path_str.clone(),
+                    filename: filename.clone(),
+                    line_number: line_num + 1,  // 行号从 1 开始
+                    line_content: line,
+                    file_size,
+                    modified,
+                });
+
+                // ---- 检查是否达到结果数量上限 ----
+                // 如果用户设了 max_results，达到上限就提前结束
+                if config.max_results > 0 && results.len() >= config.max_results {
+                    let elapsed = start.elapsed().as_millis() as u64;
+                    // 发送完成事件
+                    let _ = app_handle.emit("search-complete", SearchStats {
+                        files_searched,
+                        matches_found: results.len() as u64,
+                        elapsed_ms: elapsed,
+                    });
+                    return Ok(results);
+                }
+            }
+        }
+    }
+
+    // ---- 搜索完成，返回结果 ----
+    let elapsed = start.elapsed().as_millis() as u64;
+    let _ = app_handle.emit("search-complete", SearchStats {
+        files_searched,
+        matches_found: results.len() as u64,
+        elapsed_ms: elapsed,
+    });
+
+    // Ok 表示成功，包裹着结果列表
+    // 这个 Vec<SearchResult> 会被自动序列化成 JSON 发给前端
+    Ok(results)
+}
+
+// ============================================================
+// 第四部分：程序入口
+// ============================================================
+
+/// Tauri 应用的入口点
+///
+/// 这里的流程：
+/// 1. 创建一个 Tauri 应用构建器
+/// 2. 注册对话框插件（用于"浏览文件夹"功能）
+/// 3. 注册 search_files 命令（让前端能调用它）
+/// 4. 运行应用
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        // 注册插件：系统对话框（浏览文件夹时使用）
+        .plugin(tauri_plugin_dialog::init())
+        // 注册命令：把 search_files 函数暴露给前端
+        .invoke_handler(tauri::generate_handler![search_files])
+        // 加载配置并运行
+        .run(tauri::generate_context!())
+        // 如果出错，直接崩溃并显示错误信息
+        .expect("启动程序时出错");
+}
