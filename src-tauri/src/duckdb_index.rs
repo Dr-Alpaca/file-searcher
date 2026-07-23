@@ -1,0 +1,956 @@
+// ============================================================
+// DuckDB 持久化索引模块
+// ============================================================
+// 这个模块负责：
+// 1. 将 Excel 文件内容提取到 DuckDB 数据库（持久化索引）
+// 2. 通过 SQL 查询实现超快速关键字搜索
+// 3. 缓存失效检测和增量更新
+// 4. 搜索时优先使用 DuckDB，不可用时回退 calamine
+// ============================================================
+
+use serde::Serialize;
+use std::collections::HashMap;
+use tauri::Emitter;
+
+use crate::excel_search::{self, AssociativeMatchResult, ExcelSearchResult};
+
+// ============================================================
+// 数据结构
+// ============================================================
+
+/// 索引构建统计信息
+#[derive(Debug, Serialize, Clone)]
+pub struct IndexBuildStats {
+    pub files_scanned: u64,
+    pub files_indexed: u64,
+    pub files_skipped: u64,
+    pub files_removed: u64,
+    pub total_cells: u64,
+    pub elapsed_ms: u64,
+}
+
+/// 索引状态检查结果
+#[derive(Debug, Serialize, Clone)]
+pub struct IndexStatus {
+    pub exists: bool,
+    pub total_files_indexed: u64,
+    pub stale_files: u64,
+    pub missing_files: u64,
+    pub deleted_files: u64,
+}
+
+// ============================================================
+// 数据库连接与 Schema 管理
+// ============================================================
+
+/// 打开或创建 DuckDB 索引数据库，自动初始化 Schema
+pub fn open_index(db_path: &str) -> Result<duckdb::Connection, String> {
+    let conn = duckdb::Connection::open(db_path).map_err(|e| format!("无法打开 DuckDB 数据库: {}", e))?;
+    init_schema(&conn)?;
+    Ok(conn)
+}
+
+/// 检查索引数据库文件是否存在
+pub fn index_exists(db_path: &str) -> bool {
+    std::path::Path::new(db_path).exists()
+}
+
+/// 初始化数据库 Schema（建表、建索引）
+fn init_schema(conn: &duckdb::Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS indexed_files (
+            file_path TEXT PRIMARY KEY,
+            file_name TEXT NOT NULL,
+            file_size BIGINT,
+            modified BIGINT NOT NULL,
+            indexed_at BIGINT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS cells (
+            file_path TEXT NOT NULL,
+            file_name TEXT NOT NULL,
+            sheet_name TEXT NOT NULL,
+            row_number INTEGER NOT NULL,
+            col_name TEXT NOT NULL,
+            col_value TEXT,
+            file_size BIGINT,
+            modified BIGINT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_cells_value ON cells(col_value);
+        CREATE INDEX IF NOT EXISTS idx_cells_file_path ON cells(file_path);
+        CREATE INDEX IF NOT EXISTS idx_cells_file_sheet ON cells(file_path, sheet_name);
+        ",
+    )
+    .map_err(|e| format!("初始化 Schema 失败: {}", e))?;
+
+    Ok(())
+}
+
+// ============================================================
+// 索引构建
+// ============================================================
+
+/// 全量构建索引：扫描所有目录，解析 xlsx 文件，写入 DuckDB
+pub fn build_index(
+    app_handle: &tauri::AppHandle,
+    db_path: &str,
+    root_dirs: &[String],
+) -> Result<IndexBuildStats, String> {
+    use walkdir::WalkDir;
+
+    let start = std::time::Instant::now();
+    let conn = open_index(db_path)?;
+
+    // 清空旧数据
+    conn.execute_batch("DELETE FROM cells; DELETE FROM indexed_files;")
+        .map_err(|e| format!("清空旧索引失败: {}", e))?;
+
+    let mut files_indexed: u64 = 0;
+    let mut total_cells: u64 = 0;
+
+    // 收集所有目录中的 Excel 文件路径
+    let mut all_paths = Vec::new();
+    for root_dir in root_dirs {
+        for entry in WalkDir::new(root_dir)
+            .max_depth(10)
+            .follow_links(false)
+            .into_iter()
+            .filter_map(|e| e.ok())
+        {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let path = entry.path();
+            if path
+                .file_name()
+                .map(|n| n.to_string_lossy().starts_with('~'))
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            if excel_search::is_excel_file(path) {
+                all_paths.push(path.to_path_buf());
+            }
+        }
+    }
+
+    let files_scanned = all_paths.len() as u64;
+
+    // 逐个索引文件
+    for (i, path) in all_paths.iter().enumerate() {
+        let _ = app_handle.emit(
+            "excel-progress",
+            excel_search::ExcelSearchProgress {
+                current_file: path.to_string_lossy().to_string(),
+                files_scanned: (i + 1) as u64,
+                stage: format!("正在构建索引 ({}/{})...", i + 1, files_scanned),
+            },
+        );
+
+        match index_single_file(&conn, path) {
+            Ok(cells) => {
+                total_cells += cells;
+                files_indexed += 1;
+            }
+            Err(e) => {
+                let _ = app_handle.emit(
+                    "excel-progress",
+                    excel_search::ExcelSearchProgress {
+                        current_file: format!("警告: {} - {}", path.display(), e),
+                        files_scanned: (i + 1) as u64,
+                        stage: format!("跳过错误文件 ({}/{})", i + 1, files_scanned),
+                    },
+                );
+            }
+        }
+    }
+
+    let elapsed = start.elapsed().as_millis() as u64;
+
+    Ok(IndexBuildStats {
+        files_scanned,
+        files_indexed,
+        files_skipped: files_scanned - files_indexed,
+        files_removed: 0,
+        total_cells,
+        elapsed_ms: elapsed,
+    })
+}
+
+/// 增量更新索引：只处理新增、修改和删除的文件
+pub fn update_index(
+    app_handle: &tauri::AppHandle,
+    db_path: &str,
+    root_dirs: &[String],
+) -> Result<IndexBuildStats, String> {
+    use std::time::UNIX_EPOCH;
+    use walkdir::WalkDir;
+
+    let start = std::time::Instant::now();
+    let conn = open_index(db_path)?;
+
+    // 1. 获取已索引的文件信息
+    let mut stmt = conn
+        .prepare("SELECT file_path, modified FROM indexed_files")
+        .map_err(|e| format!("查询索引文件列表失败: {}", e))?;
+
+    let indexed: HashMap<String, u64> = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)? as u64,
+            ))
+        })
+        .map_err(|e| format!("读取索引文件列表失败: {}", e))?
+        .filter_map(|r| r.ok())
+        .collect();
+
+    // 2. 遍历磁盘，收集当前文件
+    let mut disk_files: HashMap<String, (u64, std::path::PathBuf)> = HashMap::new();
+    for root_dir in root_dirs {
+        for entry in WalkDir::new(root_dir)
+            .max_depth(10)
+            .follow_links(false)
+            .into_iter()
+            .filter_map(|e| e.ok())
+        {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let path = entry.path();
+            let path_str = path.to_string_lossy().to_string();
+            if path
+                .file_name()
+                .map(|n| n.to_string_lossy().starts_with('~'))
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            if !excel_search::is_excel_file(path) {
+                continue;
+            }
+            let modified = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            disk_files.insert(path_str, (modified, path.to_path_buf()));
+        }
+    }
+
+    let files_scanned = disk_files.len() as u64;
+    let mut files_indexed: u64 = 0;
+    let mut files_skipped: u64 = 0;
+    let mut files_removed: u64 = 0;
+    let mut total_cells: u64 = 0;
+
+    // 3. 处理新文件或修改过的文件
+    for (path_str, (disk_mod, disk_path)) in &disk_files {
+        match indexed.get(path_str) {
+            Some(idx_mod) if idx_mod == disk_mod => {
+                files_skipped += 1; // 未变化，跳过
+            }
+            _ => {
+                // 新增或修改过的文件，重新索引
+                match index_single_file(&conn, disk_path) {
+                    Ok(cells) => {
+                        total_cells += cells;
+                        files_indexed += 1;
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+    }
+
+    // 4. 删除已不存在于磁盘的文件
+    for path_str in indexed.keys() {
+        if !disk_files.contains_key(path_str) {
+            if remove_file_from_index(&conn, path_str).is_ok() {
+                files_removed += 1;
+            }
+        }
+    }
+
+    let elapsed = start.elapsed().as_millis() as u64;
+
+    let _ = app_handle.emit(
+        "excel-progress",
+        excel_search::ExcelSearchProgress {
+            current_file: String::new(),
+            files_scanned,
+            stage: format!(
+                "索引更新完成: {} 新增/更新, {} 跳过, {} 移除",
+                files_indexed, files_skipped, files_removed
+            ),
+        },
+    );
+
+    Ok(IndexBuildStats {
+        files_scanned,
+        files_indexed,
+        files_skipped,
+        files_removed,
+        total_cells,
+        elapsed_ms: elapsed,
+    })
+}
+
+/// 索引单个 Excel 文件：用 calamine 解析，批量写入 DuckDB
+fn index_single_file(
+    conn: &duckdb::Connection,
+    path: &std::path::Path,
+) -> Result<u64, String> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let excel = excel_search::read_excel_file(path)?;
+    let file_size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let modified = std::fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+
+    // 用事务包裹批量写入，大幅加速
+    conn.execute_batch("BEGIN TRANSACTION;")
+        .map_err(|e| format!("开始事务失败: {}", e))?;
+
+    conn.execute(
+        "DELETE FROM cells WHERE file_path = ?1",
+        duckdb::params![excel.path],
+    )
+    .map_err(|e| format!("删除旧数据失败: {}", e))?;
+    conn.execute(
+        "DELETE FROM indexed_files WHERE file_path = ?1",
+        duckdb::params![excel.path],
+    )
+    .map_err(|e| format!("删除旧索引记录失败: {}", e))?;
+
+    conn.execute(
+        "INSERT INTO indexed_files VALUES (?1, ?2, ?3, ?4, ?5)",
+        duckdb::params![excel.path, excel.filename, file_size as i64, modified as i64, now as i64],
+    )
+    .map_err(|e| format!("插入文件元数据失败: {}", e))?;
+
+    let mut stmt = conn
+        .prepare(
+            "INSERT INTO cells VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        )
+        .map_err(|e| format!("准备插入语句失败: {}", e))?;
+
+    let mut cell_count: u64 = 0;
+
+    for sheet in &excel.sheets {
+        for (row_idx, row) in sheet.rows.iter().enumerate() {
+            for (col_name, col_value) in row.iter() {
+                stmt.execute(duckdb::params![
+                    excel.path,
+                    excel.filename,
+                    sheet.sheet_name,
+                    (row_idx + 2) as i32,
+                    col_name,
+                    col_value,
+                    file_size as i64,
+                    modified as i64,
+                ])
+                .map_err(|e| format!("插入单元格失败: {}", e))?;
+                cell_count += 1;
+            }
+        }
+    }
+
+    conn.execute_batch("COMMIT;")
+        .map_err(|e| format!("提交事务失败: {}", e))?;
+
+    Ok(cell_count)
+}
+
+/// 从索引中删除一个文件的所有数据
+fn remove_file_from_index(conn: &duckdb::Connection, file_path: &str) -> Result<(), String> {
+    conn.execute("DELETE FROM cells WHERE file_path = ?1", duckdb::params![file_path])
+        .map_err(|e| format!("删除文件单元格数据失败: {}", e))?;
+    conn.execute(
+        "DELETE FROM indexed_files WHERE file_path = ?1",
+        duckdb::params![file_path],
+    )
+    .map_err(|e| format!("删除文件索引记录失败: {}", e))?;
+    Ok(())
+}
+
+// ============================================================
+// 缓存失效检测
+// ============================================================
+
+/// 检查索引状态：对比磁盘文件和索引记录
+pub fn check_index_status(db_path: &str, root_dirs: &[String]) -> Result<IndexStatus, String> {
+    use std::time::UNIX_EPOCH;
+    use walkdir::WalkDir;
+
+    if !index_exists(db_path) {
+        return Ok(IndexStatus {
+            exists: false,
+            total_files_indexed: 0,
+            stale_files: 0,
+            missing_files: 0,
+            deleted_files: 0,
+        });
+    }
+
+    let conn = duckdb::Connection::open(db_path).map_err(|e| format!("无法打开数据库: {}", e))?;
+
+    // 1. 获取已索引文件
+    let mut stmt = conn
+        .prepare("SELECT file_path, modified FROM indexed_files")
+        .map_err(|e| format!("查询索引失败: {}", e))?;
+
+    let indexed: HashMap<String, u64> = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)? as u64,
+            ))
+        })
+        .map_err(|e| format!("读取索引失败: {}", e))?
+        .filter_map(|r| r.ok())
+        .collect();
+
+    let total_files_indexed = indexed.len() as u64;
+
+    // 2. 遍历磁盘
+    let mut disk_files: HashMap<String, u64> = HashMap::new();
+    for root_dir in root_dirs {
+        for entry in WalkDir::new(root_dir)
+            .max_depth(10)
+            .follow_links(false)
+            .into_iter()
+            .filter_map(|e| e.ok())
+        {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let path = entry.path();
+            if !excel_search::is_excel_file(path) {
+                continue;
+            }
+            let path_str = path.to_string_lossy().to_string();
+            let modified = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            disk_files.insert(path_str, modified);
+        }
+    }
+
+    // 3. 对比
+    let mut stale_files: u64 = 0;
+    let mut missing_files: u64 = 0;
+    let mut deleted_files: u64 = 0;
+
+    for (path, disk_mod) in &disk_files {
+        match indexed.get(path) {
+            Some(idx_mod) if idx_mod == disk_mod => { /* 最新 */ }
+            Some(_) => stale_files += 1,
+            None => missing_files += 1,
+        }
+    }
+    for path in indexed.keys() {
+        if !disk_files.contains_key(path) {
+            deleted_files += 1;
+        }
+    }
+
+    Ok(IndexStatus {
+        exists: true,
+        total_files_indexed,
+        stale_files,
+        missing_files,
+        deleted_files,
+    })
+}
+
+// ============================================================
+// 搜索函数
+// ============================================================
+
+/// 通过 DuckDB 索引执行精确搜索
+pub fn search_exact_duckdb(
+    db_path: &str,
+    keyword: &str,
+    case_sensitive: bool,
+    max_results: usize,
+) -> Result<Vec<ExcelSearchResult>, String> {
+    let conn = duckdb::Connection::open(db_path).map_err(|e| format!("无法打开数据库: {}", e))?;
+
+    let limit = if max_results > 0 {
+        max_results as i64
+    } else {
+        i64::MAX
+    };
+
+    // 用一条 JOIN 查询获取所有匹配行的完整数据，避免 N+1 查询
+    let sql = if case_sensitive {
+        "WITH matched AS (
+            SELECT DISTINCT file_path, sheet_name, row_number, col_name, col_value
+            FROM cells
+            WHERE col_value LIKE '%' || ?1 || '%'
+            ORDER BY file_path, sheet_name, row_number
+            LIMIT ?2
+        )
+        SELECT c.file_path, c.file_name, c.sheet_name, c.row_number,
+               c.col_name, c.col_value, c.file_size, c.modified,
+               m.col_name as mcol, m.col_value as mval
+        FROM cells c
+        INNER JOIN matched m ON c.file_path = m.file_path
+            AND c.sheet_name = m.sheet_name
+            AND c.row_number = m.row_number
+        ORDER BY c.file_path, c.sheet_name, c.row_number, c.col_name"
+    } else {
+        "WITH matched AS (
+            SELECT DISTINCT file_path, sheet_name, row_number, col_name, col_value
+            FROM cells
+            WHERE lower(col_value) LIKE '%' || lower(?1) || '%'
+            ORDER BY file_path, sheet_name, row_number
+            LIMIT ?2
+        )
+        SELECT c.file_path, c.file_name, c.sheet_name, c.row_number,
+               c.col_name, c.col_value, c.file_size, c.modified,
+               m.col_name as mcol, m.col_value as mval
+        FROM cells c
+        INNER JOIN matched m ON c.file_path = m.file_path
+            AND c.sheet_name = m.sheet_name
+            AND c.row_number = m.row_number
+        ORDER BY c.file_path, c.sheet_name, c.row_number, c.col_name"
+    };
+
+    let mut stmt = conn.prepare(sql).map_err(|e| format!("准备搜索语句失败: {}", e))?;
+
+    struct CellRow {
+        file_path: String,
+        file_name: String,
+        sheet_name: String,
+        row_number: i32,
+        col_name: String,
+        col_value: String,
+        file_size: i64,
+        modified: i64,
+        matched_col: String,
+        matched_val: String,
+    }
+
+    let all_cells: Vec<CellRow> = stmt
+        .query_map(duckdb::params![keyword, limit], |row| {
+            Ok(CellRow {
+                file_path: row.get(0)?,
+                file_name: row.get(1)?,
+                sheet_name: row.get(2)?,
+                row_number: row.get(3)?,
+                col_name: row.get(4)?,
+                col_value: row.get(5)?,
+                file_size: row.get(6)?,
+                modified: row.get(7)?,
+                matched_col: row.get(8)?,
+                matched_val: row.get(9)?,
+            })
+        })
+        .map_err(|e| format!("搜索查询失败: {}", e))?
+        .filter_map(|r| r.ok())
+        .collect();
+
+    if all_cells.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // 按 (file_path, sheet_name, row_number) 分组合并
+    let mut results: Vec<ExcelSearchResult> = Vec::new();
+    let mut current_key: Option<(String, String, i32)> = None;
+    let mut current_row_data: HashMap<String, String> = HashMap::new();
+    let mut current_meta: Option<(String, String, String, u64, u64)> = None;
+
+    for cell in &all_cells {
+        let key = (cell.file_path.clone(), cell.sheet_name.clone(), cell.row_number);
+
+        match &current_key {
+            Some(ref ck) if ck == &key => {
+                // 同一行，追加单元格
+                current_row_data.insert(cell.col_name.clone(), cell.col_value.clone());
+            }
+            _ => {
+                // 新行开始，先保存上一行
+                if let (Some(ck), Some(meta)) = (&current_key, &current_meta) {
+                    results.push(ExcelSearchResult {
+                        path: ck.0.clone(),
+                        filename: meta.0.clone(),
+                        sheet_name: ck.1.clone(),
+                        row_number: ck.2 as usize,
+                        matched_column: meta.1.clone(),
+                        matched_value: meta.2.clone(),
+                        row_data: std::mem::take(&mut current_row_data),
+                        file_size: meta.3,
+                        modified: meta.4,
+                    });
+                }
+                current_row_data.clear();
+                current_key = Some(key.clone());
+                current_meta = Some((
+                    cell.file_name.clone(),
+                    cell.matched_col.clone(),
+                    cell.matched_val.clone(),
+                    cell.file_size as u64,
+                    cell.modified as u64,
+                ));
+                current_row_data.insert(cell.col_name.clone(), cell.col_value.clone());
+            }
+        }
+    }
+
+    // 保存最后一行
+    if let (Some(ck), Some(meta)) = (&current_key, &current_meta) {
+        if !current_row_data.is_empty() {
+            results.push(ExcelSearchResult {
+                path: ck.0.clone(),
+                filename: meta.0.clone(),
+                sheet_name: ck.1.clone(),
+                row_number: ck.2 as usize,
+                matched_column: meta.1.clone(),
+                matched_value: meta.2.clone(),
+                row_data: std::mem::take(&mut current_row_data),
+                file_size: meta.3,
+                modified: meta.4,
+            });
+        }
+    }
+
+    Ok(results)
+}
+
+/// 通过 DuckDB 索引执行关联搜索
+pub fn search_associative_duckdb(
+    db_path: &str,
+    keyword: &str,
+    associative_columns: &str,
+    case_sensitive: bool,
+    max_results: usize,
+) -> Result<Vec<AssociativeMatchResult>, String> {
+    let conn = duckdb::Connection::open(db_path).map_err(|e| format!("无法打开数据库: {}", e))?;
+
+    // 第一步：精确搜索找到主记录
+    let primary_results = search_exact_duckdb(db_path, keyword, case_sensitive, max_results)?;
+
+    if primary_results.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // 第二步：解析关联列
+    let link_columns: Vec<String> = if associative_columns.is_empty() {
+        Vec::new()
+    } else {
+        associative_columns
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .collect()
+    };
+
+    // 第三步：对每个主记录，搜索关联记录
+    let mut all_assoc_results = Vec::new();
+
+    for primary in &primary_results {
+        let effective_columns: Vec<String> = if link_columns.is_empty() {
+            primary
+                .row_data
+                .keys()
+                .filter(|k| {
+                    let k = k.to_lowercase();
+                    k.contains("号")
+                        || k.contains("id")
+                        || k.contains("码")
+                        || k.contains("编号")
+                        || k.contains("no")
+                })
+                .cloned()
+                .collect()
+        } else {
+            link_columns.clone()
+        };
+
+        for link_col in &effective_columns {
+            let link_value = match primary.row_data.get(link_col) {
+                Some(v) if !v.is_empty() => v.clone(),
+                _ => continue,
+            };
+
+            // 用一条 JOIN 查询获取所有关联行及其完整单元格数据
+            let sql = if case_sensitive {
+                "WITH related AS (
+                    SELECT DISTINCT file_path, sheet_name, row_number
+                    FROM cells
+                    WHERE col_name = ?1 AND col_value = ?2
+                )
+                SELECT c.file_path, c.file_name, c.sheet_name, c.row_number,
+                       c.col_name, c.col_value, c.file_size, c.modified
+                FROM cells c
+                INNER JOIN related r ON c.file_path = r.file_path
+                    AND c.sheet_name = r.sheet_name
+                    AND c.row_number = r.row_number
+                ORDER BY c.file_path, c.sheet_name, c.row_number, c.col_name"
+            } else {
+                "WITH related AS (
+                    SELECT DISTINCT file_path, sheet_name, row_number
+                    FROM cells
+                    WHERE lower(col_name) = lower(?1) AND lower(col_value) = lower(?2)
+                )
+                SELECT c.file_path, c.file_name, c.sheet_name, c.row_number,
+                       c.col_name, c.col_value, c.file_size, c.modified
+                FROM cells c
+                INNER JOIN related r ON c.file_path = r.file_path
+                    AND c.sheet_name = r.sheet_name
+                    AND c.row_number = r.row_number
+                ORDER BY c.file_path, c.sheet_name, c.row_number, c.col_name"
+            };
+
+            let mut stmt = conn
+                .prepare(sql)
+                .map_err(|e| format!("准备关联搜索失败: {}", e))?;
+
+            struct CellRow {
+                file_path: String,
+                file_name: String,
+                sheet_name: String,
+                row_number: i32,
+                col_name: String,
+                col_value: String,
+                file_size: i64,
+                modified: i64,
+            }
+
+            let all_cells: Vec<CellRow> = stmt
+                .query_map(duckdb::params![link_col, link_value], |row| {
+                    Ok(CellRow {
+                        file_path: row.get(0)?,
+                        file_name: row.get(1)?,
+                        sheet_name: row.get(2)?,
+                        row_number: row.get(3)?,
+                        col_name: row.get(4)?,
+                        col_value: row.get(5)?,
+                        file_size: row.get(6)?,
+                        modified: row.get(7)?,
+                    })
+                })
+                .map_err(|e| format!("关联搜索查询失败: {}", e))?
+                .filter_map(|r| r.ok())
+                .collect();
+
+            if all_cells.is_empty() {
+                continue;
+            }
+
+            // 按 (file_path, sheet_name, row_number) 分组合并
+            let mut related_records: Vec<ExcelSearchResult> = Vec::new();
+            let mut current_key: Option<(String, String, i32)> = None;
+            let mut current_row_data: HashMap<String, String> = HashMap::new();
+            let mut current_meta: Option<(String, u64, u64)> = None;
+            let mut seen = std::collections::HashSet::new();
+
+            for cell in &all_cells {
+                // 排除主记录本身
+                let is_primary = cell.file_path == primary.path
+                    && cell.sheet_name == primary.sheet_name
+                    && cell.row_number == primary.row_number as i32;
+                if is_primary {
+                    continue;
+                }
+
+                let key = (cell.file_path.clone(), cell.sheet_name.clone(), cell.row_number);
+
+                match &current_key {
+                    Some(ref ck) if ck == &key => {
+                        current_row_data.insert(cell.col_name.clone(), cell.col_value.clone());
+                    }
+                    _ => {
+                        // 保存上一行
+                        if let (Some(ck), Some(meta)) = (&current_key, &current_meta) {
+                            let dk = format!("{}|{}|{}", ck.0, ck.1, ck.2);
+                            if seen.insert(dk) {
+                                related_records.push(ExcelSearchResult {
+                                    path: ck.0.clone(),
+                                    filename: meta.0.clone(),
+                                    sheet_name: ck.1.clone(),
+                                    row_number: ck.2 as usize,
+                                    matched_column: link_col.clone(),
+                                    matched_value: link_value.clone(),
+                                    row_data: std::mem::take(&mut current_row_data),
+                                    file_size: meta.1,
+                                    modified: meta.2,
+                                });
+                            }
+                        }
+                        current_row_data.clear();
+                        current_key = Some(key.clone());
+                        current_meta = Some((
+                            cell.file_name.clone(),
+                            cell.file_size as u64,
+                            cell.modified as u64,
+                        ));
+                        current_row_data.insert(cell.col_name.clone(), cell.col_value.clone());
+                    }
+                }
+            }
+
+            // 保存最后一行
+            if let (Some(ck), Some(meta)) = (&current_key, &current_meta) {
+                if !current_row_data.is_empty() {
+                    let dk = format!("{}|{}|{}", ck.0, ck.1, ck.2);
+                    if seen.insert(dk) {
+                        related_records.push(ExcelSearchResult {
+                            path: ck.0.clone(),
+                            filename: meta.0.clone(),
+                            sheet_name: ck.1.clone(),
+                            row_number: ck.2 as usize,
+                            matched_column: link_col.clone(),
+                            matched_value: link_value.clone(),
+                            row_data: std::mem::take(&mut current_row_data),
+                            file_size: meta.1,
+                            modified: meta.2,
+                        });
+                    }
+                }
+            }
+
+            if !related_records.is_empty() {
+                all_assoc_results.push(AssociativeMatchResult {
+                    primary: primary.clone(),
+                    linked_by: link_col.clone(),
+                    linked_value: link_value,
+                    related_records,
+                });
+            }
+        }
+    }
+
+    Ok(all_assoc_results)
+}
+
+/// 清除索引（删除数据库文件）
+pub fn clear_index(db_path: &str) -> Result<(), String> {
+    if index_exists(db_path) {
+        std::fs::remove_file(db_path).map_err(|e| format!("删除索引文件失败: {}", e))?;
+    }
+    Ok(())
+}
+
+// ============================================================
+// 测试
+// ============================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_init_schema() {
+        let conn = duckdb::Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+
+        // 验证表存在
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM indexed_files", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM cells", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn test_index_and_search() {
+        let conn = duckdb::Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+
+        // 手动插入测试数据
+        conn.execute(
+            "INSERT INTO indexed_files VALUES (?1, ?2, ?3, ?4, ?5)",
+            duckdb::params!["/test/file.xlsx", "file.xlsx", 1000i64, 1234567890i64, 1234567890i64],
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO cells VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            duckdb::params![
+                "/test/file.xlsx",
+                "file.xlsx",
+                "Sheet1",
+                2i32,
+                "姓名",
+                "张三",
+                1000i64,
+                1234567890i64
+            ],
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO cells VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            duckdb::params![
+                "/test/file.xlsx",
+                "file.xlsx",
+                "Sheet1",
+                2i32,
+                "住院号",
+                "ZY001",
+                1000i64,
+                1234567890i64
+            ],
+        )
+        .unwrap();
+
+        // 验证搜索
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM cells WHERE col_value LIKE '%' || ?1 || '%'",
+                duckdb::params!["张三"],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM cells WHERE lower(col_value) LIKE '%' || lower(?1) || '%'",
+                duckdb::params!["张三"],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn test_clear_index() {
+        // 创建临时文件
+        let tmp_path = std::env::temp_dir().join("test_duckdb_clear.db");
+        let path_str = tmp_path.to_string_lossy().to_string();
+
+        // 清理可能存在的旧文件
+        let _ = std::fs::remove_file(&tmp_path);
+
+        // 创建索引
+        let _conn = open_index(&path_str).unwrap();
+        assert!(index_exists(&path_str));
+
+        // 清除
+        clear_index(&path_str).unwrap();
+        assert!(!index_exists(&path_str));
+    }
+}

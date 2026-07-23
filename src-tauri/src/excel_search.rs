@@ -78,8 +78,8 @@ pub struct AssociativeMatchResult {
 /// Excel 搜索配置（从前端传过来）
 #[derive(Debug, Deserialize)]
 pub struct ExcelSearchConfig {
-    /// 搜索关键字
-    pub keyword: String,
+    /// 搜索关键字列表（支持多个关键字）
+    pub keywords: Vec<String>,
     /// 搜索目录列表（支持多个目录）
     pub root_dirs: Vec<String>,
     /// 是否启用关联匹配
@@ -91,6 +91,13 @@ pub struct ExcelSearchConfig {
     pub case_sensitive: bool,
     /// 最多返回多少条结果（0 = 不限）
     pub max_results: usize,
+    /// 是否使用 DuckDB 索引（如果可用）
+    #[serde(default = "default_true")]
+    pub use_duckdb: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// 搜索完成后的统计信息
@@ -257,11 +264,9 @@ pub fn read_excel_file(path: &std::path::Path) -> Result<ExcelFile, String> {
 }
 
 /// 遍历目录，读取所有 Excel 文件
-/// 从多个目录中读取所有 Excel 文件（并行读取）
+/// 从多个目录中读取所有 Excel 文件（串行读取）
 pub fn read_all_excel_files(root_dirs: &[String]) -> Result<Vec<ExcelFile>, String> {
     use walkdir::WalkDir;
-    use std::sync::Mutex;
-    use rayon::prelude::*;
 
     // 第一步：收集所有目录中的 Excel 文件路径（串行，IO轻）
     let mut all_paths = Vec::new();
@@ -289,23 +294,22 @@ pub fn read_all_excel_files(root_dirs: &[String]) -> Result<Vec<ExcelFile>, Stri
         }
     }
 
-    // 第二步：并行读取所有 Excel 文件
-    let results = Mutex::new(Vec::with_capacity(all_paths.len()));
-    all_paths.par_iter().for_each(|path| {
+    // 第二步：串行读取所有 Excel 文件
+    let mut results = Vec::with_capacity(all_paths.len());
+    for path in &all_paths {
         if let Ok(excel) = read_excel_file(path) {
-            let mut guard = results.lock().unwrap();
-            guard.push(excel);
+            results.push(excel);
         }
-    });
+    }
 
-    Ok(results.into_inner().unwrap())
+    Ok(results)
 }
 
 // ============================================================
 // 搜索函数
 // ============================================================
 
-/// 在 Excel 文件中执行精确匹配搜索（并行加速）
+/// 在 Excel 文件中执行精确匹配搜索（串行）
 ///
 /// 遍历所有 Excel 文件的所有行，在每行的所有列中查找关键字
 pub fn search_exact(
@@ -314,15 +318,12 @@ pub fn search_exact(
     case_sensitive: bool,
     max_results: usize,
 ) -> Vec<ExcelSearchResult> {
-    use rayon::prelude::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     let keyword = keyword.to_string();
-    let found_enough = AtomicBool::new(false);
+    let mut final_results: Vec<ExcelSearchResult> = Vec::new();
 
-    let all_results: Vec<Vec<ExcelSearchResult>> = excel_files.par_iter().map(|file| {
-        if found_enough.load(Ordering::Relaxed) {
-            return Vec::new();
+    for file in excel_files.iter() {
+        if max_results > 0 && final_results.len() >= max_results {
+            break;
         }
 
         let file_size = std::fs::metadata(&file.path)
@@ -335,12 +336,9 @@ pub fn search_exact(
             .map(|d| d.as_secs())
             .unwrap_or(0);
 
-        let mut results = Vec::new();
-
         'outer: for sheet in &file.sheets {
             for (row_idx, row) in sheet.rows.iter().enumerate() {
-                if max_results > 0 && results.len() >= max_results {
-                    found_enough.store(true, Ordering::Relaxed);
+                if max_results > 0 && final_results.len() >= max_results {
                     break 'outer;
                 }
 
@@ -364,7 +362,7 @@ pub fn search_exact(
                 }
 
                 if matched {
-                    results.push(ExcelSearchResult {
+                    final_results.push(ExcelSearchResult {
                         path: file.path.clone(),
                         filename: file.filename.clone(),
                         sheet_name: sheet.sheet_name.clone(),
@@ -377,22 +375,6 @@ pub fn search_exact(
                     });
                 }
             }
-        }
-
-        results
-    }).collect();
-
-    // 合并结果
-    let mut final_results = Vec::new();
-    for r in all_results {
-        if max_results > 0 && final_results.len() >= max_results {
-            break;
-        }
-        for item in r {
-            if max_results > 0 && final_results.len() >= max_results {
-                break;
-            }
-            final_results.push(item);
         }
     }
 
@@ -413,7 +395,7 @@ fn rows_are_equal(a: &HashMap<String, String>, b: &HashMap<String, String>) -> b
     true
 }
 
-/// 执行关联匹配搜索（并行加速）
+/// 执行关联匹配搜索（串行）
 ///
 /// 第一步：精确匹配找到主记录
 /// 第二步：从主记录中提取关联字段的值（如住院号）
@@ -426,7 +408,6 @@ pub fn search_associative(
     case_sensitive: bool,
     max_results: usize,
 ) -> Vec<AssociativeMatchResult> {
-    use rayon::prelude::*;
 
     // ---- 第一步：精确匹配找到主记录 ----
     let primary_results = search_exact(excel_files, keyword, case_sensitive, max_results);
@@ -441,8 +422,8 @@ pub fn search_associative(
             .collect()
     };
 
-    // ---- 第三、四步：并行搜索关联记录 ----
-    let assoc_results: Vec<Vec<AssociativeMatchResult>> = primary_results.par_iter().map(|primary| {
+    // ---- 第三、四步：串行搜索关联记录 ----
+    let assoc_results: Vec<Vec<AssociativeMatchResult>> = primary_results.iter().map(|primary| {
         let effective_columns: Vec<String> = if link_columns.is_empty() {
             primary.row_data.keys()
                 .filter(|k| {
@@ -464,8 +445,8 @@ pub fn search_associative(
                 _ => continue,
             };
 
-            // 并行搜索所有文件中匹配关联值的行
-            let related: Vec<ExcelSearchResult> = excel_files.par_iter().flat_map(|file| {
+            // 串行搜索所有文件中匹配关联值的行
+            let related: Vec<ExcelSearchResult> = excel_files.iter().flat_map(|file| {
                 let file_size = std::fs::metadata(&file.path)
                     .map(|m| m.len())
                     .unwrap_or(0);
@@ -1065,11 +1046,10 @@ pub struct BatchSearchResult {
     pub associative_results: Vec<AssociativeMatchResult>,
 }
 
-/// 从指定范围读取所有值，然后对每个值执行搜索（并行加速）
+/// 从指定范围读取所有值，然后对每个值执行搜索（串行）
 pub fn batch_search_from_range(
     config: &BatchSearchConfig,
 ) -> Result<Vec<BatchSearchResult>, String> {
-    use rayon::prelude::*;
 
     // 第一步：读取源范围中的所有值
     let keywords = read_cells_from_range(
@@ -1085,8 +1065,8 @@ pub fn batch_search_from_range(
     // 第二步：读取所有搜索目录中的 Excel 文件
     let excel_files = read_all_excel_files(&config.search_dirs)?;
 
-    // 第三步：并行搜索每个关键字
-    let results: Vec<BatchSearchResult> = keywords.par_iter().map(|keyword| {
+    // 第三步：串行搜索每个关键字
+    let results: Vec<BatchSearchResult> = keywords.iter().map(|keyword| {
         let exact = search_exact(
             &excel_files,
             keyword,
@@ -1114,6 +1094,45 @@ pub fn batch_search_from_range(
     }).collect();
 
     Ok(results)
+}
+
+/// 多关键词搜索
+/// 支持同时搜索多个关键字，每个关键字的结果独立返回（串行）
+pub fn search_multi_keyword(
+    excel_files: &[ExcelFile],
+    keywords: &[String],
+    case_sensitive: bool,
+    enable_associative: bool,
+    associative_columns: &str,
+    max_results: usize,
+) -> Vec<BatchSearchResult> {
+
+    keywords.iter().map(|keyword| {
+        let exact = search_exact(
+            excel_files,
+            keyword,
+            case_sensitive,
+            max_results,
+        );
+
+        let associative = if enable_associative {
+            search_associative(
+                excel_files,
+                keyword,
+                associative_columns,
+                case_sensitive,
+                max_results,
+            )
+        } else {
+            Vec::new()
+        };
+
+        BatchSearchResult {
+            keyword: keyword.clone(),
+            exact_results: exact,
+            associative_results: associative,
+        }
+    }).collect()
 }
 
 // ============================================================

@@ -1,16 +1,23 @@
 {
   "$schema": "https://raw.githubusercontent.com/nicedoc/tauri/refs/heads/dev/crates/tauri-config-schema/schema.json",
-  "productName": "File Searcher",
+  "productName": "Flash Search",
   "version": "0.1.0",
   "identifier": "com.filesearcher.app",
   "build": {
     "frontendDist": "../src"
   },
+  "bundle": {
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  },
   "app": {
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "文件关键字检索工具",
+        "title": "Flash Search",
         "width": 1200,
         "height": 800,
         "resizable": true,

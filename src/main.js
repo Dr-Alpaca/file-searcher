@@ -21,7 +21,7 @@ const btnSearch = document.getElementById('btn-search');
 const btnBrowse = document.getElementById('btn-browse');
 
 // --- Excel 搜索 ---
-const inputExcelKeyword = document.getElementById('input-excel-keyword');
+const inputExcelKeywords = document.getElementById('input-excel-keywords');
 const inputExcelRoot = document.getElementById('input-excel-root');
 const excelDirList = document.getElementById('excel-dir-list');
 const btnAddExcelDir = document.getElementById('btn-add-excel-dir');
@@ -56,7 +56,7 @@ const footerInfo = document.getElementById('footer-info');
 // ============================================================
 
 let isSearching = false;
-let currentMode = 'text'; // 'text' | 'excel'
+let currentMode = 'excel'; // 'excel' | 'text'
 let lastExcelResults = null; // 缓存上次搜索结果，用于导出
 
 // ============================================================
@@ -145,18 +145,6 @@ btnAddExcelDir.addEventListener('click', () => addExcelDirInput());
 // 第四部分：模式切换
 // ============================================================
 
-tabText.addEventListener('click', () => {
-  currentMode = 'text';
-  tabText.classList.add('active');
-  tabExcel.classList.remove('active');
-  panelText.style.display = 'block';
-  panelExcel.style.display = 'none';
-  resultsList.style.display = 'block';
-  excelResultsList.style.display = 'none';
-  statusText.textContent = '就绪 - 输入关键字开始搜索';
-  statusStats.textContent = '';
-});
-
 tabExcel.addEventListener('click', () => {
   currentMode = 'excel';
   tabExcel.classList.add('active');
@@ -166,6 +154,18 @@ tabExcel.addEventListener('click', () => {
   resultsList.style.display = 'none';
   excelResultsList.style.display = 'block';
   statusText.textContent = '就绪 - 输入关键字搜索 Excel';
+  statusStats.textContent = '';
+});
+
+tabText.addEventListener('click', () => {
+  currentMode = 'text';
+  tabText.classList.add('active');
+  tabExcel.classList.remove('active');
+  panelText.style.display = 'block';
+  panelExcel.style.display = 'none';
+  resultsList.style.display = 'block';
+  excelResultsList.style.display = 'none';
+  statusText.textContent = '就绪 - 输入关键字开始搜索';
   statusStats.textContent = '';
 });
 
@@ -237,12 +237,12 @@ async function startSearch() {
 // 第六部分：Excel 搜索
 // ============================================================
 
-function renderExcelResults(data) {
+function renderMultiKeywordResults(data) {
   excelResultsList.innerHTML = '';
 
-  const { exact_results, associative_results, stats } = data;
+  const { multi_results, total_keywords, stats } = data;
 
-  // 创建导出按钮区域
+  // 导出按钮
   const exportBar = document.createElement('div');
   exportBar.className = 'export-bar';
   exportBar.innerHTML = `
@@ -251,14 +251,22 @@ function renderExcelResults(data) {
   `;
   excelResultsList.appendChild(exportBar);
 
-  // 绑定导出事件
-  exportBar.querySelector('.btn-export-excel').addEventListener('click', () => exportToExcel(data));
-  exportBar.querySelector('.btn-export-word').addEventListener('click', () => exportToWord(data));
+  exportBar.querySelector('.btn-export-excel').addEventListener('click', () => {
+    const allExact = multi_results.flatMap(r => r.exact_results);
+    const allAssoc = multi_results.flatMap(r => r.associative_results);
+    exportToExcel({ exact_results: allExact, associative_results: allAssoc, stats });
+  });
+  exportBar.querySelector('.btn-export-word').addEventListener('click', () => {
+    const allExact = multi_results.flatMap(r => r.exact_results);
+    const allAssoc = multi_results.flatMap(r => r.associative_results);
+    exportToWord({ exact_results: allExact, associative_results: allAssoc, stats });
+  });
 
   // 统计摘要
   const summary = document.createElement('div');
   summary.className = 'excel-summary';
   summary.innerHTML = `
+    <div class="summary-item">🏷 搜索关键字数：<strong>${total_keywords}</strong> 个</div>
     <div class="summary-item">📊 扫描 Excel 文件：<strong>${stats.files_scanned}</strong> 个</div>
     <div class="summary-item">✅ 精确匹配：<strong>${stats.exact_matches}</strong> 条</div>
     <div class="summary-item">🔗 关联匹配：<strong>${stats.associative_matches}</strong> 条</div>
@@ -266,54 +274,42 @@ function renderExcelResults(data) {
   `;
   excelResultsList.appendChild(summary);
 
-  // 精确匹配结果
-  const exactSection = document.createElement('div');
-  exactSection.className = 'excel-section';
-  exactSection.innerHTML = '<h3>📋 精确匹配结果</h3>';
-  if (exact_results.length === 0) {
-    exactSection.innerHTML += '<p class="muted">无匹配结果</p>';
-  } else {
-    const table = buildExcelTable(exact_results);
-    exactSection.appendChild(table);
-  }
-  excelResultsList.appendChild(exactSection);
+  // 按关键字分组显示
+  for (const result of multi_results) {
+    const section = document.createElement('div');
+    section.className = 'excel-section';
 
-  // 关联匹配结果
-  if (associative_results && associative_results.length > 0) {
-    const assocSection = document.createElement('div');
-    assocSection.className = 'excel-section';
-    assocSection.innerHTML = '<h3>🔗 关联匹配结果</h3>';
+    const hasResults = result.exact_results.length > 0 || result.associative_results.length > 0;
+    const icon = hasResults ? '✅' : '❌';
+    section.innerHTML = `<h3>${icon} 关键字：<mark>${escapeHtml(result.keyword)}</mark> — 精确 ${result.exact_results.length} 条 | 关联 ${result.associative_results.length} 组</h3>`;
 
-    for (const assoc of associative_results) {
-      const group = document.createElement('div');
-      group.className = 'assoc-group';
-      group.innerHTML = `
-        <div class="assoc-header">
-          <span class="assoc-primary">📌 主记录：${escapeHtml(assoc.primary.matched_value)}</span>
-          <span class="assoc-link">通过「${escapeHtml(assoc.linked_by)}」=「${escapeHtml(assoc.linked_value)}」关联到 ${assoc.related_records.length} 条记录</span>
-        </div>
-        <div class="assoc-files">
-          ${assoc.related_records.map(r => `<span class="assoc-file-tag">${escapeHtml(r.filename)}</span>`).join('')}
-        </div>
-      `;
-      group.addEventListener('click', () => {
-        const detail = group.querySelector('.assoc-detail');
-        if (detail) {
+    if (hasResults) {
+      if (result.exact_results.length > 0) {
+        section.appendChild(buildExcelTable(result.exact_results));
+      }
+
+      for (const assoc of result.associative_results) {
+        const group = document.createElement('div');
+        group.className = 'assoc-group';
+        group.innerHTML = `
+          <div class="assoc-header">
+            <span class="assoc-primary">🔗 关联：${escapeHtml(assoc.linked_by)} = ${escapeHtml(assoc.linked_value)}</span>
+            <span class="assoc-link">${assoc.related_records.length} 条关联记录</span>
+          </div>
+        `;
+        const detail = document.createElement('div');
+        detail.className = 'assoc-detail';
+        detail.style.display = 'none';
+        detail.appendChild(buildExcelTable([assoc.primary, ...assoc.related_records]));
+        group.appendChild(detail);
+        group.addEventListener('click', () => {
           detail.style.display = detail.style.display === 'none' ? 'block' : 'none';
-        }
-      });
-
-      // 关联记录详情表格
-      const detail = document.createElement('div');
-      detail.className = 'assoc-detail';
-      detail.style.display = 'none';
-      const detailResults = [assoc.primary, ...assoc.related_records];
-      detail.appendChild(buildExcelTable(detailResults));
-      group.appendChild(detail);
-
-      assocSection.appendChild(group);
+        });
+        section.appendChild(group);
+      }
     }
-    excelResultsList.appendChild(assocSection);
+
+    excelResultsList.appendChild(section);
   }
 }
 
@@ -361,32 +357,35 @@ function buildExcelTable(results) {
 
 async function startExcelSearch() {
   if (isSearching) return;
-  const keyword = inputExcelKeyword.value.trim();
-  if (!keyword) { statusText.textContent = '⚠️ 请输入搜索关键字'; return; }
+  const rawText = inputExcelKeywords.value.trim();
+  if (!rawText) { statusText.textContent = '⚠️ 请输入搜索关键字'; return; }
+  const keywords = rawText.split('\n').map(s => s.trim()).filter(s => s.length > 0);
+  if (keywords.length === 0) { statusText.textContent = '⚠️ 请输入搜索关键字'; return; }
   const rootDirs = getExcelDirs();
   if (rootDirs.length === 0) { statusText.textContent = '⚠️ 请至少添加一个 Excel 目录'; return; }
 
   isSearching = true;
   btnExcelSearch.disabled = true;
-  statusText.textContent = '🔎 正在搜索 Excel 文件...';
+  statusText.textContent = `🔎 正在搜索 ${keywords.length} 个关键字...`;
   statusStats.textContent = '';
   excelResultsList.innerHTML = '<div class="placeholder">搜索中，请稍候...</div>';
 
   const config = {
-    keyword,
+    keywords,
     root_dirs: rootDirs,
     enable_associative: chkAssociative.checked,
     associative_columns: inputAssocCols.value.trim(),
     case_sensitive: chkExcelCase.checked,
     max_results: 5000,
+    use_duckdb: true,
   };
 
   try {
     const data = await invoke('search_excel', { config });
     lastExcelResults = data;
-    renderExcelResults(data);
+    renderMultiKeywordResults(data);
     statusText.textContent = '✅ Excel 搜索完成';
-    statusStats.textContent = `精确 ${data.stats.exact_matches} 条 | 关联 ${data.stats.associative_matches} 条`;
+    statusStats.textContent = `${keywords.length} 个关键字 | 精确 ${data.stats.exact_matches} 条 | 关联 ${data.stats.associative_matches} 条`;
   } catch (error) {
     statusText.textContent = `❌ 搜索出错: ${error}`;
     excelResultsList.innerHTML = `<div class="placeholder">❌ ${escapeHtml(String(error))}</div>`;
@@ -502,6 +501,7 @@ async function startBatchSearch() {
     associative_columns: inputAssocCols.value.trim(),
     case_sensitive: chkExcelCase.checked,
     max_results: 5000,
+    use_duckdb: true,
   };
 
   try {
@@ -538,7 +538,7 @@ async function exportToExcel(data) {
       exactResults: data.exact_results,
       associativeResults: data.associative_results,
       outputPath: selected,
-      keyword: data.exact_results.length > 0 ? '搜索' : inputExcelKeyword.value.trim(),
+      keyword: data.exact_results.length > 0 ? '搜索' : inputExcelKeywords.value.trim().split('\n')[0] || '搜索',
     });
     statusText.textContent = '✅ ' + result;
   } catch (error) {
@@ -562,7 +562,7 @@ async function exportToWord(data) {
       exactResults: data.exact_results,
       associativeResults: data.associative_results,
       outputPath: selected,
-      keyword: inputExcelKeyword.value.trim(),
+      keyword: inputExcelKeywords.value.trim().split('\n')[0] || '搜索',
     });
     statusText.textContent = '✅ ' + result;
   } catch (error) {
@@ -578,7 +578,6 @@ btnSearch.addEventListener('click', startSearch);
 inputKeyword.addEventListener('keydown', (e) => { if (e.key === 'Enter') startSearch(); });
 
 btnExcelSearch.addEventListener('click', startExcelSearch);
-inputExcelKeyword.addEventListener('keydown', (e) => { if (e.key === 'Enter') startExcelSearch(); });
 
 // 浏览按钮
 btnBrowse.addEventListener('click', async () => {
@@ -673,5 +672,5 @@ setupListeners();
 // 启动提示
 // ============================================================
 
-statusText.textContent = '就绪 - 输入关键字开始搜索';
-console.log('File Searcher v0.2.0 已加载');
+statusText.textContent = '就绪 - 输入关键字搜索 Excel';
+console.log('Flash Search v0.2.0 已加载');

@@ -10,6 +10,7 @@
 
 // --- 声明子模块 ---
 mod excel_search;
+mod duckdb_index;
 
 // --- 引入外部依赖（相当于 import）---
 use regex::Regex;               // 正则表达式引擎
@@ -432,7 +433,7 @@ fn search_files(
 // ============================================================
 
 /// Excel 搜索命令
-/// 调用 excel_search 模块的函数完成搜索
+/// 优先使用 DuckDB 索引，不可用时回退 calamine
 #[tauri::command]
 fn search_excel(
     app_handle: tauri::AppHandle,
@@ -440,80 +441,215 @@ fn search_excel(
 ) -> Result<serde_json::Value, String> {
     let start = std::time::Instant::now();
 
-    // 发送进度：开始读取文件
-    let _ = app_handle.emit("excel-progress", excel_search::ExcelSearchProgress {
-        current_file: String::new(),
-        files_scanned: 0,
-        stage: "正在读取 Excel 文件...".into(),
-    });
+    // 确定 DuckDB 索引文件路径（第一个搜索目录下）
+    let db_path = if let Some(first_dir) = config.root_dirs.first() {
+        let idx_path = std::path::Path::new(first_dir).join(".file_searcher_index.db");
+        idx_path.to_string_lossy().to_string()
+    } else {
+        String::new()
+    };
 
-    // 读取所有目录中的 Excel 文件
+    // 尝试 DuckDB 路径
+    let use_duckdb = config.use_duckdb
+        && !db_path.is_empty()
+        && duckdb_index::index_exists(&db_path);
+
+    if use_duckdb {
+        match duckdb_index::check_index_status(&db_path, &config.root_dirs) {
+            Ok(status) if status.stale_files == 0 && status.missing_files == 0 => {
+                // 索引最新，直接用 DuckDB
+                return search_via_duckdb(&app_handle, &config, &db_path, start);
+            }
+            Ok(status) => {
+                // 索引需要更新，自动增量更新
+                let _ = app_handle.emit(
+                    "excel-progress",
+                    excel_search::ExcelSearchProgress {
+                        current_file: String::new(),
+                        files_scanned: 0,
+                        stage: format!(
+                            "索引需更新 ({} 个文件过期, {} 个新文件), 正在自动更新...",
+                            status.stale_files, status.missing_files
+                        ),
+                    },
+                );
+                let _ = duckdb_index::update_index(&app_handle, &db_path, &config.root_dirs);
+                return search_via_duckdb(&app_handle, &config, &db_path, start);
+            }
+            Err(_) => {
+                // 索引状态检查失败，尝试直接构建
+                let _ = app_handle.emit(
+                    "excel-progress",
+                    excel_search::ExcelSearchProgress {
+                        current_file: String::new(),
+                        files_scanned: 0,
+                        stage: "正在构建 DuckDB 搜索索引...".into(),
+                    },
+                );
+                if duckdb_index::build_index(&app_handle, &db_path, &config.root_dirs).is_ok() {
+                    if let Ok(result) = search_via_duckdb(&app_handle, &config, &db_path, start) {
+                        return Ok(result);
+                    }
+                }
+                // 索引构建失败，回退 calamine
+            }
+        }
+    }
+
+    // ---- Fallback: 现有 calamine 路径 ----
+    let _ = app_handle.emit(
+        "excel-progress",
+        excel_search::ExcelSearchProgress {
+            current_file: String::new(),
+            files_scanned: 0,
+            stage: "正在读取 Excel 文件...".into(),
+        },
+    );
+
     let excel_files = excel_search::read_all_excel_files(&config.root_dirs)?;
 
     let files_scanned = excel_files.len() as u64;
-    let _ = app_handle.emit("excel-progress", excel_search::ExcelSearchProgress {
-        current_file: String::new(),
-        files_scanned,
-        stage: format!("已读取 {} 个 Excel 文件，开始搜索...", files_scanned),
-    });
+    let _ = app_handle.emit(
+        "excel-progress",
+        excel_search::ExcelSearchProgress {
+            current_file: String::new(),
+            files_scanned,
+            stage: format!(
+                "已读取 {} 个 Excel 文件，开始搜索 {} 个关键字...",
+                files_scanned,
+                config.keywords.len()
+            ),
+        },
+    );
 
-    // 执行精确匹配
-    let exact_results = excel_search::search_exact(
+    let multi_results = excel_search::search_multi_keyword(
         &excel_files,
-        &config.keyword,
+        &config.keywords,
         config.case_sensitive,
+        config.enable_associative,
+        &config.associative_columns,
         config.max_results,
     );
 
-    let exact_count = exact_results.len() as u64;
-
-    // 执行关联匹配（如果启用）
-    let mut associative_results = Vec::new();
-    let mut associative_count: u64 = 0;
-
-    if config.enable_associative {
-        let _ = app_handle.emit("excel-progress", excel_search::ExcelSearchProgress {
-            current_file: String::new(),
-            files_scanned,
-            stage: "正在执行关联匹配...".into(),
-        });
-
-        associative_results = excel_search::search_associative(
-            &excel_files,
-            &config.keyword,
-            &config.associative_columns,
-            config.case_sensitive,
-            config.max_results,
-        );
-
-        associative_count = associative_results.iter()
-            .map(|a| a.related_records.len() as u64)
-            .sum();
-    }
+    let total_exact: u64 = multi_results
+        .iter()
+        .map(|r| r.exact_results.len() as u64)
+        .sum();
+    let total_assoc: u64 = multi_results
+        .iter()
+        .map(|r| {
+            r.associative_results
+                .iter()
+                .map(|a| a.related_records.len() as u64)
+                .sum::<u64>()
+        })
+        .sum();
 
     let elapsed = start.elapsed().as_millis() as u64;
 
-    // 发送完成事件
-    let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
-        files_scanned,
-        exact_matches: exact_count,
-        associative_matches: associative_count,
-        elapsed_ms: elapsed,
-    });
+    let _ = app_handle.emit(
+        "excel-complete",
+        excel_search::ExcelSearchStats {
+            files_scanned,
+            exact_matches: total_exact,
+            associative_matches: total_assoc,
+            elapsed_ms: elapsed,
+        },
+    );
 
-    // 返回 JSON 结果
-    let result = serde_json::json!({
-        "exact_results": exact_results,
-        "associative_results": associative_results,
+    Ok(serde_json::json!({
+        "multi_results": multi_results,
+        "total_keywords": multi_results.len(),
         "stats": {
             "files_scanned": files_scanned,
-            "exact_matches": exact_count,
-            "associative_matches": associative_count,
+            "exact_matches": total_exact,
+            "associative_matches": total_assoc,
             "elapsed_ms": elapsed,
         }
-    });
+    }))
+}
 
-    Ok(result)
+/// 通过 DuckDB 索引执行搜索
+fn search_via_duckdb(
+    app_handle: &tauri::AppHandle,
+    config: &excel_search::ExcelSearchConfig,
+    db_path: &str,
+    start: std::time::Instant,
+) -> Result<serde_json::Value, String> {
+    let _ = app_handle.emit(
+        "excel-progress",
+        excel_search::ExcelSearchProgress {
+            current_file: String::new(),
+            files_scanned: 0,
+            stage: "正在通过 DuckDB 索引搜索...".into(),
+        },
+    );
+
+    let mut multi_results = Vec::new();
+
+    for keyword in &config.keywords {
+        let exact = duckdb_index::search_exact_duckdb(
+            db_path,
+            keyword,
+            config.case_sensitive,
+            config.max_results,
+        )?;
+
+        let associative = if config.enable_associative {
+            duckdb_index::search_associative_duckdb(
+                db_path,
+                keyword,
+                &config.associative_columns,
+                config.case_sensitive,
+                config.max_results,
+            )?
+        } else {
+            Vec::new()
+        };
+
+        multi_results.push(excel_search::BatchSearchResult {
+            keyword: keyword.clone(),
+            exact_results: exact,
+            associative_results: associative,
+        });
+    }
+
+    let total_exact: u64 = multi_results
+        .iter()
+        .map(|r| r.exact_results.len() as u64)
+        .sum();
+    let total_assoc: u64 = multi_results
+        .iter()
+        .map(|r| {
+            r.associative_results
+                .iter()
+                .map(|a| a.related_records.len() as u64)
+                .sum::<u64>()
+        })
+        .sum();
+
+    let elapsed = start.elapsed().as_millis() as u64;
+
+    let _ = app_handle.emit(
+        "excel-complete",
+        excel_search::ExcelSearchStats {
+            files_scanned: 0, // DuckDB 路径不扫描文件
+            exact_matches: total_exact,
+            associative_matches: total_assoc,
+            elapsed_ms: elapsed,
+        },
+    );
+
+    Ok(serde_json::json!({
+        "multi_results": multi_results,
+        "total_keywords": multi_results.len(),
+        "stats": {
+            "files_scanned": 0,
+            "exact_matches": total_exact,
+            "associative_matches": total_assoc,
+            "elapsed_ms": elapsed,
+        }
+    }))
 }
 
 /// 导出 Excel 命令
@@ -590,6 +726,32 @@ fn batch_search_excel(
     }))
 }
 
+/// 手动构建 DuckDB 搜索索引
+#[tauri::command]
+fn build_search_index(
+    app_handle: tauri::AppHandle,
+    root_dirs: Vec<String>,
+    db_path: String,
+) -> Result<duckdb_index::IndexBuildStats, String> {
+    duckdb_index::build_index(&app_handle, &db_path, &root_dirs)
+}
+
+/// 检查 DuckDB 索引状态
+#[tauri::command]
+fn check_index_status(
+    db_path: String,
+    root_dirs: Vec<String>,
+) -> Result<duckdb_index::IndexStatus, String> {
+    duckdb_index::check_index_status(&db_path, &root_dirs)
+}
+
+/// 清除 DuckDB 搜索索引
+#[tauri::command]
+fn clear_search_index(db_path: String) -> Result<String, String> {
+    duckdb_index::clear_index(&db_path)?;
+    Ok("索引已清除".into())
+}
+
 // ============================================================
 // 第五部分：程序入口
 // ============================================================
@@ -607,7 +769,7 @@ pub fn run() {
         // 注册插件：系统对话框（浏览文件夹时使用）
         .plugin(tauri_plugin_dialog::init())
         // 注册命令：把 search_files 函数暴露给前端
-        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, batch_search_excel])
+        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, batch_search_excel, build_search_index, check_index_status, clear_search_index])
         // 加载配置并运行
         .run(tauri::generate_context!())
         // 如果出错，直接崩溃并显示错误信息

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>文件关键字检索工具</title>
+  <title>Flash Search</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -11,18 +11,78 @@
 
     <!-- ============== 顶部工具栏 ============== -->
     <header id="toolbar">
-      <h1>🔍 文件关键字检索</h1>
       <div class="toolbar-actions">
         <!-- 模式切换标签 -->
         <div class="mode-tabs">
-          <button id="tab-text" class="mode-tab active">📄 文本搜索</button>
-          <button id="tab-excel" class="mode-tab">📊 Excel 检索</button>
+          <button id="tab-excel" class="mode-tab active">📊 Excel 检索</button>
+          <button id="tab-text" class="mode-tab">📄 文本搜索</button>
         </div>
       </div>
     </header>
 
+    <!-- ============== Excel 检索面板 ============== -->
+    <section id="search-panel-excel" class="search-panel">
+      <!-- 块1: 搜索区 -->
+      <div class="batch-section">
+        <div class="batch-header">🔎 搜索关键字（每行一个，支持同时搜索多个）</div>
+        <div class="search-row" style="margin-bottom:0;">
+          <div class="search-input-group">
+            <div class="search-input-row">
+              <textarea id="input-excel-keywords" rows="3" placeholder="输入关键字，每行一个&#10;如：&#10;张三&#10;李四&#10;王五" style="width:100%;padding:7px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:13px;font-family:var(--font-sans);outline:none;resize:vertical;"></textarea>
+              <button id="btn-excel-search" class="btn btn-primary">🔎 搜索 Excel</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 块2: 目录区 -->
+      <div class="batch-section">
+        <div class="batch-header">📂 Excel 搜索目录（可添加多个）</div>
+        <div class="dir-list" id="excel-dir-list" style="margin-bottom:8px;">
+          <div class="dir-input">
+            <input type="text" id="input-excel-root" placeholder="选择或输入 Excel 文件所在目录..." />
+            <button id="btn-excel-browse" class="btn btn-small">📁 浏览</button>
+          </div>
+        </div>
+        <div class="excel-options-row">
+          <button id="btn-add-excel-dir" class="btn btn-small">➕ 添加目录</button>
+          <label class="checkbox-label"><input type="checkbox" id="chk-associative" />启用关联匹配</label>
+          <label class="checkbox-label"><input type="checkbox" id="chk-excel-case" />区分大小写</label>
+          <div class="assoc-col-input">
+            <label for="input-assoc-cols">关联列</label>
+            <input type="text" id="input-assoc-cols" placeholder="如: 住院号,身份证号" />
+          </div>
+        </div>
+      </div>
+
+      <!-- 块3: 批量搜索 -->
+      <div class="batch-section">
+        <div class="batch-header">📋 批量遍历搜索（从指定 Excel 范围提取关键字逐一搜索）</div>
+        <div class="batch-row">
+          <div class="option-group">
+            <label for="input-source-file">源文件</label>
+            <div class="dir-input">
+              <input type="text" id="input-source-file" placeholder="选择源 Excel 文件..." />
+              <button id="btn-source-browse" class="btn btn-small">📁 选择</button>
+            </div>
+          </div>
+          <div class="option-group">
+            <label for="input-source-sheet">工作表</label>
+            <input type="text" id="input-source-sheet" placeholder="如: 7月份" />
+          </div>
+          <div class="option-group">
+            <label for="input-cell-range">单元格范围</label>
+            <input type="text" id="input-cell-range" placeholder="如: C3:D3" style="width:120px;" />
+          </div>
+          <div class="option-group" style="align-self:flex-end;">
+            <button id="btn-batch-search" class="btn btn-primary">🔎 批量搜索</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ============== 文本搜索面板 ============== -->
-    <section id="search-panel-text" class="search-panel">
+    <section id="search-panel-text" class="search-panel" style="display:none;">
       <div class="search-row">
         <div class="search-input-group">
           <label for="input-keyword">关键字</label>
@@ -68,68 +128,6 @@
       </div>
     </section>
 
-    <!-- ============== Excel 检索面板 ============== -->
-    <section id="search-panel-excel" class="search-panel" style="display:none;">
-      <div class="search-row">
-        <div class="search-input-group">
-          <label for="input-excel-keyword">搜索关键字（如：患者姓名、住院号）</label>
-          <input type="text" id="input-excel-keyword" placeholder="输入关键字..." />
-        </div>
-        <button id="btn-excel-search" class="btn btn-primary">🔎 搜索 Excel</button>
-      </div>
-
-      <div class="options-row">
-        <div class="option-group" style="flex:1;min-width:200px;">
-          <label>Excel 搜索目录（可添加多个）</label>
-          <div class="dir-list" id="excel-dir-list">
-            <div class="dir-input">
-              <input type="text" id="input-excel-root" placeholder="选择或输入 Excel 文件所在目录..." />
-              <button id="btn-excel-browse" class="btn btn-small">📁 浏览</button>
-            </div>
-          </div>
-          <button id="btn-add-excel-dir" class="btn btn-small" style="margin-top:6px;">➕ 添加目录</button>
-        </div>
-
-        <div class="option-group checkbox-group">
-          <label><input type="checkbox" id="chk-associative" checked />启用关联匹配</label>
-          <label><input type="checkbox" id="chk-excel-case" />区分大小写</label>
-        </div>
-
-        <div class="option-group">
-          <label for="input-assoc-cols">关联列（逗号分隔，留空=自动）</label>
-          <input type="text" id="input-assoc-cols" placeholder="如: 住院号,身份证号" />
-        </div>
-      </div>
-
-      <!-- 批量搜索（从指定范围提取关键字） -->
-      <div class="batch-section">
-        <div class="batch-header">📋 批量遍历搜索（从指定 Excel 范围提取关键字逐一搜索）</div>
-        <div class="batch-row">
-          <div class="option-group">
-            <label for="input-source-file">源文件</label>
-            <div class="dir-input">
-              <input type="text" id="input-source-file" placeholder="选择源 Excel 文件..." />
-              <button id="btn-source-browse" class="btn btn-small">📁 选择</button>
-            </div>
-          </div>
-          <div class="option-group">
-            <label for="input-source-sheet">工作表</label>
-            <input type="text" id="input-source-sheet" placeholder="如: 7月份" />
-          </div>
-          <div class="option-group">
-            <label for="input-cell-range">单元格范围</label>
-            <input type="text" id="input-cell-range" placeholder="如: C3:D3" style="width:120px;" />
-          </div>
-          <div class="option-group" style="align-self:flex-end;">
-            <button id="btn-batch-search" class="btn btn-primary">🔎 批量搜索</button>
-          </div>
-        </div>
-        <div style="margin-top:8px;font-size:12px;color:var(--text-muted);">
-          ⚡ 搜索范围使用上方已添加的 Excel 目录（并行搜索已启用）
-        </div>
-      </div>
-    </section>
-
     <!-- ============== 状态栏 ============== -->
     <section id="status-bar">
       <span id="status-text">就绪</span>
@@ -158,7 +156,7 @@
 
     <!-- ============== 底部信息栏 ============== -->
     <footer id="footer">
-      <span id="footer-info">File Searcher v0.2.0 | Rust + Tauri | 支持 Excel 检索</span>
+      <span id="footer-info">Flash Search v0.2.0 | Rust + Tauri | ⚡ 超快 Excel 检索</span>
     </footer>
   </div>
 
