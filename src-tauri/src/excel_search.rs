@@ -1,0 +1,953 @@
+// ============================================================
+// Excel 搜索模块 — 数据结构定义
+// ============================================================
+// 这个模块负责：
+// 1. 定义 Excel 搜索相关的数据结构
+// 2. 读取和解析 Excel 文件
+// 3. 精确匹配和关联匹配搜索
+// 4. 导出搜索结果到 Excel 和 Word
+// ============================================================
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// Excel 中一行数据的表示
+/// 列名 → 单元格值
+/// 例如：{"姓名": "张三", "住院号": "ZY2024001", "科室": "心内科"}
+pub type ExcelRow = HashMap<String, String>;
+
+/// 单个 Excel 文件的所有数据
+#[derive(Debug, Clone)]
+pub struct ExcelSheet {
+    /// 工作表名称（如 "Sheet1"、"住院记录"）
+    pub sheet_name: String,
+    /// 列名列表（保持原始顺序）
+    pub headers: Vec<String>,
+    /// 所有行数据，每行是一个 HashMap（列名 → 值）
+    pub rows: Vec<ExcelRow>,
+}
+
+/// 完整的 Excel 文件数据
+#[derive(Debug, Clone)]
+pub struct ExcelFile {
+    /// 文件路径
+    pub path: String,
+    /// 纯文件名
+    pub filename: String,
+    /// 所有工作表
+    pub sheets: Vec<ExcelSheet>,
+}
+
+/// 单条 Excel 搜索结果
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ExcelSearchResult {
+    /// 文件路径
+    pub path: String,
+    /// 文件名
+    pub filename: String,
+    /// 工作表名称
+    pub sheet_name: String,
+    /// 行号（从 1 开始）
+    pub row_number: usize,
+    /// 匹配到的列名
+    pub matched_column: String,
+    /// 匹配到的值
+    pub matched_value: String,
+    /// 该行所有列的数据（列名 → 值）
+    pub row_data: HashMap<String, String>,
+    /// 文件大小
+    pub file_size: u64,
+    /// 文件修改时间
+    pub modified: u64,
+}
+
+/// 关联匹配结果
+/// 包含主记录和通过关联字段找到的所有关联记录
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct AssociativeMatchResult {
+    /// 主记录（直接匹配到的记录）
+    pub primary: ExcelSearchResult,
+    /// 关联字段名（如 "住院号"、"身份证号"）
+    pub linked_by: String,
+    /// 关联字段的值
+    pub linked_value: String,
+    /// 通过关联字段找到的其他记录（不包括主记录本身）
+    pub related_records: Vec<ExcelSearchResult>,
+}
+
+/// Excel 搜索配置（从前端传过来）
+#[derive(Debug, Deserialize)]
+pub struct ExcelSearchConfig {
+    /// 搜索关键字
+    pub keyword: String,
+    /// 搜索目录
+    pub root_dir: String,
+    /// 是否启用关联匹配
+    pub enable_associative: bool,
+    /// 关联匹配使用的列名（逗号分隔，如 "住院号,身份证号"）
+    /// 如果不指定，系统自动选择所有列作为关联字段
+    pub associative_columns: String,
+    /// 是否区分大小写
+    pub case_sensitive: bool,
+    /// 最多返回多少条结果（0 = 不限）
+    pub max_results: usize,
+}
+
+/// 搜索完成后的统计信息
+#[derive(Debug, Serialize, Clone)]
+pub struct ExcelSearchStats {
+    /// 扫描了多少个 Excel 文件
+    pub files_scanned: u64,
+    /// 精确匹配找到了多少条
+    pub exact_matches: u64,
+    /// 关联匹配找到了多少条
+    pub associative_matches: u64,
+    /// 耗时（毫秒）
+    pub elapsed_ms: u64,
+}
+
+/// 搜索进度（实时发送给前端）
+#[derive(Debug, Serialize, Clone)]
+pub struct ExcelSearchProgress {
+    /// 当前正在处理的文件
+    pub current_file: String,
+    /// 已经扫描了多少个 Excel 文件
+    pub files_scanned: u64,
+    /// 当前阶段描述
+    pub stage: String,
+}
+
+// ============================================================
+// 文件识别与读取
+// ============================================================
+
+/// 判断一个文件是否是 Excel 文件（根据扩展名）
+pub fn is_excel_file(path: &std::path::Path) -> bool {
+    if let Some(ext) = path.extension() {
+        let ext = ext.to_string_lossy().to_lowercase();
+        matches!(ext.as_str(), "xlsx" | "xls" | "xlsm" | "xlsb" | "ods" | "csv")
+    } else {
+        false
+    }
+}
+
+/// 智能检测表头行在哪一行
+///
+/// 医院的 Excel 通常第 1 行是合并标题（如"2026年1月份体检患者登记"），
+/// 第 2 行才是真正的列名（序号、姓名、性别...）。
+///
+/// 检测逻辑：
+/// 1. 如果第 1 行超过 2/3 的单元格为空，或所有非空单元格值相同 → 是标题行，用第 2 行
+/// 2. 如果第 2 行也像标题行 → 继续往后找，最多找 5 行
+/// 3. 否则，默认第 1 行就是表头
+fn detect_header_row(all_rows: &[Vec<String>]) -> usize {
+    if all_rows.len() < 2 {
+        return 0;
+    }
+
+    for row_idx in 0..all_rows.len().min(5) {
+        let row = &all_rows[row_idx];
+        let total = row.len();
+        if total == 0 {
+            continue;
+        }
+
+        let empty_count = row.iter().filter(|c| c.is_empty()).count();
+        let empty_ratio = empty_count as f64 / total as f64;
+
+        // 收集非空值
+        let non_empty: Vec<&String> = row.iter().filter(|c| !c.is_empty()).collect();
+
+        // 如果大多数单元格为空 → 可能是合并标题行
+        if empty_ratio > 0.5 {
+            continue;
+        }
+
+        // 如果所有非空单元格值相同 → 合并标题行
+        if non_empty.len() >= 2 && non_empty.windows(2).all(|w| w[0] == w[1]) {
+            continue;
+        }
+
+        // 这一行看起来像正常的表头（有多个不同的非空值）
+        return row_idx;
+    }
+
+    // 如果前 5 行都像标题行，默认用第 1 行
+    0
+}
+
+/// 读取单个 Excel 文件的所有工作表数据
+pub fn read_excel_file(path: &std::path::Path) -> Result<ExcelFile, String> {
+    use calamine::{open_workbook, Reader, Xlsx};
+
+    let path_str = path.to_string_lossy().to_string();
+    let filename = path.file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+
+    // 打开 Excel 文件
+    let mut workbook: Xlsx<_> = open_workbook(path)
+        .map_err(|e| format!("无法打开 Excel 文件 {}: {}", path_str, e))?;
+
+    let mut sheets = Vec::new();
+    let sheet_names = workbook.sheet_names().to_vec();
+
+    for sheet_name in sheet_names {
+        // 读取工作表
+        let range = workbook.worksheet_range(&sheet_name)
+            .map_err(|e| format!("无法读取工作表 {}: {}", &sheet_name, e))?;
+
+        // 获取行迭代器
+        let mut rows_iter = range.rows();
+
+        // 读取所有行到 Vec（需要多次遍历）
+        let all_rows: Vec<Vec<String>> = rows_iter
+            .map(|row| row.iter().map(|c| c.to_string().trim().to_string()).collect())
+            .collect();
+
+        if all_rows.is_empty() {
+            continue;
+        }
+
+        // ---- 智能检测表头行 ----
+        // 医院 Excel 常见格式：第 1 行是合并标题，第 2 行才是真正的列名
+        // 检测方法：如果第 1 行大部分单元格为空或值相同 → 合并标题行，跳过去用第 2 行
+        let header_row_idx = detect_header_row(&all_rows);
+        let raw_headers = &all_rows[header_row_idx];
+
+        // 处理重复列名：给空列名或重复列名加序号
+        let mut unique_headers: Vec<String> = Vec::new();
+        let mut counter: HashMap<String, usize> = HashMap::new();
+        for (i, h) in raw_headers.iter().enumerate() {
+            let base = if h.is_empty() { format!("列{}", i + 1) } else { h.clone() };
+            let count = counter.entry(base.clone()).or_insert(0);
+            if *count == 0 {
+                unique_headers.push(base);
+            } else {
+                unique_headers.push(format!("{}_{}", base, *count));
+            }
+            *count += 1;
+        }
+
+        // 读取数据行（从表头下一行开始）
+        let mut data_rows = Vec::new();
+        for row in all_rows.iter().skip(header_row_idx + 1) {
+            let mut row_map = HashMap::new();
+            for (col_idx, cell) in row.iter().enumerate() {
+                let header = unique_headers.get(col_idx)
+                    .cloned()
+                    .unwrap_or_else(|| format!("列{}", col_idx + 1));
+                row_map.insert(header, cell.clone());
+            }
+            data_rows.push(row_map);
+        }
+
+        sheets.push(ExcelSheet {
+            sheet_name,
+            headers: unique_headers.clone(),
+            rows: data_rows,
+        });
+    }
+
+    Ok(ExcelFile {
+        path: path_str,
+        filename,
+        sheets,
+    })
+}
+
+/// 遍历目录，读取所有 Excel 文件
+pub fn read_all_excel_files(root_dir: &str) -> Result<Vec<ExcelFile>, String> {
+    use walkdir::WalkDir;
+
+    let mut excel_files = Vec::new();
+
+    for entry in WalkDir::new(root_dir)
+        .max_depth(10) // Excel 搜索限制 10 层深度
+        .follow_links(false)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+
+        let path = entry.path();
+
+        // 跳过隐藏文件
+        if path.file_name()
+            .map(|n| n.to_string_lossy().starts_with('~'))
+            .unwrap_or(false)
+        {
+            continue;
+        }
+
+        if !is_excel_file(path) {
+            continue;
+        }
+
+        match read_excel_file(path) {
+            Ok(excel) => excel_files.push(excel),
+            Err(_) => continue, // 读取失败则跳过
+        }
+    }
+
+    Ok(excel_files)
+}
+
+// ============================================================
+// 搜索函数
+// ============================================================
+
+/// 在 Excel 文件中执行精确匹配搜索
+///
+/// 遍历所有 Excel 文件的所有行，在每行的所有列中查找关键字
+pub fn search_exact(
+    excel_files: &[ExcelFile],
+    keyword: &str,
+    case_sensitive: bool,
+    max_results: usize,
+) -> Vec<ExcelSearchResult> {
+    let mut results = Vec::new();
+
+    for file in excel_files {
+        // 获取文件元数据
+        let file_size = std::fs::metadata(&file.path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let modified = std::fs::metadata(&file.path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+
+        for sheet in &file.sheets {
+            for (row_idx, row) in sheet.rows.iter().enumerate() {
+                let mut matched = false;
+                let mut matched_column = String::new();
+                let mut matched_value = String::new();
+
+                // 遍历这一行的所有列
+                for (col_name, col_value) in row.iter() {
+                    let is_match = if case_sensitive {
+                        col_value.contains(keyword)
+                    } else {
+                        col_value.to_lowercase().contains(&keyword.to_lowercase())
+                    };
+
+                    if is_match {
+                        matched = true;
+                        matched_column = col_name.clone();
+                        matched_value = col_value.clone();
+                        break; // 找到第一个匹配的列就停止
+                    }
+                }
+
+                if matched {
+                    results.push(ExcelSearchResult {
+                        path: file.path.clone(),
+                        filename: file.filename.clone(),
+                        sheet_name: sheet.sheet_name.clone(),
+                        row_number: row_idx + 2, // +2: 第1行是表头，行号从1开始
+                        matched_column,
+                        matched_value,
+                        row_data: row.clone(),
+                        file_size,
+                        modified,
+                    });
+
+                    // 检查是否达到上限
+                    if max_results > 0 && results.len() >= max_results {
+                        return results;
+                    }
+                }
+            }
+        }
+    }
+
+    results
+}
+
+/// 对比两个 row_data 是否相同（用于去重）
+fn rows_are_equal(a: &HashMap<String, String>, b: &HashMap<String, String>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    for (key, val_a) in a.iter() {
+        match b.get(key) {
+            Some(val_b) if val_a == val_b => continue,
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// 执行关联匹配搜索
+///
+/// 第一步：精确匹配找到主记录
+/// 第二步：从主记录中提取关联字段的值（如住院号）
+/// 第三步：用关联字段的值在所有 Excel 中搜索关联记录
+/// 第四步：去重、排除主记录本身
+pub fn search_associative(
+    excel_files: &[ExcelFile],
+    keyword: &str,
+    associative_columns: &str,
+    case_sensitive: bool,
+    max_results: usize,
+) -> Vec<AssociativeMatchResult> {
+    // ---- 第一步：精确匹配找到主记录 ----
+    let primary_results = search_exact(excel_files, keyword, case_sensitive, max_results);
+
+    // ---- 第二步：解析关联列 ----
+    let link_columns: Vec<String> = if associative_columns.is_empty() {
+        // 如果没指定关联列，后续从主记录的列中自动选择
+        Vec::new()
+    } else {
+        associative_columns
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .collect()
+    };
+
+    let mut associative_results = Vec::new();
+
+    for primary in &primary_results {
+        // ---- 确定这个主记录要用的关联列 ----
+        let effective_columns: Vec<String> = if link_columns.is_empty() {
+            // 自动选择：使用主记录中所有"看起来像 ID"的列
+            // 规则：列名包含"号"、"ID"、"码"、"编号"等关键词
+            primary.row_data.keys()
+                .filter(|k| {
+                    let k = k.to_lowercase();
+                    k.contains("号") || k.contains("id") || k.contains("码")
+                        || k.contains("编号") || k.contains("no")
+                })
+                .cloned()
+                .collect()
+        } else {
+            link_columns.clone()
+        };
+
+        for link_col in &effective_columns {
+            // 获取关联字段的值
+            let link_value = match primary.row_data.get(link_col) {
+                Some(v) if !v.is_empty() => v.clone(),
+                _ => continue,
+            };
+
+            // ---- 第三步：用关联值在所有 Excel 中搜索 ----
+            let mut related = Vec::new();
+            for file in excel_files {
+                let file_size = std::fs::metadata(&file.path)
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                let modified = std::fs::metadata(&file.path)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+
+                for sheet in &file.sheets {
+                    for (row_idx, row) in sheet.rows.iter().enumerate() {
+                        // 在关联字段所在的列中查找关联值
+                        if let Some(cell_value) = row.get(link_col) {
+                            let is_match = if case_sensitive {
+                                cell_value == &link_value
+                            } else {
+                                cell_value.to_lowercase() == link_value.to_lowercase()
+                            };
+
+                            if is_match {
+                                // 排除主记录本身（同一个文件且同一行）
+                                let is_same = primary.path == file.path
+                                    && primary.sheet_name == sheet.sheet_name
+                                    && primary.row_number == row_idx + 2;
+
+                                if is_same {
+                                    continue;
+                                }
+
+                                related.push(ExcelSearchResult {
+                                    path: file.path.clone(),
+                                    filename: file.filename.clone(),
+                                    sheet_name: sheet.sheet_name.clone(),
+                                    row_number: row_idx + 2,
+                                    matched_column: link_col.clone(),
+                                    matched_value: cell_value.clone(),
+                                    row_data: row.clone(),
+                                    file_size,
+                                    modified,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !related.is_empty() {
+                // ---- 第四步：去重 ----
+                let mut unique_related = Vec::new();
+                for r in related {
+                    if !unique_related.iter().any(|u: &ExcelSearchResult| {
+                        u.path == r.path
+                            && u.sheet_name == r.sheet_name
+                            && u.row_number == r.row_number
+                    }) {
+                        unique_related.push(r);
+                    }
+                }
+
+                associative_results.push(AssociativeMatchResult {
+                    primary: primary.clone(),
+                    linked_by: link_col.clone(),
+                    linked_value: link_value,
+                    related_records: unique_related,
+                });
+            }
+        }
+    }
+
+    associative_results
+}
+
+// ============================================================
+// Excel 导出
+// ============================================================
+
+/// 将关联匹配结果导出为新的 Excel 文件
+pub fn export_to_excel(
+    exact_results: &[ExcelSearchResult],
+    associative_results: &[AssociativeMatchResult],
+    output_path: &str,
+    keyword: &str,
+) -> Result<(), String> {
+    use rust_xlsxwriter::{Workbook, Format, FormatBorder, Color};
+
+    let mut workbook = Workbook::new();
+
+    // ---- 工作表1：搜索摘要 ----
+    let summary_sheet = workbook.add_worksheet();
+    summary_sheet.set_name("搜索摘要")
+        .map_err(|e| format!("无法设置工作表名: {}", e))?;
+
+    let header_format = Format::new()
+        .set_bold()
+        .set_background_color(Color::RGB(0x4472C4))
+        .set_font_color(Color::White)
+        .set_border(FormatBorder::Thin);
+
+    let cell_format = Format::new()
+        .set_border(FormatBorder::Thin);
+
+    summary_sheet.write_with_format(0, 0, "项目", &header_format)
+        .map_err(|e| format!("写入失败: {}", e))?;
+    summary_sheet.write_with_format(0, 1, "内容", &header_format)
+        .map_err(|e| format!("写入失败: {}", e))?;
+
+    let summary_data = vec![
+        ("搜索关键字", keyword.to_string()),
+        ("精确匹配数", exact_results.len().to_string()),
+        ("关联匹配组数", associative_results.len().to_string()),
+        ("关联记录总数", associative_results.iter()
+            .map(|a| a.related_records.len())
+            .sum::<usize>()
+            .to_string()),
+    ];
+
+    for (i, (label, value)) in summary_data.iter().enumerate() {
+        let label_str: &str = label;
+        let value_str: &str = value;
+        summary_sheet.write_with_format((i + 1) as u32, 0, label_str, &cell_format)
+            .map_err(|e| format!("写入失败: {}", e))?;
+        summary_sheet.write_with_format((i + 1) as u32, 1, value_str, &cell_format)
+            .map_err(|e| format!("写入失败: {}", e))?;
+    }
+
+    summary_sheet.set_column_width(0, 20)
+        .map_err(|e| format!("设置列宽失败: {}", e))?;
+    summary_sheet.set_column_width(1, 30)
+        .map_err(|e| format!("设置列宽失败: {}", e))?;
+
+    // ---- 工作表2：精确匹配结果 ----
+    if !exact_results.is_empty() {
+        let exact_sheet = workbook.add_worksheet();
+        exact_sheet.set_name("精确匹配")
+            .map_err(|e| format!("无法设置工作表名: {}", e))?;
+        write_results_sheet_inner(exact_sheet, exact_results, &header_format, &cell_format)?;
+    }
+
+    // ---- 工作表3+：关联匹配结果 ----
+    let mut grouped: HashMap<String, Vec<ExcelSearchResult>> = HashMap::new();
+    for assoc in associative_results {
+        let key = format!("关联_{}", assoc.linked_by);
+        grouped.entry(key)
+            .or_default()
+            .extend(assoc.related_records.iter().cloned());
+    }
+
+    for (group_name, records) in &grouped {
+        let sheet_name = if group_name.len() > 31 {
+            &group_name[..31]
+        } else {
+            group_name
+        };
+        let sheet = workbook.add_worksheet();
+        sheet.set_name(sheet_name)
+            .map_err(|e| format!("无法设置工作表名: {}", e))?;
+
+        write_results_sheet_inner(sheet, records, &header_format, &cell_format)?;
+    }
+
+    // ---- 保存文件 ----
+    workbook.save(output_path)
+        .map_err(|e| format!("保存 Excel 文件失败: {}", e))?;
+
+    Ok(())
+}
+
+/// 实际写入工作表内容
+fn write_results_sheet_inner(
+    sheet: &mut rust_xlsxwriter::Worksheet,
+    results: &[ExcelSearchResult],
+    header_format: &rust_xlsxwriter::Format,
+    cell_format: &rust_xlsxwriter::Format,
+) -> Result<(), String> {
+    if results.is_empty() {
+        sheet.write_with_format(0, 0, "无匹配结果", cell_format)
+            .map_err(|e| format!("写入失败: {}", e))?;
+        return Ok(());
+    }
+
+    // 收集所有列名（保持顺序）
+    let mut all_columns = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for result in results {
+        for col in result.row_data.keys() {
+            if seen.insert(col.clone()) {
+                all_columns.push(col.clone());
+            }
+        }
+    }
+
+    // 固定列：文件名、工作表、行号、匹配列
+    let fixed_cols = ["文件名", "工作表", "行号", "匹配列"];
+
+    // 写入表头
+    for (i, col) in fixed_cols.iter().enumerate() {
+        sheet.write_with_format(0, i as u16, *col, header_format)
+            .map_err(|e| format!("写入失败: {}", e))?;
+    }
+    for (i, col) in all_columns.iter().enumerate() {
+        sheet.write_with_format(0, (i + fixed_cols.len()) as u16, col.as_str(), header_format)
+            .map_err(|e| format!("写入失败: {}", e))?;
+    }
+
+    // 写入数据行
+    for (row_idx, result) in results.iter().enumerate() {
+        let r = (row_idx + 1) as u32;
+
+        sheet.write_with_format(r, 0, result.filename.as_str(), cell_format)
+            .map_err(|e| format!("写入失败: {}", e))?;
+        sheet.write_with_format(r, 1, result.sheet_name.as_str(), cell_format)
+            .map_err(|e| format!("写入失败: {}", e))?;
+        sheet.write_with_format(r, 2, result.row_number as u32, cell_format)
+            .map_err(|e| format!("写入失败: {}", e))?;
+        sheet.write_with_format(r, 3, result.matched_column.as_str(), cell_format)
+            .map_err(|e| format!("写入失败: {}", e))?;
+
+        for (col_idx, col) in all_columns.iter().enumerate() {
+            let value = result.row_data.get(col).map(|s| s.as_str()).unwrap_or("");
+            sheet.write_with_format(r, (col_idx + fixed_cols.len()) as u16, value, cell_format)
+                .map_err(|e| format!("写入失败: {}", e))?;
+        }
+    }
+
+    // 设置列宽
+    for i in 0..(fixed_cols.len() + all_columns.len()) {
+        sheet.set_column_width(i as u16, 15)
+            .map_err(|e| format!("设置列宽失败: {}", e))?;
+    }
+
+    Ok(())
+}
+
+// ============================================================
+// Word 报告生成
+// ============================================================
+
+/// 将搜索结果生成 Word 报告
+pub fn export_to_word(
+    exact_results: &[ExcelSearchResult],
+    associative_results: &[AssociativeMatchResult],
+    output_path: &str,
+    keyword: &str,
+) -> Result<(), String> {
+    use docx_rs::*;
+
+    let mut doc = Docx::new();
+
+    // ---- 标题 ----
+    doc = doc.add_paragraph(
+        Paragraph::new()
+            .add_run(
+                Run::new()
+                    .add_text(format!("医院信息检索报告"))
+                    .size(48)
+                    .bold()
+            )
+            .align(AlignmentType::Center)
+    );
+
+    doc = doc.add_paragraph(Paragraph::new().add_run(Run::new().add_text("")));
+
+    // ---- 搜索信息 ----
+    doc = doc.add_paragraph(
+        Paragraph::new()
+            .add_run(
+                Run::new()
+                    .add_text(format!("搜索关键字：{}", keyword))
+                    .size(24)
+            )
+    );
+    doc = doc.add_paragraph(
+        Paragraph::new()
+            .add_run(
+                Run::new()
+                    .add_text(format!("精确匹配结果：{} 条", exact_results.len()))
+                    .size(24)
+            )
+    );
+    doc = doc.add_paragraph(
+        Paragraph::new()
+            .add_run(
+                Run::new()
+                    .add_text(format!(
+                        "关联匹配结果：{} 组，共 {} 条关联记录",
+                        associative_results.len(),
+                        associative_results.iter().map(|a| a.related_records.len()).sum::<usize>()
+                    ))
+                    .size(24)
+            )
+    );
+
+    doc = doc.add_paragraph(Paragraph::new().add_run(Run::new().add_text("")));
+
+    // ---- 精确匹配结果 ----
+    doc = doc.add_paragraph(
+        Paragraph::new()
+            .add_run(
+                Run::new()
+                    .add_text("一、精确匹配结果")
+                    .size(32)
+                    .bold()
+            )
+    );
+
+    if exact_results.is_empty() {
+        doc = doc.add_paragraph(
+            Paragraph::new()
+                .add_run(Run::new().add_text("无精确匹配结果"))
+        );
+    } else {
+        let mut table_rows: Vec<TableRow> = Vec::new();
+
+        let mut all_columns = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for result in exact_results {
+            for col in result.row_data.keys() {
+                if seen.insert(col.clone()) {
+                    all_columns.push(col.clone());
+                }
+            }
+        }
+
+        // 表头行
+        let mut header_cells = Vec::new();
+        for h in &["文件名", "工作表", "行号", "匹配列"] {
+            header_cells.push(
+                TableCell::new()
+                    .add_paragraph(
+                        Paragraph::new()
+                            .add_run(Run::new().add_text(*h).bold().size(20))
+                    )
+            );
+        }
+        for h in &all_columns {
+            header_cells.push(
+                TableCell::new()
+                    .add_paragraph(
+                        Paragraph::new()
+                            .add_run(Run::new().add_text(h).bold().size(20))
+                    )
+            );
+        }
+        table_rows.push(TableRow::new(header_cells));
+
+        // 数据行
+        for result in exact_results {
+            let mut cells = Vec::new();
+            cells.push(cell(&result.filename));
+            cells.push(cell(&result.sheet_name));
+            cells.push(cell(&result.row_number.to_string()));
+            cells.push(cell(&result.matched_column));
+            for col in &all_columns {
+                let value = result.row_data.get(col).map(|s| s.as_str()).unwrap_or("");
+                cells.push(cell(value));
+            }
+            table_rows.push(TableRow::new(cells));
+        }
+
+        doc = doc.add_table(Table::new(table_rows));
+    }
+
+    doc = doc.add_paragraph(Paragraph::new().add_run(Run::new().add_text("")));
+
+    // ---- 关联匹配结果 ----
+    doc = doc.add_paragraph(
+        Paragraph::new()
+            .add_run(
+                Run::new()
+                    .add_text("二、关联匹配结果")
+                    .size(32)
+                    .bold()
+            )
+    );
+
+    if associative_results.is_empty() {
+        doc = doc.add_paragraph(
+            Paragraph::new()
+                .add_run(Run::new().add_text("无关联匹配结果"))
+        );
+    } else {
+        for (i, assoc) in associative_results.iter().enumerate() {
+            doc = doc.add_paragraph(
+                Paragraph::new()
+                    .add_run(
+                        Run::new()
+                            .add_text(format!(
+                                "{}. 主记录：{} (通过「{}」=「{}」关联)",
+                                i + 1,
+                                assoc.primary.matched_value,
+                                assoc.linked_by,
+                                assoc.linked_value
+                            ))
+                            .size(24)
+                            .bold()
+                    )
+            );
+
+            doc = doc.add_paragraph(
+                Paragraph::new()
+                    .add_run(
+                        Run::new()
+                            .add_text(format!(
+                                "   来源文件：{} | 工作表：{} | 行号：{}",
+                                assoc.primary.filename,
+                                assoc.primary.sheet_name,
+                                assoc.primary.row_number
+                            ))
+                            .size(20)
+                    )
+            );
+
+            doc = doc.add_paragraph(
+                Paragraph::new()
+                    .add_run(
+                        Run::new()
+                            .add_text(format!("   关联记录（{} 条）：", assoc.related_records.len()))
+                            .size(20)
+                    )
+            );
+
+            for related in &assoc.related_records {
+                doc = doc.add_paragraph(
+                    Paragraph::new()
+                        .add_run(
+                            Run::new()
+                                .add_text(format!(
+                                    "     • {} | {} | 行{} | {}",
+                                    related.filename,
+                                    related.sheet_name,
+                                    related.row_number,
+                                    related.matched_value
+                                ))
+                                .size(20)
+                        )
+                );
+            }
+
+            doc = doc.add_paragraph(Paragraph::new().add_run(Run::new().add_text("")));
+        }
+    }
+
+    // ---- 保存 ----
+    let file = std::fs::File::create(output_path)
+        .map_err(|e| format!("创建 Word 文件失败: {}", e))?;
+    let buf_writer = std::io::BufWriter::new(file);
+    doc.build().pack(buf_writer)
+        .map_err(|e| format!("生成 Word 文档失败: {}", e))?;
+
+    Ok(())
+}
+
+/// 辅助函数：创建 Word 表格单元格
+fn cell(text: &str) -> docx_rs::TableCell {
+    docx_rs::TableCell::new()
+        .add_paragraph(
+            docx_rs::Paragraph::new()
+                .add_run(docx_rs::Run::new().add_text(text).size(20))
+        )
+}
+
+// ============================================================
+// 测试
+// ============================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_read_specific_file() {
+        let path = std::path::Path::new(
+            r"C:\Users\Huawei\Documents\xwechat_files\wxid_t13abht96qpw22_b07a\msg\file\2026-07\2026年患者检查.xlsx"
+        );
+
+        if !path.exists() {
+            println!("文件不存在: {:?}", path);
+            return;
+        }
+
+        println!("文件存在，开始读取...");
+
+        match read_excel_file(path) {
+            Ok(excel) => {
+                println!("文件: {}", excel.filename);
+                for sheet in &excel.sheets {
+                    println!("工作表: {}", sheet.sheet_name);
+                    println!("表头: {:?}", sheet.headers);
+                    println!("总行数: {}", sheet.rows.len());
+
+                    // 打印前 5 行
+                    for (i, row) in sheet.rows.iter().take(5).enumerate() {
+                        println!("  行 {}: {:?}", i + 2, row);
+                    }
+
+                    // 搜索 "王优娥"
+                    for (i, row) in sheet.rows.iter().enumerate() {
+                        for (col, val) in row.iter() {
+                            if val.contains("王优娥") {
+                                println!("找到! 行{} 列[{}] = {}", i + 2, col, val);
+                            }
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                println!("读取失败: {}", e);
+            }
+        }
+    }
+}

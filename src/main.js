@@ -1,340 +1,469 @@
 // ============================================================
 // 文件关键字检索工具 - 前端交互逻辑
 // ============================================================
-// 这个文件是"中间人"，负责：
-// 1. 收集用户在界面上的输入
-// 2. 调用 Rust 后端的搜索函数
-// 3. 把结果显示在界面上
-// 4. 实时更新搜索进度
-// ============================================================
 
-// --- 从 Tauri 引入工具函数 ---
-// invoke: 调用 Rust 后端命令（就是 lib.rs 里用 #[tauri::command] 标记的函数）
-// listen: 监听 Rust 后端发来的事件（比如搜索进度）
-//
-// 因为我们是纯静态 HTML 项目（没有 Vite 等构建工具），
-// 不能用 npm 的 import 语法（@tauri-apps/api/core 这种）。
-// 所以在 tauri.conf.json 里开启了 withGlobalTauri: true，
-// Tauri 会把所有 API 挂载到 window.__TAURI__ 上，直接用就行。
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 // ============================================================
-// 第一部分：获取页面上的所有元素
+// 第一部分：DOM 元素
 // ============================================================
-// document.getElementById() 通过 HTML 标签的 id 获取对应的 DOM 元素
-// 这样 JS 就能读取用户输入、修改显示内容
 
-const inputKeyword = document.getElementById('input-keyword');  // 关键字输入框
-const inputRoot = document.getElementById('input-root');        // 目录路径输入框
-const inputExt = document.getElementById('input-ext');          // 扩展名过滤输入框
-const inputMaxSize = document.getElementById('input-max-size'); // 最大文件大小
-const inputMaxDepth = document.getElementById('input-max-depth'); // 搜索深度选择
-const chkRegex = document.getElementById('chk-regex');          // 正则复选框
-const chkCase = document.getElementById('chk-case');            // 区分大小写复选框
-const btnSearch = document.getElementById('btn-search');        // 搜索按钮
-const btnStop = document.getElementById('btn-stop');            // 停止按钮
-const btnBrowse = document.getElementById('btn-browse');        // 浏览按钮
-const resultsList = document.getElementById('results-list');    // 结果列表容器
-const statusText = document.getElementById('status-text');      // 状态文字
-const statusStats = document.getElementById('status-stats');    // 状态统计
-const footerInfo = document.getElementById('footer-info');      // 底部信息
+// --- 文本搜索 ---
+const inputKeyword = document.getElementById('input-keyword');
+const inputRoot = document.getElementById('input-root');
+const inputExt = document.getElementById('input-ext');
+const inputMaxSize = document.getElementById('input-max-size');
+const inputMaxDepth = document.getElementById('input-max-depth');
+const chkRegex = document.getElementById('chk-regex');
+const chkCase = document.getElementById('chk-case');
+const btnSearch = document.getElementById('btn-search');
+const btnBrowse = document.getElementById('btn-browse');
+
+// --- Excel 搜索 ---
+const inputExcelKeyword = document.getElementById('input-excel-keyword');
+const inputExcelRoot = document.getElementById('input-excel-root');
+const inputAssocCols = document.getElementById('input-assoc-cols');
+const chkAssociative = document.getElementById('chk-associative');
+const chkExcelCase = document.getElementById('chk-excel-case');
+const btnExcelSearch = document.getElementById('btn-excel-search');
+const btnExcelBrowse = document.getElementById('btn-excel-browse');
+
+// --- 模式切换 ---
+const tabText = document.getElementById('tab-text');
+const tabExcel = document.getElementById('tab-excel');
+const panelText = document.getElementById('search-panel-text');
+const panelExcel = document.getElementById('search-panel-excel');
+
+// --- 通用 ---
+const resultsList = document.getElementById('results-list');
+const excelResultsList = document.getElementById('excel-results-list');
+const statusText = document.getElementById('status-text');
+const statusStats = document.getElementById('status-stats');
+const footerInfo = document.getElementById('footer-info');
 
 // ============================================================
 // 第二部分：程序状态
 // ============================================================
 
-// 是否正在搜索中（防止重复点击搜索按钮）
 let isSearching = false;
-
-// 用于取消搜索的控制器（目前还没用，后续可以扩展）
-let abortController = null;
+let currentMode = 'text'; // 'text' | 'excel'
+let lastExcelResults = null; // 缓存上次搜索结果，用于导出
 
 // ============================================================
 // 第三部分：工具函数
 // ============================================================
 
-/// 把字节数转成人类可读的格式
-/// 比如：1024 → "1.0 KB"，1048576 → "1.0 MB"
 function formatFileSize(bytes) {
-  if (bytes < 1024) return `${bytes} B`;                     // 不足 1KB，显示字节
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;  // 显示 KB
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;         // 显示 MB
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/// 把 Unix 时间戳转成可读的日期时间字符串
-/// 比如：1690123456 → "2023/7/23 14:30:56"
-function formatTime(ts) {
-  const d = new Date(ts * 1000);  // JS 时间戳是毫秒，要乘以 1000
-  return d.toLocaleDateString('zh-CN') + ' ' + d.toLocaleTimeString('zh-CN');
-}
-
-/// 转义 HTML 特殊字符，防止 XSS 攻击
-/// 比如用户搜了 "<script>"，如果不转义，浏览器会把它当成代码执行
-/// 这个函数会把 < 变成 &lt;，> 变成 &gt;，这样浏览器就安全显示了
 function escapeHtml(text) {
   const div = document.createElement('div');
-  div.textContent = text;  // 利用 DOM 的自动转义能力
-  return div.innerHTML;     // 取出转义后的 HTML 字符串
+  div.textContent = text;
+  return div.innerHTML;
 }
 
-/// 高亮搜索结果中的关键字
-/// 在匹配的文字外面包一层 <mark> 标签，CSS 会把它标成黄色
-///
-/// 参数：
-///   text - 原始文本（如 "今天天气很好"）
-///   keyword - 关键字（如 "天气"）
-///   useRegex - 是否用正则模式
-///
-/// 返回：
-///   带 <mark> 标签的 HTML（如 "今天<mark>天气</mark>很好"）
 function highlightKeyword(text, keyword, useRegex) {
-  // 先转义 HTML，防止 <script> 之类的注入
   let escaped = escapeHtml(text);
   if (!keyword) return escaped;
-
   try {
     let pattern;
     if (useRegex) {
-      // 正则模式：直接把用户输入当正则用
       pattern = new RegExp(`(${keyword})`, 'gi');
     } else {
-      // 普通模式：先把关键字中的特殊字符转义，再当普通文本匹配
       pattern = new RegExp(`(${escapeRegExp(keyword)})`, 'gi');
     }
-    // 用 <mark> 标签包裹匹配的部分
-    // 比如 "abc<mark>关键字</mark>def"
     return escaped.replace(pattern, '<mark>$1</mark>');
   } catch {
-    // 正则表达式无效时，返回原文
     return escaped;
   }
 }
 
-/// 转义正则表达式中的特殊字符
-/// 比如用户搜 "hello.world"，. 在正则里是"匹配任意字符"
-/// 我们要把它转成 "hello\\.world"，让它匹配字面意义上的点号
 function escapeRegExp(string) {
-  // [] 里的字符都是正则特殊符号，前面加 \ 就变成普通字符了
   return string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 // ============================================================
-// 第四部分：渲染搜索结果
+// 第四部分：模式切换
 // ============================================================
 
-/// 把 Rust 返回的结果数组渲染到页面上
-///
-/// 参数：
-///   results - Rust 返回的 SearchResult 数组
-///   keyword - 搜索关键字（用于高亮）
-///   useRegex - 是否正则模式
-function renderResults(results, keyword, useRegex) {
-  // 清空结果列表
-  resultsList.innerHTML = '';
+tabText.addEventListener('click', () => {
+  currentMode = 'text';
+  tabText.classList.add('active');
+  tabExcel.classList.remove('active');
+  panelText.style.display = 'block';
+  panelExcel.style.display = 'none';
+  resultsList.style.display = 'block';
+  excelResultsList.style.display = 'none';
+  statusText.textContent = '就绪 - 输入关键字开始搜索';
+  statusStats.textContent = '';
+});
 
-  // 没有结果时显示提示
+tabExcel.addEventListener('click', () => {
+  currentMode = 'excel';
+  tabExcel.classList.add('active');
+  tabText.classList.remove('active');
+  panelExcel.style.display = 'block';
+  panelText.style.display = 'none';
+  resultsList.style.display = 'none';
+  excelResultsList.style.display = 'block';
+  statusText.textContent = '就绪 - 输入关键字搜索 Excel';
+  statusStats.textContent = '';
+});
+
+// ============================================================
+// 第五部分：文本搜索（原有功能）
+// ============================================================
+
+function renderResults(results, keyword, useRegex) {
+  resultsList.innerHTML = '';
   if (results.length === 0) {
     resultsList.innerHTML = '<div class="placeholder">没有找到匹配的结果</div>';
     return;
   }
-
-  // 遍历每条结果，创建对应的 HTML 元素
   for (const result of results) {
-    // 创建一个 div 元素代表一条结果
     const item = document.createElement('div');
     item.className = 'result-item';
-
-    // 对匹配内容进行高亮处理
     const highlighted = highlightKeyword(result.line_content, keyword, useRegex);
-
-    // 填充内容
-    // 四个列对应 CSS 中的 .col-path、.col-line、.col-content、.col-size
-    // title 属性鼠标悬停时显示完整路径
     item.innerHTML = `
-      <span class="col-path" title="${escapeHtml(result.path)}">
-        ${escapeHtml(result.path)}
-      </span>
+      <span class="col-path" title="${escapeHtml(result.path)}">${escapeHtml(result.path)}</span>
       <span class="col-line">${result.line_number}</span>
       <span class="col-content">${highlighted}</span>
       <span class="col-size">${formatFileSize(result.file_size)}</span>
     `;
-
-    // 双击结果项时在状态栏显示文件位置
-    // （以后可以改成用系统默认程序打开文件）
     item.addEventListener('dblclick', () => {
       statusText.textContent = `📂 ${result.path}:${result.line_number}`;
     });
-
-    // 把这条结果添加到列表中
     resultsList.appendChild(item);
   }
 }
 
-// ============================================================
-// 第五部分：搜索逻辑（核心！）
-// ============================================================
-
-/// 开始搜索
-/// 1. 验证输入
-/// 2. 收集配置
-/// 3. 调用 Rust 的 search_files 函数
-/// 4. 显示结果
 async function startSearch() {
-  // 如果正在搜索，忽略重复点击
   if (isSearching) return;
-
-  // ---- 验证输入 ----
   const keyword = inputKeyword.value.trim();
-  if (!keyword) {
-    statusText.textContent = '⚠️ 请输入搜索关键字';
-    return;
-  }
-
+  if (!keyword) { statusText.textContent = '⚠️ 请输入搜索关键字'; return; }
   const rootDir = inputRoot.value.trim();
-  if (!rootDir) {
-    statusText.textContent = '⚠️ 请选择搜索目录';
-    return;
-  }
+  if (!rootDir) { statusText.textContent = '⚠️ 请选择搜索目录'; return; }
 
-  // ---- 进入搜索状态 ----
   isSearching = true;
-  btnSearch.disabled = true;   // 禁用搜索按钮
-  btnStop.disabled = false;    // 启用停止按钮
+  btnSearch.disabled = true;
   statusText.textContent = '🔎 搜索中...';
   statusStats.textContent = '';
   resultsList.innerHTML = '<div class="placeholder">搜索中，请稍候...</div>';
 
-  // ---- 收集配置 ----
-  // 这个对象的结构和 Rust 的 SearchConfig 结构体一一对应
-  // Tauri 会自动把 JS 对象转成 Rust 结构体
   const config = {
-    keyword: keyword,
-    root_dir: rootDir,
-    use_regex: chkRegex.checked,       // 布尔值，复选框是否勾选
+    keyword, root_dir: rootDir,
+    use_regex: chkRegex.checked,
     case_sensitive: chkCase.checked,
-    file_extensions: inputExt.value.trim(),  // "txt,rs,md" 或空字符串
-    max_file_size_mb: parseInt(inputMaxSize.value) || 10,  // 转成数字
-    max_results: 5000,                 // 最多返回 5000 条结果
+    file_extensions: inputExt.value.trim(),
+    max_file_size_mb: parseInt(inputMaxSize.value) || 10,
+    max_results: 5000,
     max_depth: parseInt(inputMaxDepth.value) || 0,
   };
 
   try {
-    // ---- 调用 Rust 后端！ ----
-    // invoke() 是 Tauri 提供的关键函数
-    // 第一个参数：命令名称（对应 lib.rs 中 search_files 函数名）
-    // 第二个参数：传给 Rust 的参数（Tauri 自动转成 JSON）
-    //
-    // 这行代码会：
-    // 1. JS 把 config 转成 JSON
-    // 2. Tauri IPC 把 JSON 传给 Rust 进程
-    // 3. Rust 反序列化成 SearchConfig 结构体
-    // 4. 执行搜索函数
-    // 5. 结果序列化成 JSON 返回
-    // 6. JS 收到结果数组
     const results = await invoke('search_files', { config });
-
-    // ---- 显示结果 ----
     renderResults(results, keyword, config.use_regex);
-    statusText.textContent = `✅ 搜索完成`;
+    statusText.textContent = '✅ 搜索完成';
     statusStats.textContent = `共找到 ${results.length} 条匹配`;
   } catch (error) {
-    // ---- 处理错误 ----
-    // Rust 返回的 Err 会在这里变成 JavaScript 异常
     statusText.textContent = `❌ 搜索出错: ${error}`;
     resultsList.innerHTML = `<div class="placeholder">❌ ${escapeHtml(String(error))}</div>`;
   } finally {
-    // ---- 恢复界面状态 ----
     isSearching = false;
     btnSearch.disabled = false;
-    btnStop.disabled = true;
   }
 }
 
 // ============================================================
-// 第六部分：事件绑定
+// 第六部分：Excel 搜索
 // ============================================================
-// 把用户的操作（点击、按键）和对应的处理函数连接起来
 
-// 点击"搜索"按钮 → 开始搜索
-btnSearch.addEventListener('click', startSearch);
+function renderExcelResults(data) {
+  excelResultsList.innerHTML = '';
 
-// 在关键字输入框里按回车 → 开始搜索
-inputKeyword.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') startSearch();
-});
+  const { exact_results, associative_results, stats } = data;
 
-// 点击"停止"按钮 → 停止搜索（目前只是 UI 反馈）
-btnStop.addEventListener('click', () => {
-  if (abortController) {
-    abortController.abort();
+  // 创建导出按钮区域
+  const exportBar = document.createElement('div');
+  exportBar.className = 'export-bar';
+  exportBar.innerHTML = `
+    <button class="btn btn-small btn-export-excel">📥 导出 Excel</button>
+    <button class="btn btn-small btn-export-word">📝 导出 Word 报告</button>
+  `;
+  excelResultsList.appendChild(exportBar);
+
+  // 绑定导出事件
+  exportBar.querySelector('.btn-export-excel').addEventListener('click', () => exportToExcel(data));
+  exportBar.querySelector('.btn-export-word').addEventListener('click', () => exportToWord(data));
+
+  // 统计摘要
+  const summary = document.createElement('div');
+  summary.className = 'excel-summary';
+  summary.innerHTML = `
+    <div class="summary-item">📊 扫描 Excel 文件：<strong>${stats.files_scanned}</strong> 个</div>
+    <div class="summary-item">✅ 精确匹配：<strong>${stats.exact_matches}</strong> 条</div>
+    <div class="summary-item">🔗 关联匹配：<strong>${stats.associative_matches}</strong> 条</div>
+    <div class="summary-item">⏱ 耗时：<strong>${(stats.elapsed_ms / 1000).toFixed(2)}</strong> 秒</div>
+  `;
+  excelResultsList.appendChild(summary);
+
+  // 精确匹配结果
+  const exactSection = document.createElement('div');
+  exactSection.className = 'excel-section';
+  exactSection.innerHTML = '<h3>📋 精确匹配结果</h3>';
+  if (exact_results.length === 0) {
+    exactSection.innerHTML += '<p class="muted">无匹配结果</p>';
+  } else {
+    const table = buildExcelTable(exact_results);
+    exactSection.appendChild(table);
   }
-  isSearching = false;
-  btnSearch.disabled = false;
-  btnStop.disabled = true;
-  statusText.textContent = '⏹ 已停止';
-});
+  excelResultsList.appendChild(exactSection);
 
-// 点击"浏览"按钮 → 打开系统目录选择器
-btnBrowse.addEventListener('click', async () => {
-  // 先改状态，确认点击事件触发了
-  statusText.textContent = '📂 正在打开文件选择器...';
+  // 关联匹配结果
+  if (associative_results && associative_results.length > 0) {
+    const assocSection = document.createElement('div');
+    assocSection.className = 'excel-section';
+    assocSection.innerHTML = '<h3>🔗 关联匹配结果</h3>';
+
+    for (const assoc of associative_results) {
+      const group = document.createElement('div');
+      group.className = 'assoc-group';
+      group.innerHTML = `
+        <div class="assoc-header">
+          <span class="assoc-primary">📌 主记录：${escapeHtml(assoc.primary.matched_value)}</span>
+          <span class="assoc-link">通过「${escapeHtml(assoc.linked_by)}」=「${escapeHtml(assoc.linked_value)}」关联到 ${assoc.related_records.length} 条记录</span>
+        </div>
+        <div class="assoc-files">
+          ${assoc.related_records.map(r => `<span class="assoc-file-tag">${escapeHtml(r.filename)}</span>`).join('')}
+        </div>
+      `;
+      group.addEventListener('click', () => {
+        const detail = group.querySelector('.assoc-detail');
+        if (detail) {
+          detail.style.display = detail.style.display === 'none' ? 'block' : 'none';
+        }
+      });
+
+      // 关联记录详情表格
+      const detail = document.createElement('div');
+      detail.className = 'assoc-detail';
+      detail.style.display = 'none';
+      const detailResults = [assoc.primary, ...assoc.related_records];
+      detail.appendChild(buildExcelTable(detailResults));
+      group.appendChild(detail);
+
+      assocSection.appendChild(group);
+    }
+    excelResultsList.appendChild(assocSection);
+  }
+}
+
+function buildExcelTable(results) {
+  const table = document.createElement('table');
+  table.className = 'excel-table';
+
+  // 收集所有列名
+  const allColumns = [];
+  const seen = new Set();
+  for (const r of results) {
+    for (const col of Object.keys(r.row_data)) {
+      if (!seen.has(col)) { seen.add(col); allColumns.push(col); }
+    }
+  }
+
+  // 表头
+  const thead = document.createElement('thead');
+  const headerRow = document.createElement('tr');
+  ['文件名', '工作表', '行号', '匹配列', ...allColumns].forEach(h => {
+    const th = document.createElement('th');
+    th.textContent = h;
+    headerRow.appendChild(th);
+  });
+  thead.appendChild(headerRow);
+  table.appendChild(thead);
+
+  // 数据行
+  const tbody = document.createElement('tbody');
+  for (const r of results) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td title="${escapeHtml(r.path)}">${escapeHtml(r.filename)}</td>
+      <td>${escapeHtml(r.sheet_name)}</td>
+      <td>${r.row_number}</td>
+      <td><mark>${escapeHtml(r.matched_column)}</mark></td>
+      ${allColumns.map(c => `<td>${escapeHtml(r.row_data[c] || '')}</td>`).join('')}
+    `;
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+
+  return table;
+}
+
+async function startExcelSearch() {
+  if (isSearching) return;
+  const keyword = inputExcelKeyword.value.trim();
+  if (!keyword) { statusText.textContent = '⚠️ 请输入搜索关键字'; return; }
+  const rootDir = inputExcelRoot.value.trim();
+  if (!rootDir) { statusText.textContent = '⚠️ 请选择 Excel 目录'; return; }
+
+  isSearching = true;
+  btnExcelSearch.disabled = true;
+  statusText.textContent = '🔎 正在搜索 Excel 文件...';
+  statusStats.textContent = '';
+  excelResultsList.innerHTML = '<div class="placeholder">搜索中，请稍候...</div>';
+
+  const config = {
+    keyword,
+    root_dir: rootDir,
+    enable_associative: chkAssociative.checked,
+    associative_columns: inputAssocCols.value.trim(),
+    case_sensitive: chkExcelCase.checked,
+    max_results: 5000,
+  };
 
   try {
-    // 直接调用 dialog 插件的 open 命令
-    // dialog 插件的 open() 本质就是 invoke('plugin:dialog|open', { options })
-    // directory: true 表示选择文件夹，multiple: false 表示只能选一个
-    const selected = await invoke('plugin:dialog|open', {
+    const data = await invoke('search_excel', { config });
+    lastExcelResults = data;
+    renderExcelResults(data);
+    statusText.textContent = '✅ Excel 搜索完成';
+    statusStats.textContent = `精确 ${data.stats.exact_matches} 条 | 关联 ${data.stats.associative_matches} 条`;
+  } catch (error) {
+    statusText.textContent = `❌ 搜索出错: ${error}`;
+    excelResultsList.innerHTML = `<div class="placeholder">❌ ${escapeHtml(String(error))}</div>`;
+  } finally {
+    isSearching = false;
+    btnExcelSearch.disabled = false;
+  }
+}
+
+// ============================================================
+// 第七部分：导出功能
+// ============================================================
+
+async function exportToExcel(data) {
+  try {
+    statusText.textContent = '📥 正在导出 Excel...';
+    const selected = await invoke('plugin:dialog|save', {
       options: {
-        directory: true,
-        multiple: false,
-        title: '选择搜索目录'
+        title: '保存 Excel 文件',
+        defaultPath: '搜索结果.xlsx',
+        filters: [{ name: 'Excel 文件', extensions: ['xlsx'] }]
       }
     });
-    if (selected) {
-      inputRoot.value = selected;
-      statusText.textContent = '就绪';
-    } else {
-      statusText.textContent = '已取消选择';
-    }
+    if (!selected) { statusText.textContent = '已取消导出'; return; }
+
+    const result = await invoke('export_excel', {
+      exactResults: data.exact_results,
+      associativeResults: data.associative_results,
+      outputPath: selected,
+      keyword: data.exact_results.length > 0 ? '搜索' : inputExcelKeyword.value.trim(),
+    });
+    statusText.textContent = '✅ ' + result;
+  } catch (error) {
+    statusText.textContent = `❌ 导出 Excel 失败: ${error}`;
+  }
+}
+
+async function exportToWord(data) {
+  try {
+    statusText.textContent = '📝 正在生成 Word 报告...';
+    const selected = await invoke('plugin:dialog|save', {
+      options: {
+        title: '保存 Word 报告',
+        defaultPath: '搜索报告.docx',
+        filters: [{ name: 'Word 文档', extensions: ['docx'] }]
+      }
+    });
+    if (!selected) { statusText.textContent = '已取消导出'; return; }
+
+    const result = await invoke('export_word', {
+      exactResults: data.exact_results,
+      associativeResults: data.associative_results,
+      outputPath: selected,
+      keyword: inputExcelKeyword.value.trim(),
+    });
+    statusText.textContent = '✅ ' + result;
+  } catch (error) {
+    statusText.textContent = `❌ 导出 Word 失败: ${error}`;
+  }
+}
+
+// ============================================================
+// 第八部分：事件绑定
+// ============================================================
+
+btnSearch.addEventListener('click', startSearch);
+inputKeyword.addEventListener('keydown', (e) => { if (e.key === 'Enter') startSearch(); });
+
+btnExcelSearch.addEventListener('click', startExcelSearch);
+inputExcelKeyword.addEventListener('keydown', (e) => { if (e.key === 'Enter') startExcelSearch(); });
+
+// 浏览按钮
+btnBrowse.addEventListener('click', async () => {
+  statusText.textContent = '📂 正在打开文件选择器...';
+  try {
+    const selected = await invoke('plugin:dialog|open', {
+      options: { directory: true, multiple: false, title: '选择搜索目录' }
+    });
+    if (selected) { inputRoot.value = selected; statusText.textContent = '就绪'; }
+    else { statusText.textContent = '已取消选择'; }
   } catch (e) {
-    console.error('浏览按钮出错:', e);
+    statusText.textContent = '❌ 错误: ' + (e?.message || e);
+  }
+});
+
+btnExcelBrowse.addEventListener('click', async () => {
+  statusText.textContent = '📂 正在打开文件选择器...';
+  try {
+    const selected = await invoke('plugin:dialog|open', {
+      options: { directory: true, multiple: false, title: '选择 Excel 文件目录' }
+    });
+    if (selected) { inputExcelRoot.value = selected; statusText.textContent = '就绪'; }
+    else { statusText.textContent = '已取消选择'; }
+  } catch (e) {
     statusText.textContent = '❌ 错误: ' + (e?.message || e);
   }
 });
 
 // ============================================================
-// 第七部分：监听 Rust 后端事件
+// 第九部分：监听后端事件
 // ============================================================
 
-/// 设置事件监听器
-/// listen() 函数监听 Rust 端用 app_handle.emit() 发送的事件
 async function setupListeners() {
-  // 监听"搜索进度"事件
-  // Rust 每搜一个文件就会发一次
   await listen('search-progress', (event) => {
-    const progress = event.payload;  // 就是 Rust 的 SearchProgress 结构体
-    // 更新状态栏：显示已搜文件数和当前文件名
+    const progress = event.payload;
     statusText.textContent = `🔎 已扫描 ${progress.files_searched} 个文件...`;
-    statusStats.textContent = progress.current_file;  // 显示正在搜的文件名
+    statusStats.textContent = progress.current_file;
   });
 
-  // 监听"搜索完成"事件（用于统计，目前只是打个日志）
   await listen('search-complete', (event) => {
-    const stats = event.payload;  // Rust 的 SearchStats 结构体
-    console.log(
-      `搜索完成: ${stats.files_searched} 个文件, ` +
-      `${stats.matches_found} 条匹配, ${stats.elapsed_ms}ms`
-    );
+    const stats = event.payload;
+    console.log(`搜索完成: ${stats.files_searched} 个文件, ${stats.matches_found} 条匹配, ${stats.elapsed_ms}ms`);
+  });
+
+  // Excel 搜索进度
+  await listen('excel-progress', (event) => {
+    const progress = event.payload;
+    statusText.textContent = `📊 ${progress.stage}`;
+    statusStats.textContent = progress.current_file;
+  });
+
+  await listen('excel-complete', (event) => {
+    const stats = event.payload;
+    console.log(`Excel 搜索完成: ${stats.files_scanned} 个文件, ${stats.exact_matches}+${stats.associative_matches} 条匹配, ${stats.elapsed_ms}ms`);
   });
 }
 
-// 启动监听器
 setupListeners();
 
 // ============================================================
-// 第八部分：启动提示
+// 启动提示
 // ============================================================
 
 statusText.textContent = '就绪 - 输入关键字开始搜索';
-console.log('File Searcher v0.1.0 已加载');
+console.log('File Searcher v0.2.0 已加载');

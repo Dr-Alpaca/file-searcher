@@ -8,6 +8,9 @@
 // 4. 把结果返回给前端界面
 // ============================================================
 
+// --- 声明子模块 ---
+mod excel_search;
+
 // --- 引入外部依赖（相当于 import）---
 use regex::Regex;               // 正则表达式引擎
 use serde::Serialize;           // 序列化 trait，让 Rust 结构体能转成 JSON
@@ -425,7 +428,130 @@ fn search_files(
 }
 
 // ============================================================
-// 第四部分：程序入口
+// 第四部分：Excel 搜索命令
+// ============================================================
+
+/// Excel 搜索命令
+/// 调用 excel_search 模块的函数完成搜索
+#[tauri::command]
+fn search_excel(
+    app_handle: tauri::AppHandle,
+    config: excel_search::ExcelSearchConfig,
+) -> Result<serde_json::Value, String> {
+    let start = std::time::Instant::now();
+
+    // 发送进度：开始读取文件
+    let _ = app_handle.emit("excel-progress", excel_search::ExcelSearchProgress {
+        current_file: String::new(),
+        files_scanned: 0,
+        stage: "正在读取 Excel 文件...".into(),
+    });
+
+    // 读取所有 Excel 文件
+    let excel_files = excel_search::read_all_excel_files(&config.root_dir)?;
+
+    let files_scanned = excel_files.len() as u64;
+    let _ = app_handle.emit("excel-progress", excel_search::ExcelSearchProgress {
+        current_file: String::new(),
+        files_scanned,
+        stage: format!("已读取 {} 个 Excel 文件，开始搜索...", files_scanned),
+    });
+
+    // 执行精确匹配
+    let exact_results = excel_search::search_exact(
+        &excel_files,
+        &config.keyword,
+        config.case_sensitive,
+        config.max_results,
+    );
+
+    let exact_count = exact_results.len() as u64;
+
+    // 执行关联匹配（如果启用）
+    let mut associative_results = Vec::new();
+    let mut associative_count: u64 = 0;
+
+    if config.enable_associative {
+        let _ = app_handle.emit("excel-progress", excel_search::ExcelSearchProgress {
+            current_file: String::new(),
+            files_scanned,
+            stage: "正在执行关联匹配...".into(),
+        });
+
+        associative_results = excel_search::search_associative(
+            &excel_files,
+            &config.keyword,
+            &config.associative_columns,
+            config.case_sensitive,
+            config.max_results,
+        );
+
+        associative_count = associative_results.iter()
+            .map(|a| a.related_records.len() as u64)
+            .sum();
+    }
+
+    let elapsed = start.elapsed().as_millis() as u64;
+
+    // 发送完成事件
+    let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
+        files_scanned,
+        exact_matches: exact_count,
+        associative_matches: associative_count,
+        elapsed_ms: elapsed,
+    });
+
+    // 返回 JSON 结果
+    let result = serde_json::json!({
+        "exact_results": exact_results,
+        "associative_results": associative_results,
+        "stats": {
+            "files_scanned": files_scanned,
+            "exact_matches": exact_count,
+            "associative_matches": associative_count,
+            "elapsed_ms": elapsed,
+        }
+    });
+
+    Ok(result)
+}
+
+/// 导出 Excel 命令
+#[tauri::command]
+fn export_excel(
+    exact_results: Vec<excel_search::ExcelSearchResult>,
+    associative_results: Vec<excel_search::AssociativeMatchResult>,
+    output_path: String,
+    keyword: String,
+) -> Result<String, String> {
+    excel_search::export_to_excel(
+        &exact_results,
+        &associative_results,
+        &output_path,
+        &keyword,
+    )?;
+    Ok(format!("Excel 已保存到: {}", output_path))
+}
+
+/// 导出 Word 命令
+#[tauri::command]
+fn export_word(
+    exact_results: Vec<excel_search::ExcelSearchResult>,
+    associative_results: Vec<excel_search::AssociativeMatchResult>,
+    output_path: String,
+    keyword: String,
+) -> Result<String, String> {
+    excel_search::export_to_word(
+        &exact_results,
+        &associative_results,
+        &output_path,
+        &keyword,
+    )?;
+    Ok(format!("Word 报告已保存到: {}", output_path))
+}
+
+// ============================================================
+// 第五部分：程序入口
 // ============================================================
 
 /// Tauri 应用的入口点
@@ -441,7 +567,7 @@ pub fn run() {
         // 注册插件：系统对话框（浏览文件夹时使用）
         .plugin(tauri_plugin_dialog::init())
         // 注册命令：把 search_files 函数暴露给前端
-        .invoke_handler(tauri::generate_handler![search_files])
+        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word])
         // 加载配置并运行
         .run(tauri::generate_context!())
         // 如果出错，直接崩溃并显示错误信息

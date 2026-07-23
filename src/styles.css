@@ -19,34 +19,33 @@
 /* ============ 第二部分：CSS 变量（调色盘） ============ */
 
 /* :root 代表文档根元素，在这里定义全局 CSS 变量 */
-/* 这套配色叫 Catppuccin Mocha，一个非常流行的暗色主题 */
+/* 蓝白配色主题 */
 :root {
   /* ---- 背景色 ---- */
-  --bg-primary: #1e1e2e;    /* 主背景：深紫黑色 */
-  --bg-secondary: #181825;  /* 次背景：更深一点 */
-  --bg-surface: #252536;    /* 卡片/面板背景 */
-  --bg-hover: #313244;      /* 鼠标悬停时的背景 */
+  --bg-primary: #ffffff;      /* 主背景：白色 */
+  --bg-secondary: #f0f4f8;    /* 次背景：浅灰蓝 */
+  --bg-surface: #f8fafc;      /* 卡片/面板背景 */
+  --bg-hover: #e2e8f0;        /* 鼠标悬停时的背景 */
 
   /* ---- 文字颜色 ---- */
-  --text-primary: #cdd6f4;  /* 主文字：浅灰白 */
-  --text-secondary: #a6adc8;/* 次要文字：灰色 */
-  --text-muted: #6c7086;    /* 辅助文字：暗灰色 */
+  --text-primary: #1e293b;    /* 主文字：深灰黑 */
+  --text-secondary: #475569;  /* 次要文字：中灰 */
+  --text-muted: #94a3b8;      /* 辅助文字：浅灰 */
 
   /* ---- 强调色 ---- */
-  --accent: #89b4fa;        /* 蓝色强调色（搜索按钮、链接） */
-  --accent-hover: #74c7ec;  /* 强调色悬停变亮 */
-  --danger: #f38ba8;        /* 红色警告色（停止按钮） */
-  --danger-hover: #eba0ac;  /* 警告色悬停 */
-  --border: #45475a;        /* 边框颜色 */
-  --highlight: #f9e2af;     /* 黄色高亮（搜索结果中的关键字） */
-  --success: #a6e3a1;       /* 绿色成功色（完成状态） */
+  --accent: #2563eb;          /* 蓝色强调色 */
+  --accent-hover: #1d4ed8;    /* 强调色悬停变深 */
+  --danger: #ef4444;          /* 红色警告色 */
+  --danger-hover: #dc2626;    /* 警告色悬停 */
+  --border: #cbd5e1;          /* 边框颜色 */
+  --highlight: #dbeafe;       /* 高亮背景（浅蓝） */
+  --highlight-text: #1e40af;  /* 高亮文字（深蓝） */
+  --success: #16a34a;         /* 绿色成功色 */
 
   /* ---- 字体 ---- */
   --font-mono: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
-      /* 等宽字体：用于代码、行号等需要对齐的文字 */
   --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI',
                'PingFang SC', 'Microsoft YaHei', sans-serif;
-      /* 无衬线字体：用于正文，好看易读 */
 }
 
 /* ============ 第三部分：全局样式 ============ */
@@ -356,9 +355,9 @@ input[type="number"] {
   white-space: nowrap;        /* 不换行 */
 }
 
-/* 行号：黄色等宽字体 */
+/* 行号：蓝色等宽字体 */
 .result-item .col-line {
-  color: var(--highlight);
+  color: var(--accent);
   font-family: var(--font-mono);
   text-align: center;
 }
@@ -373,10 +372,11 @@ input[type="number"] {
 
 /* 高亮标记（<mark> 标签） */
 .result-item .col-content mark {
-  background: rgba(249, 226, 175, 0.3); /* 半透明黄色背景 */
-  color: var(--highlight);              /* 黄色文字 */
+  background: var(--highlight);      /* 浅蓝背景 */
+  color: var(--highlight-text);      /* 深蓝文字 */
   border-radius: 2px;
   padding: 0 2px;
+  font-weight: 600;
 }
 
 /* 文件大小 */
@@ -390,27 +390,223 @@ input[type="number"] {
 /* ============ 第十二部分：自定义滚动条 ============ */
 
 /* 滚动条整体宽度 */
-#results-list::-webkit-scrollbar {
+#results-list::-webkit-scrollbar,
+#excel-results-list::-webkit-scrollbar {
   width: 8px;
 }
 
 /* 滚动条轨道 */
-#results-list::-webkit-scrollbar-track {
-  background: var(--bg-primary);
+#results-list::-webkit-scrollbar-track,
+#excel-results-list::-webkit-scrollbar-track {
+  background: var(--bg-secondary);
 }
 
 /* 滚动条滑块 */
-#results-list::-webkit-scrollbar-thumb {
+#results-list::-webkit-scrollbar-thumb,
+#excel-results-list::-webkit-scrollbar-thumb {
   background: var(--border);
   border-radius: 4px;
 }
 
 /* 滚动条滑块悬停 */
-#results-list::-webkit-scrollbar-thumb:hover {
+#results-list::-webkit-scrollbar-thumb:hover,
+#excel-results-list::-webkit-scrollbar-thumb:hover {
   background: var(--text-muted);
 }
 
-/* ============ 第十三部分：底部 ============ */
+/* ============ 第十三部分：模式切换标签 ============ */
+
+.mode-tabs {
+  display: flex;
+  gap: 4px;
+  -webkit-app-region: no-drag;
+}
+
+.mode-tab {
+  padding: 6px 16px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.15s;
+  font-family: var(--font-sans);
+}
+
+.mode-tab:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.mode-tab.active {
+  background: var(--accent);
+  color: var(--bg-primary);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+/* ============ 第十四部分：Excel 搜索结果 ============ */
+
+.export-bar {
+  display: flex;
+  gap: 10px;
+  padding: 10px 20px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+
+.excel-summary {
+  display: flex;
+  gap: 24px;
+  padding: 12px 20px;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.summary-item {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.summary-item strong {
+  color: var(--accent);
+}
+
+.excel-section {
+  padding: 0;
+}
+
+.excel-section h3 {
+  padding: 12px 20px;
+  font-size: 15px;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+  margin: 0;
+}
+
+.excel-section .muted {
+  padding: 16px 20px;
+  color: var(--text-muted);
+  margin: 0;
+}
+
+/* 关联匹配组 */
+.assoc-group {
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.assoc-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 20px;
+  background: var(--bg-secondary);
+  transition: background 0.1s;
+}
+
+.assoc-header:hover {
+  background: var(--bg-hover);
+}
+
+.assoc-primary {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.assoc-link {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.assoc-files {
+  display: flex;
+  gap: 6px;
+  padding: 6px 20px;
+  flex-wrap: wrap;
+}
+
+.assoc-file-tag {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.assoc-detail {
+  padding: 0;
+  border-top: 1px solid var(--border);
+}
+
+/* Excel 数据表格 */
+.excel-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.excel-table thead {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+
+.excel-table th {
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  padding: 8px 10px;
+  text-align: left;
+  font-weight: 600;
+  border-bottom: 2px solid var(--border);
+  white-space: nowrap;
+}
+
+.excel-table td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-primary);
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.excel-table tbody tr:hover {
+  background: var(--bg-hover);
+}
+
+.excel-table td mark {
+  background: var(--highlight);
+  color: var(--highlight-text);
+  border-radius: 2px;
+  padding: 0 2px;
+  font-weight: 600;
+}
+
+#excel-results-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0;
+}
+
+#excel-results-list .placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 200px;
+  color: var(--text-muted);
+  font-size: 15px;
+}
+
+/* ============ 第十五部分：底部 ============ */
 
 footer#footer {
   padding: 6px 20px;
