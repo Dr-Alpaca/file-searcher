@@ -550,6 +550,46 @@ fn export_word(
     Ok(format!("Word 报告已保存到: {}", output_path))
 }
 
+/// 批量搜索：从指定 Excel 范围读取值，逐一搜索
+#[tauri::command]
+fn batch_search_excel(
+    app_handle: tauri::AppHandle,
+    config: excel_search::BatchSearchConfig,
+) -> Result<serde_json::Value, String> {
+    let start = std::time::Instant::now();
+
+    let _ = app_handle.emit("excel-progress", excel_search::ExcelSearchProgress {
+        current_file: config.source_file.clone(),
+        files_scanned: 0,
+        stage: "正在读取源范围...".into(),
+    });
+
+    let batch_results = excel_search::batch_search_from_range(&config)?;
+
+    let elapsed = start.elapsed().as_millis() as u64;
+    let total_exact: u64 = batch_results.iter().map(|r| r.exact_results.len() as u64).sum();
+    let total_assoc: u64 = batch_results.iter()
+        .map(|r| r.associative_results.iter().map(|a| a.related_records.len() as u64).sum::<u64>())
+        .sum();
+
+    let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
+        files_scanned: 0,
+        exact_matches: total_exact,
+        associative_matches: total_assoc,
+        elapsed_ms: elapsed,
+    });
+
+    Ok(serde_json::json!({
+        "batch_results": batch_results,
+        "total_keywords": batch_results.len(),
+        "stats": {
+            "exact_matches": total_exact,
+            "associative_matches": total_assoc,
+            "elapsed_ms": elapsed,
+        }
+    }))
+}
+
 // ============================================================
 // 第五部分：程序入口
 // ============================================================
@@ -567,7 +607,7 @@ pub fn run() {
         // 注册插件：系统对话框（浏览文件夹时使用）
         .plugin(tauri_plugin_dialog::init())
         // 注册命令：把 search_files 函数暴露给前端
-        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word])
+        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, batch_search_excel])
         // 加载配置并运行
         .run(tauri::generate_context!())
         // 如果出错，直接崩溃并显示错误信息

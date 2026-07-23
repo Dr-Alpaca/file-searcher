@@ -97,6 +97,31 @@
           <input type="text" id="input-assoc-cols" placeholder="如: 住院号,身份证号" />
         </div>
       </div>
+
+      <!-- 批量搜索（从指定范围提取关键字） -->
+      <div class="batch-section">
+        <div class="batch-header">📋 批量遍历搜索（从指定 Excel 范围提取关键字逐一搜索）</div>
+        <div class="batch-row">
+          <div class="option-group">
+            <label for="input-source-file">源文件</label>
+            <div class="dir-input">
+              <input type="text" id="input-source-file" placeholder="选择源 Excel 文件..." />
+              <button id="btn-source-browse" class="btn btn-small">📁 选择</button>
+            </div>
+          </div>
+          <div class="option-group">
+            <label for="input-source-sheet">工作表</label>
+            <input type="text" id="input-source-sheet" placeholder="如: 7月份" />
+          </div>
+          <div class="option-group">
+            <label for="input-cell-range">单元格范围</label>
+            <input type="text" id="input-cell-range" placeholder="如: C3:D3" style="width:120px;" />
+          </div>
+          <div class="option-group" style="align-self:flex-end;">
+            <button id="btn-batch-search" class="btn btn-primary">🔎 批量搜索</button>
+          </div>
+        </div>
+      </div>
     </section>
 
     <!-- ============== 状态栏 ============== -->

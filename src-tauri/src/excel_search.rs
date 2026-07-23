@@ -198,7 +198,7 @@ pub fn read_excel_file(path: &std::path::Path) -> Result<ExcelFile, String> {
             .map_err(|e| format!("无法读取工作表 {}: {}", &sheet_name, e))?;
 
         // 获取行迭代器
-        let mut rows_iter = range.rows();
+        let rows_iter = range.rows();
 
         // 读取所有行到 Vec（需要多次遍历）
         let all_rows: Vec<Vec<String>> = rows_iter
@@ -899,6 +899,195 @@ fn cell(text: &str) -> docx_rs::TableCell {
             docx_rs::Paragraph::new()
                 .add_run(docx_rs::Run::new().add_text(text).size(20))
         )
+}
+
+// ============================================================
+// 批量搜索：从指定 Excel 的指定区域读取值，逐一搜索
+// ============================================================
+
+/// 解析 A1 格式的单元格范围，返回 (起始行, 起始列, 结束行, 结束列)
+/// 全部 1-based（与 Excel 一致）
+///
+/// 例如："C3:D3" → (3, 3, 3, 4)
+///       "A1:B5" → (1, 1, 5, 2)
+///       "C3"    → (3, 3, 3, 3)
+fn parse_cell_range(range: &str) -> Result<(usize, usize, usize, usize), String> {
+    let range = range.trim().to_uppercase();
+    let parts: Vec<&str> = range.split(':').collect();
+
+    if parts.is_empty() || parts.len() > 2 {
+        return Err(format!("无效的范围格式: {}", range));
+    }
+
+    let parse_single = |s: &str| -> Result<(usize, usize), String> {
+        // 分离字母部分和数字部分
+        let col_str: String = s.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+        let row_str: String = s.chars().skip_while(|c| c.is_ascii_alphabetic()).collect();
+
+        if col_str.is_empty() || row_str.is_empty() {
+            return Err(format!("无效的单元格: {}", s));
+        }
+
+        // 列字母 → 数字 (A=1, B=2, ..., Z=26, AA=27, ...)
+        let mut col = 0usize;
+        for c in col_str.chars() {
+            col = col * 26 + (c as usize - 'A' as usize + 1);
+        }
+
+        let row: usize = row_str.parse::<usize>()
+            .map_err(|_| format!("无效的行号: {}", row_str))?;
+
+        Ok((row, col))
+    };
+
+    let (start_row, start_col) = parse_single(parts[0])?;
+
+    if parts.len() == 1 {
+        return Ok((start_row, start_col, start_row, start_col));
+    }
+
+    let (end_row, end_col) = parse_single(parts[1])?;
+
+    // 确保 start <= end
+    Ok((
+        start_row.min(end_row),
+        start_col.min(end_col),
+        start_row.max(end_row),
+        start_col.max(end_col),
+    ))
+}
+
+/// 从指定 Excel 文件的指定工作表中读取指定范围的所有单元格值
+pub fn read_cells_from_range(
+    file_path: &str,
+    sheet_name: &str,
+    range: &str,
+) -> Result<Vec<String>, String> {
+    use calamine::{open_workbook, Reader, Xlsx};
+
+    let (start_row, start_col, end_row, end_col) = parse_cell_range(range)?;
+
+    let path = std::path::Path::new(file_path);
+    let mut workbook: Xlsx<_> = open_workbook(path)
+        .map_err(|e| format!("无法打开 Excel 文件: {}", e))?;
+
+    let sheet_names = workbook.sheet_names().to_vec();
+    let target_sheet = sheet_names.iter()
+        .find(|n| n.as_str() == sheet_name)
+        .ok_or_else(|| format!("找不到工作表: {}", sheet_name))?;
+
+    let range_data = workbook.worksheet_range(target_sheet)
+        .map_err(|e| format!("无法读取工作表: {}", e))?;
+
+    let mut values = Vec::new();
+
+    // 收集范围内的所有行（转为 Vec 方便随机访问）
+    let all_rows: Vec<Vec<String>> = range_data.rows()
+        .map(|row| row.iter().map(|c| c.to_string().trim().to_string()).collect())
+        .collect();
+
+    // 遍历指定范围
+    for row_idx in start_row..=end_row {
+        let row_0based = row_idx - 1;
+
+        if row_0based >= all_rows.len() {
+            break; // 超出实际行数
+        }
+
+        for col_idx in start_col..=end_col {
+            let col_0based = col_idx - 1;
+
+            if let Some(cell) = all_rows[row_0based].get(col_0based) {
+                if !cell.is_empty() {
+                    values.push(cell.clone());
+                }
+            }
+        }
+    }
+
+    Ok(values)
+}
+
+/// 批量搜索配置
+#[derive(Debug, Deserialize)]
+pub struct BatchSearchConfig {
+    /// 源 Excel 文件路径
+    pub source_file: String,
+    /// 源工作表名
+    pub source_sheet: String,
+    /// 单元格范围（如 "C3:D3"）
+    pub cell_range: String,
+    /// 搜索目录（在哪里搜索其他 Excel）
+    pub search_dir: String,
+    /// 是否启用关联匹配
+    pub enable_associative: bool,
+    /// 关联列
+    pub associative_columns: String,
+    /// 是否区分大小写
+    pub case_sensitive: bool,
+    /// 最大结果数
+    pub max_results: usize,
+}
+
+/// 批量搜索结果
+#[derive(Debug, Serialize, Clone)]
+pub struct BatchSearchResult {
+    /// 从这个单元格提取的关键字
+    pub keyword: String,
+    /// 精确匹配结果
+    pub exact_results: Vec<ExcelSearchResult>,
+    /// 关联匹配结果
+    pub associative_results: Vec<AssociativeMatchResult>,
+}
+
+/// 从指定范围读取所有值，然后对每个值执行搜索
+pub fn batch_search_from_range(
+    config: &BatchSearchConfig,
+) -> Result<Vec<BatchSearchResult>, String> {
+    // 第一步：读取源范围中的所有值
+    let keywords = read_cells_from_range(
+        &config.source_file,
+        &config.source_sheet,
+        &config.cell_range,
+    )?;
+
+    if keywords.is_empty() {
+        return Err("指定范围内没有找到任何值".into());
+    }
+
+    // 第二步：读取搜索目录中的所有 Excel 文件
+    let excel_files = read_all_excel_files(&config.search_dir)?;
+
+    // 第三步：对每个关键字执行搜索
+    let mut all_results = Vec::new();
+    for keyword in &keywords {
+        let exact = search_exact(
+            &excel_files,
+            keyword,
+            config.case_sensitive,
+            config.max_results,
+        );
+
+        let associative = if config.enable_associative {
+            search_associative(
+                &excel_files,
+                keyword,
+                &config.associative_columns,
+                config.case_sensitive,
+                config.max_results,
+            )
+        } else {
+            Vec::new()
+        };
+
+        all_results.push(BatchSearchResult {
+            keyword: keyword.clone(),
+            exact_results: exact,
+            associative_results: associative,
+        });
+    }
+
+    Ok(all_results)
 }
 
 // ============================================================

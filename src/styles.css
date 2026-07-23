@@ -155,7 +155,8 @@ header#toolbar .toolbar-actions {
 
 /* ============ 第七部分：搜索面板 ============ */
 
-#search-panel {
+#search-panel,
+.search-panel {
   padding: 16px 20px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
@@ -607,6 +608,29 @@ input[type="number"] {
 }
 
 /* ============ 第十五部分：底部 ============ */
+
+/* 批量搜索区域 */
+.batch-section {
+  margin-top: 16px;
+  padding: 12px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.batch-header {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent);
+  margin-bottom: 10px;
+}
+
+.batch-row {
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
 
 footer#footer {
   padding: 6px 20px;

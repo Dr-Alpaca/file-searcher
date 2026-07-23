@@ -35,6 +35,13 @@ const tabExcel = document.getElementById('tab-excel');
 const panelText = document.getElementById('search-panel-text');
 const panelExcel = document.getElementById('search-panel-excel');
 
+// --- 批量搜索 ---
+const inputSourceFile = document.getElementById('input-source-file');
+const inputSourceSheet = document.getElementById('input-source-sheet');
+const inputCellRange = document.getElementById('input-cell-range');
+const btnSourceBrowse = document.getElementById('btn-source-browse');
+const btnBatchSearch = document.getElementById('btn-batch-search');
+
 // --- 通用 ---
 const resultsList = document.getElementById('results-list');
 const excelResultsList = document.getElementById('excel-results-list');
@@ -342,7 +349,129 @@ async function startExcelSearch() {
 }
 
 // ============================================================
-// 第七部分：导出功能
+// 第七部分：批量搜索
+// ============================================================
+
+function renderBatchResults(data) {
+  excelResultsList.innerHTML = '';
+
+  const { batch_results, total_keywords, stats } = data;
+
+  // 导出按钮
+  const exportBar = document.createElement('div');
+  exportBar.className = 'export-bar';
+  exportBar.innerHTML = `
+    <button class="btn btn-small btn-export-excel">📥 导出 Excel</button>
+    <button class="btn btn-small btn-export-word">📝 导出 Word 报告</button>
+  `;
+  excelResultsList.appendChild(exportBar);
+
+  exportBar.querySelector('.btn-export-excel').addEventListener('click', () => {
+    // 合并所有结果
+    const allExact = batch_results.flatMap(r => r.exact_results);
+    const allAssoc = batch_results.flatMap(r => r.associative_results);
+    exportToExcel({ exact_results: allExact, associative_results: allAssoc, stats });
+  });
+  exportBar.querySelector('.btn-export-word').addEventListener('click', () => {
+    const allExact = batch_results.flatMap(r => r.exact_results);
+    const allAssoc = batch_results.flatMap(r => r.associative_results);
+    exportToWord({ exact_results: allExact, associative_results: allAssoc, stats });
+  });
+
+  // 统计摘要
+  const summary = document.createElement('div');
+  summary.className = 'excel-summary';
+  summary.innerHTML = `
+    <div class="summary-item">🏷 搜索关键字数：<strong>${total_keywords}</strong> 个</div>
+    <div class="summary-item">✅ 精确匹配：<strong>${stats.exact_matches}</strong> 条</div>
+    <div class="summary-item">🔗 关联匹配：<strong>${stats.associative_matches}</strong> 条</div>
+    <div class="summary-item">⏱ 耗时：<strong>${(stats.elapsed_ms / 1000).toFixed(2)}</strong> 秒</div>
+  `;
+  excelResultsList.appendChild(summary);
+
+  // 按关键字分组显示
+  for (const batch of batch_results) {
+    const section = document.createElement('div');
+    section.className = 'excel-section';
+
+    const hasResults = batch.exact_results.length > 0 || batch.associative_results.length > 0;
+    const icon = hasResults ? '✅' : '❌';
+    section.innerHTML = `<h3>${icon} 关键字：<mark>${escapeHtml(batch.keyword)}</mark> — 精确 ${batch.exact_results.length} 条 | 关联 ${batch.associative_results.length} 组</h3>`;
+
+    if (hasResults) {
+      if (batch.exact_results.length > 0) {
+        section.appendChild(buildExcelTable(batch.exact_results));
+      }
+
+      for (const assoc of batch.associative_results) {
+        const group = document.createElement('div');
+        group.className = 'assoc-group';
+        group.innerHTML = `
+          <div class="assoc-header">
+            <span class="assoc-primary">🔗 关联：${escapeHtml(assoc.linked_by)} = ${escapeHtml(assoc.linked_value)}</span>
+            <span class="assoc-link">${assoc.related_records.length} 条关联记录</span>
+          </div>
+        `;
+        const detail = document.createElement('div');
+        detail.className = 'assoc-detail';
+        detail.style.display = 'none';
+        detail.appendChild(buildExcelTable([assoc.primary, ...assoc.related_records]));
+        group.appendChild(detail);
+        group.addEventListener('click', () => {
+          detail.style.display = detail.style.display === 'none' ? 'block' : 'none';
+        });
+        section.appendChild(group);
+      }
+    }
+
+    excelResultsList.appendChild(section);
+  }
+}
+
+async function startBatchSearch() {
+  if (isSearching) return;
+  const sourceFile = inputSourceFile.value.trim();
+  if (!sourceFile) { statusText.textContent = '⚠️ 请选择源 Excel 文件'; return; }
+  const sourceSheet = inputSourceSheet.value.trim();
+  if (!sourceSheet) { statusText.textContent = '⚠️ 请输入工作表名'; return; }
+  const cellRange = inputCellRange.value.trim();
+  if (!cellRange) { statusText.textContent = '⚠️ 请输入单元格范围'; return; }
+  const searchDir = inputExcelRoot.value.trim();
+  if (!searchDir) { statusText.textContent = '⚠️ 请选择 Excel 搜索目录'; return; }
+
+  isSearching = true;
+  btnBatchSearch.disabled = true;
+  statusText.textContent = '🔎 正在批量搜索...';
+  statusStats.textContent = '';
+  excelResultsList.innerHTML = '<div class="placeholder">批量搜索中，请稍候...</div>';
+
+  const config = {
+    source_file: sourceFile,
+    source_sheet: sourceSheet,
+    cell_range: cellRange,
+    search_dir: searchDir,
+    enable_associative: chkAssociative.checked,
+    associative_columns: inputAssocCols.value.trim(),
+    case_sensitive: chkExcelCase.checked,
+    max_results: 5000,
+  };
+
+  try {
+    const data = await invoke('batch_search_excel', { config });
+    renderBatchResults(data);
+    statusText.textContent = '✅ 批量搜索完成';
+    statusStats.textContent = `${data.total_keywords} 个关键字 | 精确 ${data.stats.exact_matches} 条 | 关联 ${data.stats.associative_matches} 条`;
+  } catch (error) {
+    statusText.textContent = `❌ 批量搜索出错: ${error}`;
+    excelResultsList.innerHTML = `<div class="placeholder">❌ ${escapeHtml(String(error))}</div>`;
+  } finally {
+    isSearching = false;
+    btnBatchSearch.disabled = false;
+  }
+}
+
+// ============================================================
+// 第八部分：导出功能
 // ============================================================
 
 async function exportToExcel(data) {
@@ -429,6 +558,24 @@ btnExcelBrowse.addEventListener('click', async () => {
     statusText.textContent = '❌ 错误: ' + (e?.message || e);
   }
 });
+
+// 批量搜索事件绑定
+btnSourceBrowse.addEventListener('click', async () => {
+  statusText.textContent = '📂 正在打开文件选择器...';
+  try {
+    const selected = await invoke('plugin:dialog|open', {
+      options: { directory: false, multiple: false, title: '选择源 Excel 文件',
+        filters: [{ name: 'Excel 文件', extensions: ['xlsx', 'xls', 'xlsm'] }] }
+    });
+    if (selected) { inputSourceFile.value = selected; statusText.textContent = '就绪'; }
+    else { statusText.textContent = '已取消选择'; }
+  } catch (e) {
+    statusText.textContent = '❌ 错误: ' + (e?.message || e);
+  }
+});
+
+btnBatchSearch.addEventListener('click', startBatchSearch);
+inputCellRange.addEventListener('keydown', (e) => { if (e.key === 'Enter') startBatchSearch(); });
 
 // ============================================================
 // 第九部分：监听后端事件
