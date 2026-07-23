@@ -23,6 +23,8 @@ const btnBrowse = document.getElementById('btn-browse');
 // --- Excel 搜索 ---
 const inputExcelKeyword = document.getElementById('input-excel-keyword');
 const inputExcelRoot = document.getElementById('input-excel-root');
+const excelDirList = document.getElementById('excel-dir-list');
+const btnAddExcelDir = document.getElementById('btn-add-excel-dir');
 const inputAssocCols = document.getElementById('input-assoc-cols');
 const chkAssociative = document.getElementById('chk-associative');
 const chkExcelCase = document.getElementById('chk-excel-case');
@@ -92,6 +94,52 @@ function highlightKeyword(text, keyword, useRegex) {
 function escapeRegExp(string) {
   return string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
+
+// ============================================================
+// 多目录管理
+// ============================================================
+
+/** 获取所有已添加的目录列表 */
+function getExcelDirs() {
+  const inputs = excelDirList.querySelectorAll('.dir-input input[type="text"]');
+  const dirs = [];
+  for (const inp of inputs) {
+    const val = inp.value.trim();
+    if (val) dirs.push(val);
+  }
+  return dirs;
+}
+
+/** 添加一个目录输入行 */
+function addExcelDirInput(value = '') {
+  const row = document.createElement('div');
+  row.className = 'dir-input';
+  row.innerHTML = `
+    <input type="text" placeholder="选择或输入目录路径..." value="${escapeHtml(value)}" />
+    <button class="btn btn-small dir-browse-btn">📁 浏览</button>
+    <button class="dir-remove-btn">✕</button>
+  `;
+  // 浏览按钮
+  row.querySelector('.dir-browse-btn').addEventListener('click', async () => {
+    try {
+      const selected = await invoke('plugin:dialog|open', {
+        options: { directory: true, multiple: false, title: '选择搜索目录' }
+      });
+      if (selected) {
+        row.querySelector('input').value = selected;
+      }
+    } catch (e) {
+      statusText.textContent = '❌ 错误: ' + (e?.message || e);
+    }
+  });
+  // 删除按钮
+  row.querySelector('.dir-remove-btn').addEventListener('click', () => {
+    row.remove();
+  });
+  excelDirList.appendChild(row);
+}
+
+btnAddExcelDir.addEventListener('click', () => addExcelDirInput());
 
 // ============================================================
 // 第四部分：模式切换
@@ -315,8 +363,8 @@ async function startExcelSearch() {
   if (isSearching) return;
   const keyword = inputExcelKeyword.value.trim();
   if (!keyword) { statusText.textContent = '⚠️ 请输入搜索关键字'; return; }
-  const rootDir = inputExcelRoot.value.trim();
-  if (!rootDir) { statusText.textContent = '⚠️ 请选择 Excel 目录'; return; }
+  const rootDirs = getExcelDirs();
+  if (rootDirs.length === 0) { statusText.textContent = '⚠️ 请至少添加一个 Excel 目录'; return; }
 
   isSearching = true;
   btnExcelSearch.disabled = true;
@@ -326,7 +374,7 @@ async function startExcelSearch() {
 
   const config = {
     keyword,
-    root_dir: rootDir,
+    root_dirs: rootDirs,
     enable_associative: chkAssociative.checked,
     associative_columns: inputAssocCols.value.trim(),
     case_sensitive: chkExcelCase.checked,
@@ -436,8 +484,8 @@ async function startBatchSearch() {
   if (!sourceSheet) { statusText.textContent = '⚠️ 请输入工作表名'; return; }
   const cellRange = inputCellRange.value.trim();
   if (!cellRange) { statusText.textContent = '⚠️ 请输入单元格范围'; return; }
-  const searchDir = inputExcelRoot.value.trim();
-  if (!searchDir) { statusText.textContent = '⚠️ 请选择 Excel 搜索目录'; return; }
+  const searchDirs = getExcelDirs();
+  if (searchDirs.length === 0) { statusText.textContent = '⚠️ 请至少添加一个 Excel 搜索目录'; return; }
 
   isSearching = true;
   btnBatchSearch.disabled = true;
@@ -449,7 +497,7 @@ async function startBatchSearch() {
     source_file: sourceFile,
     source_sheet: sourceSheet,
     cell_range: cellRange,
-    search_dir: searchDir,
+    search_dirs: searchDirs,
     enable_associative: chkAssociative.checked,
     associative_columns: inputAssocCols.value.trim(),
     case_sensitive: chkExcelCase.checked,
@@ -552,7 +600,20 @@ btnExcelBrowse.addEventListener('click', async () => {
     const selected = await invoke('plugin:dialog|open', {
       options: { directory: true, multiple: false, title: '选择 Excel 文件目录' }
     });
-    if (selected) { inputExcelRoot.value = selected; statusText.textContent = '就绪'; }
+    if (selected) {
+      // 加到第一个空输入框，或添加新行
+      const inputs = excelDirList.querySelectorAll('.dir-input input[type="text"]');
+      let added = false;
+      for (const inp of inputs) {
+        if (!inp.value.trim()) {
+          inp.value = selected;
+          added = true;
+          break;
+        }
+      }
+      if (!added) addExcelDirInput(selected);
+      statusText.textContent = '就绪';
+    }
     else { statusText.textContent = '已取消选择'; }
   } catch (e) {
     statusText.textContent = '❌ 错误: ' + (e?.message || e);

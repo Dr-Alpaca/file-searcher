@@ -447,8 +447,8 @@ fn search_excel(
         stage: "正在读取 Excel 文件...".into(),
     });
 
-    // 读取所有 Excel 文件
-    let excel_files = excel_search::read_all_excel_files(&config.root_dir)?;
+    // 读取所有目录中的 Excel 文件
+    let excel_files = excel_search::read_all_excel_files(&config.root_dirs)?;
 
     let files_scanned = excel_files.len() as u64;
     let _ = app_handle.emit("excel-progress", excel_search::ExcelSearchProgress {

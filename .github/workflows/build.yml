@@ -1,0 +1,41 @@
+name: Build Release
+
+on:
+  push:
+    tags:
+      - 'v*'           # 推送 v1.0、v1.1 等标签时触发
+  workflow_dispatch:   # 也支持手动触发
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: 📥 检出代码
+        uses: actions/checkout@v4
+
+      - name: 🦀 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 📦 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: 📦 安装依赖
+        run: npm install
+
+      - name: 🔨 构建（打包 exe + 安装包）
+        run: npx tauri build
+
+      - name: 📤 上传安装包
+        uses: actions/upload-artifact@v4
+        with:
+          name: File-Searcher-Setup
+          path: src-tauri/target/release/bundle/nsis/*.exe
+
+      - name: 📤 上传绿色版 exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: File-Searcher-Portable
+          path: src-tauri/target/release/file-searcher.exe

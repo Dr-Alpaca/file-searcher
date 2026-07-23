@@ -79,12 +79,15 @@
       </div>
 
       <div class="options-row">
-        <div class="option-group">
-          <label for="input-excel-root">Excel 目录</label>
-          <div class="dir-input">
-            <input type="text" id="input-excel-root" placeholder="选择或输入 Excel 文件所在目录..." />
-            <button id="btn-excel-browse" class="btn btn-small">📁 浏览</button>
+        <div class="option-group" style="flex:1;min-width:200px;">
+          <label>Excel 搜索目录（可添加多个）</label>
+          <div class="dir-list" id="excel-dir-list">
+            <div class="dir-input">
+              <input type="text" id="input-excel-root" placeholder="选择或输入 Excel 文件所在目录..." />
+              <button id="btn-excel-browse" class="btn btn-small">📁 浏览</button>
+            </div>
           </div>
+          <button id="btn-add-excel-dir" class="btn btn-small" style="margin-top:6px;">➕ 添加目录</button>
         </div>
 
         <div class="option-group checkbox-group">
@@ -120,6 +123,9 @@
           <div class="option-group" style="align-self:flex-end;">
             <button id="btn-batch-search" class="btn btn-primary">🔎 批量搜索</button>
           </div>
+        </div>
+        <div style="margin-top:8px;font-size:12px;color:var(--text-muted);">
+          ⚡ 搜索范围使用上方已添加的 Excel 目录（并行搜索已启用）
         </div>
       </div>
     </section>

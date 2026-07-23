@@ -80,8 +80,8 @@ pub struct AssociativeMatchResult {
 pub struct ExcelSearchConfig {
     /// 搜索关键字
     pub keyword: String,
-    /// 搜索目录
-    pub root_dir: String,
+    /// 搜索目录列表（支持多个目录）
+    pub root_dirs: Vec<String>,
     /// 是否启用关联匹配
     pub enable_associative: bool,
     /// 关联匹配使用的列名（逗号分隔，如 "住院号,身份证号"）
@@ -257,49 +257,55 @@ pub fn read_excel_file(path: &std::path::Path) -> Result<ExcelFile, String> {
 }
 
 /// 遍历目录，读取所有 Excel 文件
-pub fn read_all_excel_files(root_dir: &str) -> Result<Vec<ExcelFile>, String> {
+/// 从多个目录中读取所有 Excel 文件（并行读取）
+pub fn read_all_excel_files(root_dirs: &[String]) -> Result<Vec<ExcelFile>, String> {
     use walkdir::WalkDir;
+    use std::sync::Mutex;
+    use rayon::prelude::*;
 
-    let mut excel_files = Vec::new();
-
-    for entry in WalkDir::new(root_dir)
-        .max_depth(10) // Excel 搜索限制 10 层深度
-        .follow_links(false)
-        .into_iter()
-        .filter_map(|e| e.ok())
-    {
-        if !entry.file_type().is_file() {
-            continue;
-        }
-
-        let path = entry.path();
-
-        // 跳过隐藏文件
-        if path.file_name()
-            .map(|n| n.to_string_lossy().starts_with('~'))
-            .unwrap_or(false)
+    // 第一步：收集所有目录中的 Excel 文件路径（串行，IO轻）
+    let mut all_paths = Vec::new();
+    for root_dir in root_dirs {
+        for entry in WalkDir::new(root_dir)
+            .max_depth(10)
+            .follow_links(false)
+            .into_iter()
+            .filter_map(|e| e.ok())
         {
-            continue;
-        }
-
-        if !is_excel_file(path) {
-            continue;
-        }
-
-        match read_excel_file(path) {
-            Ok(excel) => excel_files.push(excel),
-            Err(_) => continue, // 读取失败则跳过
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let path = entry.path();
+            // 跳过隐藏文件
+            if path.file_name()
+                .map(|n| n.to_string_lossy().starts_with('~'))
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            if is_excel_file(path) {
+                all_paths.push(path.to_path_buf());
+            }
         }
     }
 
-    Ok(excel_files)
+    // 第二步：并行读取所有 Excel 文件
+    let results = Mutex::new(Vec::with_capacity(all_paths.len()));
+    all_paths.par_iter().for_each(|path| {
+        if let Ok(excel) = read_excel_file(path) {
+            let mut guard = results.lock().unwrap();
+            guard.push(excel);
+        }
+    });
+
+    Ok(results.into_inner().unwrap())
 }
 
 // ============================================================
 // 搜索函数
 // ============================================================
 
-/// 在 Excel 文件中执行精确匹配搜索
+/// 在 Excel 文件中执行精确匹配搜索（并行加速）
 ///
 /// 遍历所有 Excel 文件的所有行，在每行的所有列中查找关键字
 pub fn search_exact(
@@ -308,10 +314,17 @@ pub fn search_exact(
     case_sensitive: bool,
     max_results: usize,
 ) -> Vec<ExcelSearchResult> {
-    let mut results = Vec::new();
+    use rayon::prelude::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-    for file in excel_files {
-        // 获取文件元数据
+    let keyword = keyword.to_string();
+    let found_enough = AtomicBool::new(false);
+
+    let all_results: Vec<Vec<ExcelSearchResult>> = excel_files.par_iter().map(|file| {
+        if found_enough.load(Ordering::Relaxed) {
+            return Vec::new();
+        }
+
         let file_size = std::fs::metadata(&file.path)
             .map(|m| m.len())
             .unwrap_or(0);
@@ -322,16 +335,22 @@ pub fn search_exact(
             .map(|d| d.as_secs())
             .unwrap_or(0);
 
-        for sheet in &file.sheets {
+        let mut results = Vec::new();
+
+        'outer: for sheet in &file.sheets {
             for (row_idx, row) in sheet.rows.iter().enumerate() {
+                if max_results > 0 && results.len() >= max_results {
+                    found_enough.store(true, Ordering::Relaxed);
+                    break 'outer;
+                }
+
                 let mut matched = false;
                 let mut matched_column = String::new();
                 let mut matched_value = String::new();
 
-                // 遍历这一行的所有列
                 for (col_name, col_value) in row.iter() {
                     let is_match = if case_sensitive {
-                        col_value.contains(keyword)
+                        col_value.contains(&keyword)
                     } else {
                         col_value.to_lowercase().contains(&keyword.to_lowercase())
                     };
@@ -340,7 +359,7 @@ pub fn search_exact(
                         matched = true;
                         matched_column = col_name.clone();
                         matched_value = col_value.clone();
-                        break; // 找到第一个匹配的列就停止
+                        break;
                     }
                 }
 
@@ -349,24 +368,35 @@ pub fn search_exact(
                         path: file.path.clone(),
                         filename: file.filename.clone(),
                         sheet_name: sheet.sheet_name.clone(),
-                        row_number: row_idx + 2, // +2: 第1行是表头，行号从1开始
+                        row_number: row_idx + 2,
                         matched_column,
                         matched_value,
                         row_data: row.clone(),
                         file_size,
                         modified,
                     });
-
-                    // 检查是否达到上限
-                    if max_results > 0 && results.len() >= max_results {
-                        return results;
-                    }
                 }
             }
         }
+
+        results
+    }).collect();
+
+    // 合并结果
+    let mut final_results = Vec::new();
+    for r in all_results {
+        if max_results > 0 && final_results.len() >= max_results {
+            break;
+        }
+        for item in r {
+            if max_results > 0 && final_results.len() >= max_results {
+                break;
+            }
+            final_results.push(item);
+        }
     }
 
-    results
+    final_results
 }
 
 /// 对比两个 row_data 是否相同（用于去重）
@@ -383,7 +413,7 @@ fn rows_are_equal(a: &HashMap<String, String>, b: &HashMap<String, String>) -> b
     true
 }
 
-/// 执行关联匹配搜索
+/// 执行关联匹配搜索（并行加速）
 ///
 /// 第一步：精确匹配找到主记录
 /// 第二步：从主记录中提取关联字段的值（如住院号）
@@ -396,12 +426,13 @@ pub fn search_associative(
     case_sensitive: bool,
     max_results: usize,
 ) -> Vec<AssociativeMatchResult> {
+    use rayon::prelude::*;
+
     // ---- 第一步：精确匹配找到主记录 ----
     let primary_results = search_exact(excel_files, keyword, case_sensitive, max_results);
 
     // ---- 第二步：解析关联列 ----
     let link_columns: Vec<String> = if associative_columns.is_empty() {
-        // 如果没指定关联列，后续从主记录的列中自动选择
         Vec::new()
     } else {
         associative_columns
@@ -410,13 +441,9 @@ pub fn search_associative(
             .collect()
     };
 
-    let mut associative_results = Vec::new();
-
-    for primary in &primary_results {
-        // ---- 确定这个主记录要用的关联列 ----
+    // ---- 第三、四步：并行搜索关联记录 ----
+    let assoc_results: Vec<Vec<AssociativeMatchResult>> = primary_results.par_iter().map(|primary| {
         let effective_columns: Vec<String> = if link_columns.is_empty() {
-            // 自动选择：使用主记录中所有"看起来像 ID"的列
-            // 规则：列名包含"号"、"ID"、"码"、"编号"等关键词
             primary.row_data.keys()
                 .filter(|k| {
                     let k = k.to_lowercase();
@@ -429,16 +456,16 @@ pub fn search_associative(
             link_columns.clone()
         };
 
+        let mut results_for_primary = Vec::new();
+
         for link_col in &effective_columns {
-            // 获取关联字段的值
             let link_value = match primary.row_data.get(link_col) {
                 Some(v) if !v.is_empty() => v.clone(),
                 _ => continue,
             };
 
-            // ---- 第三步：用关联值在所有 Excel 中搜索 ----
-            let mut related = Vec::new();
-            for file in excel_files {
+            // 并行搜索所有文件中匹配关联值的行
+            let related: Vec<ExcelSearchResult> = excel_files.par_iter().flat_map(|file| {
                 let file_size = std::fs::metadata(&file.path)
                     .map(|m| m.len())
                     .unwrap_or(0);
@@ -449,9 +476,9 @@ pub fn search_associative(
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
 
+                let mut file_results = Vec::new();
                 for sheet in &file.sheets {
                     for (row_idx, row) in sheet.rows.iter().enumerate() {
-                        // 在关联字段所在的列中查找关联值
                         if let Some(cell_value) = row.get(link_col) {
                             let is_match = if case_sensitive {
                                 cell_value == &link_value
@@ -460,46 +487,42 @@ pub fn search_associative(
                             };
 
                             if is_match {
-                                // 排除主记录本身（同一个文件且同一行）
                                 let is_same = primary.path == file.path
                                     && primary.sheet_name == sheet.sheet_name
                                     && primary.row_number == row_idx + 2;
 
-                                if is_same {
-                                    continue;
+                                if !is_same {
+                                    file_results.push(ExcelSearchResult {
+                                        path: file.path.clone(),
+                                        filename: file.filename.clone(),
+                                        sheet_name: sheet.sheet_name.clone(),
+                                        row_number: row_idx + 2,
+                                        matched_column: link_col.clone(),
+                                        matched_value: cell_value.clone(),
+                                        row_data: row.clone(),
+                                        file_size,
+                                        modified,
+                                    });
                                 }
-
-                                related.push(ExcelSearchResult {
-                                    path: file.path.clone(),
-                                    filename: file.filename.clone(),
-                                    sheet_name: sheet.sheet_name.clone(),
-                                    row_number: row_idx + 2,
-                                    matched_column: link_col.clone(),
-                                    matched_value: cell_value.clone(),
-                                    row_data: row.clone(),
-                                    file_size,
-                                    modified,
-                                });
                             }
                         }
                     }
                 }
-            }
+                file_results
+            }).collect();
 
             if !related.is_empty() {
-                // ---- 第四步：去重 ----
+                // 去重
                 let mut unique_related = Vec::new();
                 for r in related {
                     if !unique_related.iter().any(|u: &ExcelSearchResult| {
-                        u.path == r.path
-                            && u.sheet_name == r.sheet_name
-                            && u.row_number == r.row_number
+                        u.path == r.path && u.sheet_name == r.sheet_name && u.row_number == r.row_number
                     }) {
                         unique_related.push(r);
                     }
                 }
 
-                associative_results.push(AssociativeMatchResult {
+                results_for_primary.push(AssociativeMatchResult {
                     primary: primary.clone(),
                     linked_by: link_col.clone(),
                     linked_value: link_value,
@@ -507,9 +530,11 @@ pub fn search_associative(
                 });
             }
         }
-    }
 
-    associative_results
+        results_for_primary
+    }).collect();
+
+    assoc_results.into_iter().flatten().collect()
 }
 
 // ============================================================
@@ -1017,8 +1042,8 @@ pub struct BatchSearchConfig {
     pub source_sheet: String,
     /// 单元格范围（如 "C3:D3"）
     pub cell_range: String,
-    /// 搜索目录（在哪里搜索其他 Excel）
-    pub search_dir: String,
+    /// 搜索目录列表（支持多个目录）
+    pub search_dirs: Vec<String>,
     /// 是否启用关联匹配
     pub enable_associative: bool,
     /// 关联列
@@ -1040,10 +1065,12 @@ pub struct BatchSearchResult {
     pub associative_results: Vec<AssociativeMatchResult>,
 }
 
-/// 从指定范围读取所有值，然后对每个值执行搜索
+/// 从指定范围读取所有值，然后对每个值执行搜索（并行加速）
 pub fn batch_search_from_range(
     config: &BatchSearchConfig,
 ) -> Result<Vec<BatchSearchResult>, String> {
+    use rayon::prelude::*;
+
     // 第一步：读取源范围中的所有值
     let keywords = read_cells_from_range(
         &config.source_file,
@@ -1055,12 +1082,11 @@ pub fn batch_search_from_range(
         return Err("指定范围内没有找到任何值".into());
     }
 
-    // 第二步：读取搜索目录中的所有 Excel 文件
-    let excel_files = read_all_excel_files(&config.search_dir)?;
+    // 第二步：读取所有搜索目录中的 Excel 文件
+    let excel_files = read_all_excel_files(&config.search_dirs)?;
 
-    // 第三步：对每个关键字执行搜索
-    let mut all_results = Vec::new();
-    for keyword in &keywords {
+    // 第三步：并行搜索每个关键字
+    let results: Vec<BatchSearchResult> = keywords.par_iter().map(|keyword| {
         let exact = search_exact(
             &excel_files,
             keyword,
@@ -1080,14 +1106,14 @@ pub fn batch_search_from_range(
             Vec::new()
         };
 
-        all_results.push(BatchSearchResult {
+        BatchSearchResult {
             keyword: keyword.clone(),
             exact_results: exact,
             associative_results: associative,
-        });
-    }
+        }
+    }).collect();
 
-    Ok(all_results)
+    Ok(results)
 }
 
 // ============================================================
