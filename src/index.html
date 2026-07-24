@@ -25,43 +25,23 @@
     <section id="search-panel-excel" class="search-panel">
       <!-- 块1: 搜索区 -->
       <div class="batch-section">
-        <div class="batch-header">🔎 搜索关键字（每行一个，支持同时搜索多个）</div>
+        <div class="batch-header">🔎 搜索关键字（每行一个，支持多个）</div>
         <div class="search-row" style="margin-bottom:0;">
           <div class="search-input-group">
             <div class="search-input-row">
-              <textarea id="input-excel-keywords" rows="3" placeholder="输入关键字，每行一个&#10;如：&#10;张三&#10;李四&#10;王五" style="width:100%;padding:7px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:13px;font-family:var(--font-sans);outline:none;resize:vertical;"></textarea>
+              <textarea id="input-excel-keywords" rows="3" placeholder="输入关键字，每行一个&#10;如：&#10;张三&#10;李四&#10;王五" style="width:424px;max-width:100%;flex:0 0 auto;padding:7px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:13px;font-family:var(--font-sans);outline:none;resize:vertical;"></textarea>
               <button id="btn-excel-search" class="btn btn-primary">🔎 搜索 Excel</button>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- 块2: 目录区 -->
-      <div class="batch-section">
-        <div class="batch-header">📂 Excel 搜索目录（可添加多个）</div>
-        <div class="dir-list" id="excel-dir-list" style="margin-bottom:8px;">
-          <div class="dir-input">
-            <input type="text" id="input-excel-root" placeholder="选择或输入 Excel 文件所在目录..." />
-            <button id="btn-excel-browse" class="btn btn-small">📁 浏览</button>
-          </div>
-        </div>
-        <div class="excel-options-row">
-          <button id="btn-add-excel-dir" class="btn btn-small">➕ 添加目录</button>
-          <label class="checkbox-label"><input type="checkbox" id="chk-associative" />启用关联匹配</label>
-          <label class="checkbox-label"><input type="checkbox" id="chk-excel-case" />区分大小写</label>
-          <div class="assoc-col-input">
-            <label for="input-assoc-cols">关联列</label>
-            <input type="text" id="input-assoc-cols" placeholder="如: 住院号,身份证号" />
-          </div>
-        </div>
-      </div>
-
       <!-- 块3: 批量搜索 -->
       <div class="batch-section">
-        <div class="batch-header">📋 批量遍历搜索（从指定 Excel 范围提取关键字逐一搜索）</div>
+        <div class="batch-header">📋 搜索批量关键字（从指定 Excel 范围提取关键字逐一搜索）</div>
         <div class="batch-row">
           <div class="option-group">
-            <label for="input-source-file">源文件</label>
+            <label for="input-source-file">关键词所在源文件</label>
             <div class="dir-input">
               <input type="text" id="input-source-file" placeholder="选择源 Excel 文件..." />
               <button id="btn-source-browse" class="btn btn-small">📁 选择</button>
@@ -77,6 +57,26 @@
           </div>
           <div class="option-group" style="align-self:flex-end;">
             <button id="btn-batch-search" class="btn btn-primary">🔎 批量搜索</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 块2: 目录区 -->
+      <div class="batch-section">
+        <div class="batch-header">📂 excel</div>
+        <div class="dir-list" id="excel-dir-list" style="margin-bottom:8px;">
+          <div class="dir-input">
+            <input type="text" id="input-excel-root" placeholder="选择或输入 Excel 文件所在目录..." />
+            <button id="btn-excel-browse" class="btn btn-small">📁 浏览</button>
+          </div>
+        </div>
+        <div class="excel-options-row">
+          <button id="btn-add-excel-dir" class="btn btn-small">➕ 添加目录</button>
+          <label class="checkbox-label"><input type="checkbox" id="chk-associative" />启用关联匹配</label>
+          <label class="checkbox-label"><input type="checkbox" id="chk-excel-case" />区分大小写</label>
+          <div class="assoc-col-input">
+            <label for="input-assoc-cols">关联列</label>
+            <input type="text" id="input-assoc-cols" placeholder="如: 住院号,身份证号" />
           </div>
         </div>
       </div>
