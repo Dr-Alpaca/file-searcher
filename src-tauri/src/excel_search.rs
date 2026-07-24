@@ -160,19 +160,13 @@ fn detect_header_row(all_rows: &[Vec<String>]) -> usize {
 
     for row_idx in 0..all_rows.len().min(5) {
         let row = &all_rows[row_idx];
-        let total = row.len();
-        if total == 0 {
+        if row.is_empty() {
             continue;
         }
 
-        let empty_count = row.iter().filter(|c| c.is_empty()).count();
-        let empty_ratio = empty_count as f64 / total as f64;
-
-        // 收集非空值
         let non_empty: Vec<&String> = row.iter().filter(|c| !c.is_empty()).collect();
 
-        // 如果大多数单元格为空 → 可能是合并标题行
-        if empty_ratio > 0.5 {
+        if non_empty.len() < 2 {
             continue;
         }
 
@@ -214,8 +208,24 @@ pub fn read_excel_file(path: &std::path::Path) -> Result<ExcelFile, String> {
         let rows_iter = range.rows();
 
         // 读取所有行到 Vec（需要多次遍历）
+        //
+        // 关键：只取每行"最后一个非空单元格"及之前的部分。
+        // 某些 Excel 的 used range 被虚假标记到最后一列 XFD（第 16384 列），
+        // 例如某行最右边不小心敲过数据/格式刷刷到尽头，Excel 就把维度永久记成 A1:XFD???。
+        // 若按声明范围全读，每行会产出 16384 个单元格（绝大多数空），单表可达上千万单元格，
+        // 逐个 to_string + 写库会让建索引卡死数分钟甚至 OOM。
+        // 砍掉尾部空列后，只保留实际有数据的范围。
         let all_rows: Vec<Vec<String>> = rows_iter
-            .map(|row| row.iter().map(|c| c.to_string().trim().to_string()).collect())
+            .map(|row| {
+                let last = row.iter().rposition(|c| !matches!(c, calamine::Data::Empty));
+                match last {
+                    Some(idx) => row[..=idx]
+                        .iter()
+                        .map(|c| c.to_string().trim().to_string())
+                        .collect(),
+                    None => Vec::new(), // 全空行
+                }
+            })
             .collect();
 
         if all_rows.is_empty() {
@@ -245,6 +255,9 @@ pub fn read_excel_file(path: &std::path::Path) -> Result<ExcelFile, String> {
         // 读取数据行（从表头下一行开始）
         let mut data_rows = Vec::new();
         for row in all_rows.iter().skip(header_row_idx + 1) {
+            if row.is_empty() {
+                continue; // 跳过完全空白的行（裁剪尾部空列后产生的空行）
+            }
             let mut row_map = HashMap::new();
             for (col_idx, cell) in row.iter().enumerate() {
                 let header = unique_headers.get(col_idx)
@@ -1266,14 +1279,19 @@ mod tests {
         }
 
         println!("文件存在，开始读取...");
+        let t0 = std::time::Instant::now();
 
         match read_excel_file(path) {
             Ok(excel) => {
-                println!("文件: {}", excel.filename);
+                let elapsed = t0.elapsed();
+                println!("文件: {} (读取耗时: {:?})", excel.filename, elapsed);
+                let mut total_cells: usize = 0;
                 for sheet in &excel.sheets {
-                    println!("工作表: {}", sheet.sheet_name);
-                    println!("表头: {:?}", sheet.headers);
-                    println!("总行数: {}", sheet.rows.len());
+                    let cells: usize = sheet.rows.iter().map(|r| r.len()).sum();
+                    total_cells += cells;
+                    println!("工作表: {} | 表头列数: {} | 数据行数: {} | 单元格数: {}",
+                             sheet.sheet_name, sheet.headers.len(), sheet.rows.len(), cells);
+                    println!("  表头: {:?}", sheet.headers);
 
                     // 打印前 5 行
                     for (i, row) in sheet.rows.iter().take(5).enumerate() {
@@ -1289,6 +1307,7 @@ mod tests {
                         }
                     }
                 }
+                println!("全部工作表单元格总数: {}", total_cells);
             }
             Err(e) => {
                 println!("读取失败: {}", e);
