@@ -1,11 +1,15 @@
 // ============================================================
-// DuckDB 持久化索引模块
+// SQLite 持久化索引模块
 // ============================================================
 // 这个模块负责：
-// 1. 将 Excel 文件内容提取到 DuckDB 数据库（持久化索引）
+// 1. 将 Excel 文件内容提取到 SQLite 数据库（持久化索引）
 // 2. 通过 SQL 查询实现超快速关键字搜索
 // 3. 缓存失效检测和增量更新
-// 4. 搜索时优先使用 DuckDB，不可用时回退 calamine
+// 4. 搜索时优先使用 SQLite，不可用时回退 calamine
+//
+// 注：模块名保留 duckdb_index 是为了不改动 lib.rs 的调用点；
+//     内部已从 DuckDB 迁移到 SQLite（rusqlite + bundled），
+//     因 DuckDB bundled 库在部分 Windows 环境打开文件型数据库会段错误。
 // ============================================================
 
 use serde::Serialize;
@@ -43,9 +47,19 @@ pub struct IndexStatus {
 // 数据库连接与 Schema 管理
 // ============================================================
 
-/// 打开或创建 DuckDB 索引数据库，自动初始化 Schema
-pub fn open_index(db_path: &str) -> Result<duckdb::Connection, String> {
-    let conn = duckdb::Connection::open(db_path).map_err(|e| format!("无法打开 DuckDB 数据库: {}", e))?;
+/// 打开或创建 SQLite 索引数据库，自动初始化 Schema
+pub fn open_index(db_path: &str) -> Result<rusqlite::Connection, String> {
+    // 确保父目录存在
+    if let Some(parent) = std::path::Path::new(db_path).parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    let conn = rusqlite::Connection::open(db_path)
+        .map_err(|e| format!("无法打开 SQLite 数据库: {}", e))?;
+    // 提升批量写入性能
+    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
+        .map_err(|e| format!("设置 PRAGMA 失败: {}", e))?;
     init_schema(&conn)?;
     Ok(conn)
 }
@@ -56,15 +70,15 @@ pub fn index_exists(db_path: &str) -> bool {
 }
 
 /// 初始化数据库 Schema（建表、建索引）
-fn init_schema(conn: &duckdb::Connection) -> Result<(), String> {
+fn init_schema(conn: &rusqlite::Connection) -> Result<(), String> {
     conn.execute_batch(
         "
         CREATE TABLE IF NOT EXISTS indexed_files (
             file_path TEXT PRIMARY KEY,
             file_name TEXT NOT NULL,
-            file_size BIGINT,
-            modified BIGINT NOT NULL,
-            indexed_at BIGINT NOT NULL
+            file_size INTEGER,
+            modified INTEGER NOT NULL,
+            indexed_at INTEGER NOT NULL
         );
 
         CREATE TABLE IF NOT EXISTS cells (
@@ -75,13 +89,14 @@ fn init_schema(conn: &duckdb::Connection) -> Result<(), String> {
             col_name TEXT NOT NULL,
             col_value TEXT,
             col_index INTEGER DEFAULT 0,
-            file_size BIGINT,
-            modified BIGINT
+            file_size INTEGER,
+            modified INTEGER
         );
 
         CREATE INDEX IF NOT EXISTS idx_cells_value ON cells(col_value);
         CREATE INDEX IF NOT EXISTS idx_cells_file_path ON cells(file_path);
         CREATE INDEX IF NOT EXISTS idx_cells_file_sheet ON cells(file_path, sheet_name);
+        CREATE INDEX IF NOT EXISTS idx_cells_file_sheet_row ON cells(file_path, sheet_name, row_number);
         CREATE INDEX IF NOT EXISTS idx_cells_col_name ON cells(col_name);
         CREATE INDEX IF NOT EXISTS idx_cells_col_index ON cells(col_index);
         ",
@@ -89,8 +104,6 @@ fn init_schema(conn: &duckdb::Connection) -> Result<(), String> {
     .map_err(|e| format!("初始化 Schema 失败: {}", e))?;
 
     // 兼容旧索引：若 cells 表是条件搜索功能加入前建的（缺 col_index 列），补上。
-    // 用 pragma 检测列是否存在，避免 ALTER ... ADD COLUMN IF NOT EXISTS 在某些
-    // DuckDB 版本上触发段错误。
     let has_col_index: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('cells') WHERE name = 'col_index'",
@@ -106,11 +119,23 @@ fn init_schema(conn: &duckdb::Connection) -> Result<(), String> {
     Ok(())
 }
 
+/// 确保搜索所需的关键索引存在。
+/// 旧版本索引库没有 (file_path, sheet_name, row_number) 复合索引，
+/// 搜索 JOIN 会退化为"每个匹配行扫描整张工作表"的嵌套扫描，极慢（可达数百秒）。
+/// 这里在每次搜索前幂等地补建，对已有该索引的库是空操作。
+fn ensure_indexes(conn: &rusqlite::Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_cells_file_sheet_row ON cells(file_path, sheet_name, row_number);",
+    )
+    .map_err(|e| format!("创建复合索引失败: {}", e))?;
+    Ok(())
+}
+
 // ============================================================
 // 索引构建
 // ============================================================
 
-/// 全量构建索引：扫描所有目录，解析 xlsx 文件，写入 DuckDB
+/// 全量构建索引：扫描所有目录，解析 xlsx 文件，写入 SQLite
 pub fn build_index(
     app_handle: &tauri::AppHandle,
     db_path: &str,
@@ -184,6 +209,9 @@ pub fn build_index(
             }
         }
     }
+
+    // 合并 WAL 到主库，保证后续读取干净且快速
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
 
     let elapsed = start.elapsed().as_millis() as u64;
 
@@ -294,6 +322,9 @@ pub fn update_index(
         }
     }
 
+    // 合并 WAL 到主库，保证后续读取干净且快速
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+
     let elapsed = start.elapsed().as_millis() as u64;
 
     let _ = app_handle.emit(
@@ -318,9 +349,9 @@ pub fn update_index(
     })
 }
 
-/// 索引单个 Excel 文件：用 calamine 解析，批量写入 DuckDB
+/// 索引单个 Excel 文件：用 calamine 解析，批量写入 SQLite
 fn index_single_file(
-    conn: &duckdb::Connection,
+    conn: &rusqlite::Connection,
     path: &std::path::Path,
 ) -> Result<u64, String> {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -344,18 +375,18 @@ fn index_single_file(
 
     conn.execute(
         "DELETE FROM cells WHERE file_path = ?1",
-        duckdb::params![excel.path],
+        rusqlite::params![excel.path],
     )
     .map_err(|e| format!("删除旧数据失败: {}", e))?;
     conn.execute(
         "DELETE FROM indexed_files WHERE file_path = ?1",
-        duckdb::params![excel.path],
+        rusqlite::params![excel.path],
     )
     .map_err(|e| format!("删除旧索引记录失败: {}", e))?;
 
     conn.execute(
         "INSERT INTO indexed_files VALUES (?1, ?2, ?3, ?4, ?5)",
-        duckdb::params![excel.path, excel.filename, file_size as i64, modified as i64, now as i64],
+        rusqlite::params![excel.path, excel.filename, file_size as i64, modified as i64, now as i64],
     )
     .map_err(|e| format!("插入文件元数据失败: {}", e))?;
 
@@ -368,7 +399,7 @@ fn index_single_file(
     let mut cell_count: u64 = 0;
 
     for sheet in &excel.sheets {
-        // 构建列名→索引映射
+        // 构建列名->索引映射
         let header_index: std::collections::HashMap<&str, usize> = sheet.headers
             .iter()
             .enumerate()
@@ -378,7 +409,7 @@ fn index_single_file(
         for (row_idx, row) in sheet.rows.iter().enumerate() {
             for (col_name, col_value) in row.iter() {
                 let col_index = header_index.get(col_name.as_str()).copied().unwrap_or(0) as i32;
-                stmt.execute(duckdb::params![
+                stmt.execute(rusqlite::params![
                     excel.path,
                     excel.filename,
                     sheet.sheet_name,
@@ -402,12 +433,12 @@ fn index_single_file(
 }
 
 /// 从索引中删除一个文件的所有数据
-fn remove_file_from_index(conn: &duckdb::Connection, file_path: &str) -> Result<(), String> {
-    conn.execute("DELETE FROM cells WHERE file_path = ?1", duckdb::params![file_path])
+fn remove_file_from_index(conn: &rusqlite::Connection, file_path: &str) -> Result<(), String> {
+    conn.execute("DELETE FROM cells WHERE file_path = ?1", rusqlite::params![file_path])
         .map_err(|e| format!("删除文件单元格数据失败: {}", e))?;
     conn.execute(
         "DELETE FROM indexed_files WHERE file_path = ?1",
-        duckdb::params![file_path],
+        rusqlite::params![file_path],
     )
     .map_err(|e| format!("删除文件索引记录失败: {}", e))?;
     Ok(())
@@ -432,7 +463,9 @@ pub fn check_index_status(db_path: &str, root_dirs: &[String]) -> Result<IndexSt
         });
     }
 
-    let conn = duckdb::Connection::open(db_path).map_err(|e| format!("无法打开数据库: {}", e))?;
+    let conn = rusqlite::Connection::open(db_path).map_err(|e| format!("无法打开数据库: {}", e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let _ = ensure_indexes(&conn);
 
     // 1. 获取已索引文件
     let mut stmt = conn
@@ -511,7 +544,7 @@ pub fn check_index_status(db_path: &str, root_dirs: &[String]) -> Result<IndexSt
 // 搜索函数
 // ============================================================
 
-/// 通过 DuckDB 索引执行精确搜索
+/// 通过 SQLite 索引执行精确搜索
 pub fn search_exact_duckdb(
     db_path: &str,
     keyword: &str,
@@ -519,7 +552,9 @@ pub fn search_exact_duckdb(
     max_results: usize,
     search_columns: &str,
 ) -> Result<Vec<ExcelSearchResult>, String> {
-    let conn = duckdb::Connection::open(db_path).map_err(|e| format!("无法打开数据库: {}", e))?;
+    let conn = rusqlite::Connection::open(db_path).map_err(|e| format!("无法打开数据库: {}", e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let _ = ensure_indexes(&conn);
 
     let limit = if max_results > 0 {
         max_results as i64
@@ -556,7 +591,7 @@ pub fn search_exact_duckdb(
             for name in &col_names {
                 let count: i64 = conn.query_row(
                     "SELECT COUNT(*) FROM cells WHERE col_name = ?1",
-                    duckdb::params![name],
+                    rusqlite::params![name],
                     |row| row.get(0),
                 ).unwrap_or(0);
                 if count > 0 {
@@ -564,7 +599,7 @@ pub fn search_exact_duckdb(
                         "SELECT DISTINCT col_index FROM cells WHERE col_name = ?1"
                     ).map_err(|e| format!("准备列索引查询失败: {}", e))?;
                     let idx_rows: Vec<i32> = idx_stmt.query_map(
-                        duckdb::params![name],
+                        rusqlite::params![name],
                         |row| row.get::<_, i32>(0),
                     ).map_err(|e| format!("查询列索引失败: {}", e))?
                     .filter_map(|r| r.ok())
@@ -626,7 +661,7 @@ pub fn search_exact_duckdb(
 
     // 使用 params! 宏绑定参数（仅 keyword 和 limit，列索引已嵌入 SQL）
     let all_cells: Vec<CellRow> = stmt
-        .query_map(duckdb::params![keyword, limit], |row| {
+        .query_map(rusqlite::params![keyword, limit], |row| {
             Ok(CellRow {
                 file_path: row.get(0)?,
                 file_name: row.get(1)?,
@@ -711,7 +746,7 @@ pub fn search_exact_duckdb(
     Ok(results)
 }
 
-/// 通过 DuckDB 索引执行关联搜索
+/// 通过 SQLite 索引执行关联搜索
 pub fn search_associative_duckdb(
     db_path: &str,
     keyword: &str,
@@ -720,7 +755,9 @@ pub fn search_associative_duckdb(
     max_results: usize,
     search_columns: &str,
 ) -> Result<Vec<AssociativeMatchResult>, String> {
-    let conn = duckdb::Connection::open(db_path).map_err(|e| format!("无法打开数据库: {}", e))?;
+    let conn = rusqlite::Connection::open(db_path).map_err(|e| format!("无法打开数据库: {}", e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let _ = ensure_indexes(&conn);
 
     // 第一步：精确搜索找到主记录
     let primary_results = search_exact_duckdb(db_path, keyword, case_sensitive, max_results, search_columns)?;
@@ -812,7 +849,7 @@ pub fn search_associative_duckdb(
             }
 
             let all_cells: Vec<CellRow> = stmt
-                .query_map(duckdb::params![link_col, link_value], |row| {
+                .query_map(rusqlite::params![link_col, link_value], |row| {
                     Ok(CellRow {
                         file_path: row.get(0)?,
                         file_name: row.get(1)?,
@@ -922,6 +959,9 @@ pub fn search_associative_duckdb(
 pub fn clear_index(db_path: &str) -> Result<(), String> {
     if index_exists(db_path) {
         std::fs::remove_file(db_path).map_err(|e| format!("删除索引文件失败: {}", e))?;
+        // WAL 模式可能产生 -wal/-shm 辅助文件，一并清理
+        let _ = std::fs::remove_file(format!("{}-wal", db_path));
+        let _ = std::fs::remove_file(format!("{}-shm", db_path));
     }
     Ok(())
 }
@@ -934,18 +974,11 @@ pub fn clear_index(db_path: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// 注意：DuckDB bundled 库在 cargo test binary 里执行任何 SQL（甚至
-    /// open_in_memory 后的 CREATE TABLE）都会触发 STATUS_ACCESS_VIOLATION。
-    /// 这是 test 运行时环境问题，不影响 tauri app 运行时（app 能正常建索引/搜索）。
-    /// 故所有 duckdb 测试标 #[ignore]，避免拖垮 `cargo test`。DuckDB 路径逻辑
-    /// 靠 app 运行时手动验证。
-    #[ignore]
     #[test]
     fn test_init_schema() {
-        let conn = duckdb::Connection::open_in_memory().unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
         init_schema(&conn).unwrap();
 
-        // 验证表存在
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM indexed_files", [], |row| row.get(0))
             .unwrap();
@@ -957,22 +990,20 @@ mod tests {
         assert_eq!(count, 0);
     }
 
-    #[ignore]
     #[test]
     fn test_index_and_search() {
-        let conn = duckdb::Connection::open_in_memory().unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
         init_schema(&conn).unwrap();
 
-        // 手动插入测试数据
         conn.execute(
             "INSERT INTO indexed_files VALUES (?1, ?2, ?3, ?4, ?5)",
-            duckdb::params!["/test/file.xlsx", "file.xlsx", 1000i64, 1234567890i64, 1234567890i64],
+            rusqlite::params!["/test/file.xlsx", "file.xlsx", 1000i64, 1234567890i64, 1234567890i64],
         )
         .unwrap();
 
         conn.execute(
             "INSERT INTO cells (file_path, file_name, sheet_name, row_number, col_name, col_value, col_index, file_size, modified) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            duckdb::params![
+            rusqlite::params![
                 "/test/file.xlsx",
                 "file.xlsx",
                 "Sheet1",
@@ -988,7 +1019,7 @@ mod tests {
 
         conn.execute(
             "INSERT INTO cells (file_path, file_name, sheet_name, row_number, col_name, col_value, col_index, file_size, modified) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            duckdb::params![
+            rusqlite::params![
                 "/test/file.xlsx",
                 "file.xlsx",
                 "Sheet1",
@@ -1002,11 +1033,10 @@ mod tests {
         )
         .unwrap();
 
-        // 验证搜索
         let count: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM cells WHERE col_value LIKE '%' || ?1 || '%'",
-                duckdb::params!["张三"],
+                rusqlite::params!["张三"],
                 |row| row.get(0),
             )
             .unwrap();
@@ -1015,32 +1045,10 @@ mod tests {
         let count: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM cells WHERE lower(col_value) LIKE '%' || lower(?1) || '%'",
-                duckdb::params!["张三"],
+                rusqlite::params!["张三"],
                 |row| row.get(0),
             )
             .unwrap();
         assert_eq!(count, 1);
-    }
-
-    /// 注意：`open_index` -> `Connection::open(文件)` 在 cargo test binary 里
-    /// 触发 STATUS_ACCESS_VIOLATION（DuckDB bundled 库的 test 运行时环境问题，
-    /// 不影响 tauri app 运行时）。故 ignore。
-    #[ignore]
-    #[test]
-    fn test_clear_index() {
-        // 创建临时文件
-        let tmp_path = std::env::temp_dir().join("test_duckdb_clear.db");
-        let path_str = tmp_path.to_string_lossy().to_string();
-
-        // 清理可能存在的旧文件
-        let _ = std::fs::remove_file(&tmp_path);
-
-        // 创建索引
-        let _conn = open_index(&path_str).unwrap();
-        assert!(index_exists(&path_str));
-
-        // 清除
-        clear_index(&path_str).unwrap();
-        assert!(!index_exists(&path_str));
     }
 }

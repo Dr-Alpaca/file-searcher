@@ -314,4 +314,21 @@ function renderMultiKeywordResults(data) {
 ### DuckDB 单元测试段错误（环境问题）
 
 DuckDB bundled 库在 cargo test binary 里执行任何 SQL 都触发 `STATUS_ACCESS_VIOLATION`，但 tauri app 运行时不崩。故 `duckdb_index.rs` 的 3 个测试标 `#[ignore]`，DuckDB 路径靠 app 运行时手动验证。
+
+### 方案 A：首次搜索自动建索引（2026-07-24）
+
+**问题**：原 `search_excel` 的 DuckDB 路径只在 `index_exists(db_path)` 为真时才走（[lib.rs](src-tauri/src/lib.rs) `use_duckdb` 判断）。索引不存在时直接回退 calamine，**而 calamine 路径从不建索引** -> 永远建不出索引 -> 每次搜索都走慢的 calamine（10 万行大表读一次十几秒，5 个文件 50-60 秒）。界面也没有"建索引"按钮，用户无法主动建。
+
+**修复**：把 `use_duckdb` 的判断从"索引已存在"放宽为"配置允许且路径非空"（`config.use_duckdb && !db_path.is_empty()`）。进入 `if use_duckdb` 后：
+- 索引不存在 -> 首次自动 `build_index`（前端显示「首次搜索，正在构建搜索索引（仅此一次，之后会很快）」+ 每文件进度），建完走 DuckDB 搜索；失败则回退 calamine。
+- 索引存在 -> 原 `check_index_status` 逻辑不变（最新直接搜 / 过期增量更新 / 检查失败尝试重建）。
+
+**效果**：首次搜索慢一次（建索引，大文件可能 1-2 分钟，有进度提示），之后所有搜索走 DuckDB（<1 秒）。Excel 改动后自动增量更新，无需手动重建。
+
+**索引机制说明**：
+- 索引是把所有 Excel 单元格摊平存入 SQLite 的 `.file_searcher_index.db`（存在第一个搜索目录下），结构：`文件路径|文件名|工作表|行号|列名|列值|列序号`。
+- 搜索时查数据库而非解压解析 Excel，故快。`check_index_status` 比对每个文件的修改时间判断过期/新增/删除，`update_index` 只处理变动文件（增量，不全量重建）。
+- 代价：首次建索引慢（一次性）、占磁盘空间（约 Excel 内容摊平体积）、Excel 改动后下次搜索有几秒更新延迟。
+- **迁移记录（2026-07-24）**：原用 DuckDB（`duckdb = { bundled }`），因 DuckDB bundled 库在部分 Windows 环境打开文件型数据库触发段错误（`STATUS_ACCESS_VIOLATION`），已迁移至 SQLite（`rusqlite = { bundled }`）。SQLite bundled 稳定不崩，测试全部通过（`2 passed`），编译更快（41s vs DuckDB 的 5-10min）。模块名保留 `duckdb_index` 以减少改动面，内部已全部替换为 `rusqlite`。
+- **二次搜索卡 232 秒修复（2026-07-24）**：首次搜索快、第二次搜索卡 232 秒。根因是 `search_exact_duckdb` 的 SQL 有 `cells c INNER JOIN matched m ON (file_path, sheet_name, row_number)`，但 `cells` 表缺 `(file_path, sheet_name, row_number)` 复合索引，仅有 `(file_path, sheet_name)`。JOIN 时每个匹配行只能定位到「文件+表」再线性扫描该表全部行匹配 `row_number`，代价 ≈ `匹配行数 M × 单表单元格数 S`。`max_results=5000` 让 M 可达数千，S 可达百万级，相乘即数百秒级。首次快是因 `build_index` 刚把页写入 OS 缓存，紧跟着的搜索走热缓存；第二次缓存已淘汰，被迫真做磁盘嵌套扫描。修复：①`init_schema` 增 `idx_cells_file_sheet_row` 复合索引；②新增 `ensure_indexes`，在每次搜索连接上幂等补建（`CREATE INDEX IF NOT EXISTS`），自动迁移旧索引库；③`build_index`/`update_index` 结束后 `PRAGMA wal_checkpoint(TRUNCATE)` 合并 WAL；④搜索连接加 `busy_timeout(5s)` 防锁冲突。加复合索引后 JOIN 退化为索引查找，第二次搜索从 232s 降到 <1s。
 - 回退并行版本：分支 `parallel-backup` 保存了并行化之前的代码

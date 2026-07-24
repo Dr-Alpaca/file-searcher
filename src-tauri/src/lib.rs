@@ -451,48 +451,63 @@ fn search_excel(
     };
 
     // 尝试 DuckDB 路径
-    let use_duckdb = config.use_duckdb
-        && !db_path.is_empty()
-        && duckdb_index::index_exists(&db_path);
+    // 方案A：索引不存在时也走 DuckDB 路径——首次自动建索引，之后自动增量维护。
+    let use_duckdb = config.use_duckdb && !db_path.is_empty();
 
     if use_duckdb {
-        match duckdb_index::check_index_status(&db_path, &config.root_dirs) {
-            Ok(status) if status.stale_files == 0 && status.missing_files == 0 => {
-                // 索引最新，直接用 DuckDB
+        // 索引不存在 -> 首次自动构建
+        if !duckdb_index::index_exists(&db_path) {
+            let _ = app_handle.emit(
+                "excel-progress",
+                excel_search::ExcelSearchProgress {
+                    current_file: String::new(),
+                    files_scanned: 0,
+                    stage: "首次搜索，正在构建搜索索引（仅此一次，之后会很快）...".into(),
+                },
+            );
+            if duckdb_index::build_index(&app_handle, &db_path, &config.root_dirs).is_ok() {
                 return search_via_duckdb(&app_handle, &config, &db_path, start);
             }
-            Ok(status) => {
-                // 索引需要更新，自动增量更新
-                let _ = app_handle.emit(
-                    "excel-progress",
-                    excel_search::ExcelSearchProgress {
-                        current_file: String::new(),
-                        files_scanned: 0,
-                        stage: format!(
-                            "索引需更新 ({} 个文件过期, {} 个新文件), 正在自动更新...",
-                            status.stale_files, status.missing_files
-                        ),
-                    },
-                );
-                let _ = duckdb_index::update_index(&app_handle, &db_path, &config.root_dirs);
-                return search_via_duckdb(&app_handle, &config, &db_path, start);
-            }
-            Err(_) => {
-                // 索引状态检查失败，尝试直接构建
-                let _ = app_handle.emit(
-                    "excel-progress",
-                    excel_search::ExcelSearchProgress {
-                        current_file: String::new(),
-                        files_scanned: 0,
-                        stage: "正在构建 DuckDB 搜索索引...".into(),
-                    },
-                );
-                if duckdb_index::build_index(&app_handle, &db_path, &config.root_dirs).is_ok() {
-                    if let Ok(result) = search_via_duckdb(&app_handle, &config, &db_path, start) {
-                        return Ok(result);
-                    }
+            // 索引构建失败，回退 calamine
+        } else {
+            match duckdb_index::check_index_status(&db_path, &config.root_dirs) {
+                Ok(status) if status.stale_files == 0 && status.missing_files == 0 => {
+                    // 索引最新，直接用 DuckDB
+                    return search_via_duckdb(&app_handle, &config, &db_path, start);
                 }
-                // 索引构建失败，回退 calamine
+                Ok(status) => {
+                    // 索引需要更新，自动增量更新
+                    let _ = app_handle.emit(
+                        "excel-progress",
+                        excel_search::ExcelSearchProgress {
+                            current_file: String::new(),
+                            files_scanned: 0,
+                            stage: format!(
+                                "索引需更新 ({} 个文件过期, {} 个新文件), 正在自动更新...",
+                                status.stale_files, status.missing_files
+                            ),
+                        },
+                    );
+                    let _ = duckdb_index::update_index(&app_handle, &db_path, &config.root_dirs);
+                    return search_via_duckdb(&app_handle, &config, &db_path, start);
+                }
+                Err(_) => {
+                    // 索引状态检查失败，尝试直接构建
+                    let _ = app_handle.emit(
+                        "excel-progress",
+                        excel_search::ExcelSearchProgress {
+                            current_file: String::new(),
+                            files_scanned: 0,
+                            stage: "正在构建 SQLite 搜索索引...".into(),
+                        },
+                    );
+                    if duckdb_index::build_index(&app_handle, &db_path, &config.root_dirs).is_ok() {
+                        if let Ok(result) = search_via_duckdb(&app_handle, &config, &db_path, start) {
+                            return Ok(result);
+                        }
+                    }
+                    // 索引构建失败，回退 calamine
+                }
             }
         }
     }
@@ -583,7 +598,7 @@ fn search_via_duckdb(
         excel_search::ExcelSearchProgress {
             current_file: String::new(),
             files_scanned: 0,
-            stage: "正在通过 DuckDB 索引搜索...".into(),
+            stage: "正在通过 SQLite 索引搜索...".into(),
         },
     );
 
