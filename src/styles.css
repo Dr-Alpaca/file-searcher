@@ -432,6 +432,27 @@ input[type="number"] {
   background: var(--bg-primary);
 }
 
+/* 模式显隐：由 #results-panel 的 data-mode 统一控制，不依赖 tab 点击 */
+/* Excel 模式：只显示 Excel 结果列表，隐藏文本表头和文本结果 */
+#results-panel[data-mode="excel"] #results-header,
+#results-panel[data-mode="excel"] #results-list {
+  display: none;
+}
+#results-panel[data-mode="excel"] #excel-results-list {
+  display: block;
+}
+/* 文本模式：显示文本表头和文本结果，隐藏 Excel 结果 */
+#results-panel[data-mode="text"] #excel-results-list {
+  display: none;
+}
+#results-panel[data-mode="text"] #results-header,
+#results-panel[data-mode="text"] #results-list {
+  display: block;
+}
+#results-panel[data-mode="text"] #results-header {
+  display: flex;
+}
+
 /* 结果表头 */
 #results-header {
   display: flex;

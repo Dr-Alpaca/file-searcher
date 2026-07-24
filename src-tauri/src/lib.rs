@@ -22,6 +22,7 @@ use tauri;                      // Tauri 框架
 use tauri::Emitter;             // 提供 emit() 方法，用于向前端发送事件
 use walkdir::WalkDir;           // 目录遍历库
 
+
 // ============================================================
 // 第一部分：数据结构定义
 // ============================================================
@@ -529,6 +530,7 @@ fn search_excel(
         config.enable_associative,
         &config.associative_columns,
         config.max_results,
+        &config.search_columns,
     );
 
     let total_exact: u64 = multi_results
@@ -593,6 +595,7 @@ fn search_via_duckdb(
             keyword,
             config.case_sensitive,
             config.max_results,
+            &config.search_columns,
         )?;
 
         let associative = if config.enable_associative {
@@ -602,6 +605,7 @@ fn search_via_duckdb(
                 &config.associative_columns,
                 config.case_sensitive,
                 config.max_results,
+                &config.search_columns,
             )?
         } else {
             Vec::new()

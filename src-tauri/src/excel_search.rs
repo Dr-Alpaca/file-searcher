@@ -94,6 +94,12 @@ pub struct ExcelSearchConfig {
     /// 是否使用 DuckDB 索引（如果可用）
     #[serde(default = "default_true")]
     pub use_duckdb: bool,
+
+    /// 条件搜索：指定要搜索的列名或列字母（逗号分隔）
+    /// 例如："病人姓名,住院号" 或 "A,B,E"
+    /// 留空 = 搜索所有列（向后兼容）
+    #[serde(default)]
+    pub search_columns: String,
 }
 
 fn default_true() -> bool {
@@ -306,17 +312,102 @@ pub fn read_all_excel_files(root_dirs: &[String]) -> Result<Vec<ExcelFile>, Stri
 }
 
 // ============================================================
+// 条件搜索辅助函数
+// ============================================================
+
+/// 将列字母转为 0-based 索引
+/// A→0, B→1, Z→25, AA→26, AB→27
+pub fn column_letter_to_index(letter: &str) -> Option<usize> {
+    let s = letter.trim().to_uppercase();
+    if s.is_empty() {
+        return None;
+    }
+    let mut col = 0usize;
+    for c in s.chars() {
+        if !c.is_ascii_alphabetic() {
+            return None;
+        }
+        col = col * 26 + (c as usize - 'A' as usize + 1);
+    }
+    Some(col - 1) // 转 0-based
+}
+
+/// 解析用户输入的列搜索条件，返回要搜索的列名列表
+///
+/// 支持三种格式：
+/// - 列名精确匹配："病人姓名,住院号"
+/// - 列字母："A,B,E"
+/// - 混合："病人姓名,A"
+///
+/// 空字符串 → None（搜索全部列，向后兼容）
+/// 解析失败的 token 静默跳过
+/// 如果所有 token 都解析失败 → None（回退全量搜索）
+pub fn resolve_search_columns(search_columns: &str, headers: &[String]) -> Option<Vec<String>> {
+    let raw = search_columns.trim();
+    if raw.is_empty() {
+        return None;
+    }
+
+    // 构建列名→索引的映射（大小写不敏感）
+    let header_lower: std::collections::HashMap<String, &String> = headers
+        .iter()
+        .map(|h| (h.to_lowercase(), h))
+        .collect();
+
+    let mut resolved: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for token in raw.split(',') {
+        let t = token.trim();
+        if t.is_empty() {
+            continue;
+        }
+
+        // 1. 精确匹配列名
+        if headers.contains(&t.to_string()) {
+            if seen.insert(t.to_string()) {
+                resolved.push(t.to_string());
+            }
+            continue;
+        }
+
+        // 2. 大小写不敏感匹配列名
+        if let Some(original) = header_lower.get(&t.to_lowercase()) {
+            if seen.insert((*original).clone()) {
+                resolved.push((*original).clone());
+            }
+            continue;
+        }
+
+        // 3. 列字母解析
+        if let Some(idx) = column_letter_to_index(t) {
+            if idx < headers.len() {
+                let name = headers[idx].clone();
+                if seen.insert(name.clone()) {
+                    resolved.push(name);
+                }
+            }
+        }
+        // 都不匹配 → 静默跳过
+    }
+
+    if resolved.is_empty() { None } else { Some(resolved) }
+}
+
+// ============================================================
 // 搜索函数
 // ============================================================
 
 /// 在 Excel 文件中执行精确匹配搜索（串行）
 ///
-/// 遍历所有 Excel 文件的所有行，在每行的所有列中查找关键字
+/// 遍历所有 Excel 文件的所有行，在每行的指定列中查找关键字。
+/// search_columns 为空时搜索所有列（向后兼容）。
 pub fn search_exact(
     excel_files: &[ExcelFile],
     keyword: &str,
     case_sensitive: bool,
     max_results: usize,
+    search_columns: &str,
 ) -> Vec<ExcelSearchResult> {
     let keyword = keyword.to_string();
     let mut final_results: Vec<ExcelSearchResult> = Vec::new();
@@ -337,6 +428,9 @@ pub fn search_exact(
             .unwrap_or(0);
 
         'outer: for sheet in &file.sheets {
+            // 对每个工作表解析列过滤条件（每表表头可能不同）
+            let col_filter = resolve_search_columns(search_columns, &sheet.headers);
+
             for (row_idx, row) in sheet.rows.iter().enumerate() {
                 if max_results > 0 && final_results.len() >= max_results {
                     break 'outer;
@@ -347,6 +441,13 @@ pub fn search_exact(
                 let mut matched_value = String::new();
 
                 for (col_name, col_value) in row.iter() {
+                    // 条件过滤：如果指定了列，跳过不在列表中的列
+                    if let Some(ref filter) = col_filter {
+                        if !filter.contains(col_name) {
+                            continue;
+                        }
+                    }
+
                     let is_match = if case_sensitive {
                         col_value.contains(&keyword)
                     } else {
@@ -407,10 +508,11 @@ pub fn search_associative(
     associative_columns: &str,
     case_sensitive: bool,
     max_results: usize,
+    search_columns: &str,
 ) -> Vec<AssociativeMatchResult> {
 
     // ---- 第一步：精确匹配找到主记录 ----
-    let primary_results = search_exact(excel_files, keyword, case_sensitive, max_results);
+    let primary_results = search_exact(excel_files, keyword, case_sensitive, max_results, search_columns);
 
     // ---- 第二步：解析关联列 ----
     let link_columns: Vec<String> = if associative_columns.is_empty() {
@@ -1033,6 +1135,10 @@ pub struct BatchSearchConfig {
     pub case_sensitive: bool,
     /// 最大结果数
     pub max_results: usize,
+
+    /// 条件搜索：指定要搜索的列名或列字母（逗号分隔）
+    #[serde(default)]
+    pub search_columns: String,
 }
 
 /// 批量搜索结果
@@ -1072,6 +1178,7 @@ pub fn batch_search_from_range(
             keyword,
             config.case_sensitive,
             config.max_results,
+            &config.search_columns,
         );
 
         let associative = if config.enable_associative {
@@ -1081,6 +1188,7 @@ pub fn batch_search_from_range(
                 &config.associative_columns,
                 config.case_sensitive,
                 config.max_results,
+                &config.search_columns,
             )
         } else {
             Vec::new()
@@ -1105,6 +1213,7 @@ pub fn search_multi_keyword(
     enable_associative: bool,
     associative_columns: &str,
     max_results: usize,
+    search_columns: &str,
 ) -> Vec<BatchSearchResult> {
 
     keywords.iter().map(|keyword| {
@@ -1113,6 +1222,7 @@ pub fn search_multi_keyword(
             keyword,
             case_sensitive,
             max_results,
+            search_columns,
         );
 
         let associative = if enable_associative {
@@ -1122,6 +1232,7 @@ pub fn search_multi_keyword(
                 associative_columns,
                 case_sensitive,
                 max_results,
+                search_columns,
             )
         } else {
             Vec::new()

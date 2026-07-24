@@ -30,6 +30,7 @@ const chkAssociative = document.getElementById('chk-associative');
 const chkExcelCase = document.getElementById('chk-excel-case');
 const btnExcelSearch = document.getElementById('btn-excel-search');
 const btnExcelBrowse = document.getElementById('btn-excel-browse');
+const inputSearchCols = document.getElementById('input-search-cols');
 
 // --- 模式切换 ---
 const tabText = document.getElementById('tab-text');
@@ -151,8 +152,8 @@ tabExcel.addEventListener('click', () => {
   tabText.classList.remove('active');
   panelExcel.style.display = 'block';
   panelText.style.display = 'none';
-  resultsList.style.display = 'none';
-  excelResultsList.style.display = 'block';
+  // 用 data-mode 让 CSS 统一控制 results-panel 子元素显隐
+  document.getElementById('results-panel').dataset.mode = 'excel';
   statusText.textContent = '就绪 - 输入关键字搜索 Excel';
   statusStats.textContent = '';
 });
@@ -163,8 +164,7 @@ tabText.addEventListener('click', () => {
   tabExcel.classList.remove('active');
   panelText.style.display = 'block';
   panelExcel.style.display = 'none';
-  resultsList.style.display = 'block';
-  excelResultsList.style.display = 'none';
+  document.getElementById('results-panel').dataset.mode = 'text';
   statusText.textContent = '就绪 - 输入关键字开始搜索';
   statusStats.textContent = '';
 });
@@ -238,6 +238,8 @@ async function startSearch() {
 // ============================================================
 
 function renderMultiKeywordResults(data) {
+  // 确保 Excel 模式（data-mode 控制显隐，渲染时确认是 excel 模式）
+  document.getElementById('results-panel').dataset.mode = 'excel';
   excelResultsList.innerHTML = '';
 
   const { multi_results, total_keywords, stats } = data;
@@ -378,6 +380,7 @@ async function startExcelSearch() {
     case_sensitive: chkExcelCase.checked,
     max_results: 5000,
     use_duckdb: true,
+    search_columns: inputSearchCols.value.trim(),
   };
 
   try {
@@ -400,6 +403,8 @@ async function startExcelSearch() {
 // ============================================================
 
 function renderBatchResults(data) {
+  // 确保 Excel 模式（data-mode 控制显隐，渲染时确认是 excel 模式）
+  document.getElementById('results-panel').dataset.mode = 'excel';
   excelResultsList.innerHTML = '';
 
   const { batch_results, total_keywords, stats } = data;
@@ -502,6 +507,7 @@ async function startBatchSearch() {
     case_sensitive: chkExcelCase.checked,
     max_results: 5000,
     use_duckdb: true,
+    search_columns: inputSearchCols.value.trim(),
   };
 
   try {

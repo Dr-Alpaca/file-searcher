@@ -79,6 +79,13 @@
             <input type="text" id="input-assoc-cols" placeholder="如: 住院号,身份证号" />
           </div>
         </div>
+        <!-- 条件搜索列输入 -->
+        <div class="excel-options-row" style="margin-top:8px;border-top:1px solid var(--border);padding-top:8px;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <label for="input-search-cols" style="font-size:13px;font-weight:500;white-space:nowrap;">🎯 搜索指定列</label>
+            <input type="text" id="input-search-cols" placeholder="按列名: 病人姓名,住院号   或 按字母: A,B,E  (留空=搜索全部)" style="width:420px;padding:5px 10px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:12px;outline:none;" />
+          </div>
+        </div>
       </div>
     </section>
 
@@ -136,7 +143,8 @@
     </section>
 
     <!-- ============== 搜索结果面板 ============== -->
-    <section id="results-panel">
+    <!-- data-mode 控制子元素显隐：excel 模式只显示 excel-results-list，text 模式显示 results-header + results-list -->
+    <section id="results-panel" data-mode="excel">
       <div id="results-header">
         <span class="col-path">文件路径</span>
         <span class="col-line">行号</span>
@@ -150,7 +158,7 @@
       </div>
 
       <!-- Excel 搜索结果列表 -->
-      <div id="excel-results-list" style="display:none;">
+      <div id="excel-results-list">
         <div class="placeholder">输入关键字搜索 Excel 文件...</div>
       </div>
     </section>

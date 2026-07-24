@@ -265,4 +265,53 @@ git push origin v1.0.0     # 触发 GitHub Actions 自动构建
 - Git 在 Windows 上的 LF/CRLF 警告不是实际内容变化，`git config --global core.autocrlf true` 可解决
 - GitHub Actions 首次构建可能较慢（下载 Rust 依赖缓存），通常 5-15 分钟
 - 从中国访问 GitHub 可能需配置代理：`git config --global http.proxy http://127.0.0.1:7890`
+
+---
+
+## 条件搜索功能 & "找到但不显示"问题修复记录（2026-07-24）
+
+### 条件搜索（搜索指定列）
+
+Excel 检索面板新增「🎯 搜索指定列」输入框（`#input-search-cols`），支持按列名（`病人姓名,住院号`）、列字母（`A,B,E`）或混合指定，留空则搜索全部列。配置字段 `search_columns` 用 `#[serde(default)]` 保证向后兼容。
+
+- **calamine 路径**：`resolve_search_columns()` 每个工作表单独解析列名/字母，匹配后仍保存整行 `row_data`（显示不受列过滤影响）。
+- **DuckDB 路径**：schema 新增 `col_index` 列，搜索时拼接 `AND col_index IN (...)`。列名先查 DB 解析成整数索引再嵌入 SQL（整数无法注入，安全）。
+
+### "找到 11 条但下方不显示"问题
+
+**现象**：搜「朱玉梅」+ 列过滤，状态栏显示找到 11 个，结果区却一片空白。
+
+**根因**：`renderMultiKeywordResults` 把结果插进了 `#excel-results-list` 容器，但**不保证该容器可见**。该容器的 `display` 由 tab 切换控制（[main.js:156](src/main.js#L156) 点 Excel 标签设 `block`，[main.js:168](src/main.js#L168) 点文本标签设 `none`），初始 HTML 值是 `display:none`（[index.html:160](src/index.html#L160)）。
+
+关键点：Excel 标签默认就是激活状态（`active`），用户打开软件看到 Excel 面板后**不会再点那个已激活的标签**。而"把容器设成 `block`"的代码只在"点击 Excel 标签"时才执行。所以：
+1. 打开软件 → 容器是 HTML 初始值 `display:none`
+2. 用户不点 Excel 标签（已激活）→ 容器一直是 `display:none`
+3. 直接搜 → 结果插进容器 → 容器仍 `display:none` → **看不见**
+
+诊断证据：`[DEBUG-渲染后]` 日志显示 `childrenCount: 4`（内容已插入 DOM）但 `display: 'none'`、`height: 0`。
+
+**修复**：在 `renderMultiKeywordResults` 和 `renderBatchResults` 开头强制 `excelResultsList.style.display = 'block'`，让渲染函数自包含地保证容器可见，不依赖用户是否点过标签：
+
+```js
+function renderMultiKeywordResults(data) {
+  excelResultsList.style.display = 'block';  // 修复：强制可见
+  excelResultsList.innerHTML = '';
+  ...
+}
+```
+
+### 反思
+
+1. **渲染函数应自包含可见性保证**：渲染函数不能假设目标容器已经是可见的。凡是由外部状态（tab 切换、初始 HTML）控制显隐的容器，渲染函数自己负责确保可见，否则会出现"数据正确、渲染执行了、但用户看不见"的幽灵 bug。
+2. **默认激活的标签是陷阱**：当一个标签默认激活时，用户不会再点它，所以"点击时执行的初始化代码"永远不会跑。容器初始 `display:none` 依赖"用户点标签"来重置，这个假设在默认激活场景下不成立。教训：初始状态不要依赖用户交互来纠正。
+3. **"幽灵 bug"的排查思路**：数据正确 + 渲染执行了 + 看不见 → 先查容器的 `display`/`height`/`childrenCount`，而不是怀疑数据或渲染逻辑。诊断日志（打印 `getComputedStyle(el).display` 和 `el.children.length`）是定位这类问题的关键。
+4. **显隐状态用 CSS data-属性统一管理，不依赖 JS 点击**：同一根因还导致 Excel 模式下「文件路径/行号/匹配内容/大小」文本表头和「输入关键字开始搜索...」占位符一直露出（`#results-header` 从未被隐藏，`#results-list` 只在点 Excel 标签时才设 none）。最终修复：给 `#results-panel` 加 `data-mode` 属性，用 CSS 规则统一控制三个子元素显隐（[styles.css](src/styles.css) `#results-panel[data-mode="excel"]` 等），JS 只需切换 `data-mode`，初始 HTML 设 `data-mode="excel"`。这样显隐完全由 CSS 声明式管理，不依赖 tab 点击是否执行。
+
+### 顺带修复：DuckDB 列数据错位
+
+`index_single_file` 原用位置式 `INSERT INTO cells VALUES (?1..?9)`，参数顺序 `(..., col_index, file_size, modified)` 与表列顺序 `(..., file_size, modified, col_index)` 不一致，导致列值错位（col_index 值写进 file_size 列等）。不影响显示，但会让 DuckDB 路径列过滤匹配错误。已改为显式列名插入修复。
+
+### DuckDB 单元测试段错误（环境问题）
+
+DuckDB bundled 库在 cargo test binary 里执行任何 SQL 都触发 `STATUS_ACCESS_VIOLATION`，但 tauri app 运行时不崩。故 `duckdb_index.rs` 的 3 个测试标 `#[ignore]`，DuckDB 路径靠 app 运行时手动验证。
 - 回退并行版本：分支 `parallel-backup` 保存了并行化之前的代码
