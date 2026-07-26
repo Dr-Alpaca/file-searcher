@@ -546,6 +546,7 @@ fn search_excel(
         &config.associative_columns,
         config.max_results,
         &config.search_columns,
+        &config.search_sheets,
     );
 
     let total_exact: u64 = multi_results
@@ -611,6 +612,7 @@ fn search_via_duckdb(
             config.case_sensitive,
             config.max_results,
             &config.search_columns,
+            &config.search_sheets,
         )?;
 
         let associative = if config.enable_associative {
@@ -621,6 +623,7 @@ fn search_via_duckdb(
                 config.case_sensitive,
                 config.max_results,
                 &config.search_columns,
+                &config.search_sheets,
             )?
         } else {
             Vec::new()

@@ -551,6 +551,7 @@ pub fn search_exact_duckdb(
     case_sensitive: bool,
     max_results: usize,
     search_columns: &str,
+    search_sheets: &str,
 ) -> Result<Vec<ExcelSearchResult>, String> {
     let conn = rusqlite::Connection::open(db_path).map_err(|e| format!("无法打开数据库: {}", e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
@@ -561,6 +562,24 @@ pub fn search_exact_duckdb(
     } else {
         i64::MAX
     };
+
+    // ---- 解析工作表过滤 ----
+    // 与列名过滤不同：sheet 名用"模糊包含"（大小写不敏感），
+    // 填 "7月" 可匹配 "7月份"。空 = 不过滤（搜索所有表）。
+    // 支持半角/全角逗号、分号作为分隔符。
+    let sheet_filter: Vec<String> = {
+        let raw = search_sheets.trim();
+        if raw.is_empty() {
+            Vec::new()
+        } else {
+            let normalized = raw.replace('，', ",").replace('；', ",").replace(';', ",");
+            normalized.split(',')
+                .map(|t| t.trim().to_lowercase())
+                .filter(|t| !t.is_empty())
+                .collect()
+        }
+    };
+    let has_sheet_filter = !sheet_filter.is_empty();
 
     // ---- 解析列过滤条件 ----
     // 用户一旦填了"搜索指定列"，就必须按列过滤，绝不回退全量搜索。
@@ -637,6 +656,21 @@ pub fn search_exact_duckdb(
         }
     }
 
+    // ---- 工作表过滤 ----
+    // sheet 名用模糊包含（大小写不敏感），如 "7月" 匹配 "7月份"
+    // 参数占位符接在 col_name 参数之后：col_name 占 ?3..?(3+M-1)，sheet 占 ?(3+M)..?(3+M+K-1)
+    let m = col_names_raw.len();
+    if has_sheet_filter {
+        let placeholders: Vec<String> = sheet_filter.iter().enumerate()
+            .map(|(i, _)| format!("?{}", i + 3 + m))
+            .collect();
+        // OR 连接：任一表名模糊匹配即命中
+        let sheet_cond: Vec<String> = placeholders.iter()
+            .map(|p| format!("lower(sheet_name) LIKE '%' || {} || '%'", p))
+            .collect();
+        where_clause = format!("({}) AND ({})", where_clause, sheet_cond.join(" OR "));
+    }
+
     let sql = format!(
         "WITH matched AS (
             SELECT DISTINCT file_path, sheet_name, row_number, col_name, col_value
@@ -671,13 +705,17 @@ pub fn search_exact_duckdb(
         matched_val: String,
     }
 
-    // 构建参数：keyword, limit, 再追加列名（小写）用于 col_name IN (?) 绑定
+    // 构建参数：keyword, limit, 再追加列名（小写）用于 col_name IN (?) 绑定，
+    // 最后追加工作表过滤模式（小写，用于 lower(sheet_name) LIKE 绑定）
     let col_name_lowers: Vec<String> = col_names_raw.iter().map(|s| s.to_lowercase()).collect();
     let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
     params_vec.push(Box::new(keyword.to_string()));
     params_vec.push(Box::new(limit));
     for n in &col_name_lowers {
         params_vec.push(Box::new(n.clone()));
+    }
+    for s in &sheet_filter {
+        params_vec.push(Box::new(s.clone()));
     }
     let params_refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
 
@@ -792,13 +830,14 @@ pub fn search_associative_duckdb(
     case_sensitive: bool,
     max_results: usize,
     search_columns: &str,
+    search_sheets: &str,
 ) -> Result<Vec<AssociativeMatchResult>, String> {
     let conn = rusqlite::Connection::open(db_path).map_err(|e| format!("无法打开数据库: {}", e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let _ = ensure_indexes(&conn);
 
-    // 第一步：精确搜索找到主记录
-    let primary_results = search_exact_duckdb(db_path, keyword, case_sensitive, max_results, search_columns)?;
+    // 第一步：精确搜索找到主记录（受 search_sheets 过滤；关联记录搜索不受此限，保证关联完整性）
+    let primary_results = search_exact_duckdb(db_path, keyword, case_sensitive, max_results, search_columns, search_sheets)?;
 
     if primary_results.is_empty() {
         return Ok(Vec::new());

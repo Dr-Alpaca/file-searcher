@@ -102,6 +102,12 @@ pub struct ExcelSearchConfig {
     /// 留空 = 搜索所有列（向后兼容）
     #[serde(default)]
     pub search_columns: String,
+
+    /// 条件搜索：指定要搜索的工作表名（逗号分隔，大小写不敏感、模糊包含匹配）
+    /// 例如："7月份" 或 "1月,2月"
+    /// 留空 = 搜索所有工作表（向后兼容）
+    #[serde(default)]
+    pub search_sheets: String,
 }
 
 fn default_true() -> bool {
@@ -450,6 +456,39 @@ pub fn resolve_search_columns(search_columns: &str, headers: &[String]) -> Optio
     if resolved.is_empty() { Some(Vec::new()) } else { Some(resolved) }
 }
 
+/// 解析"搜索指定表"输入，返回要搜索的工作表名列表（统一转小写用于匹配）。
+///
+/// 支持半角/全角逗号、分号、空白作为分隔符。
+/// 空字符串 -> None（搜索所有工作表，向后兼容）。
+/// 与列名过滤不同：工作表名用"模糊包含"匹配（不区分大小写），
+/// 例如填 "7月" 可匹配 "7月份"；这样用户不用记全名。
+fn parse_sheet_filter(search_sheets: &str) -> Option<Vec<String>> {
+    let raw = search_sheets.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let normalized = raw.replace('，', ",").replace('；', ",").replace(';', ",");
+    let mut sheets: Vec<String> = Vec::new();
+    for token in normalized.split(',') {
+        let t = token.trim();
+        if !t.is_empty() {
+            sheets.push(t.to_lowercase());
+        }
+    }
+    if sheets.is_empty() { None } else { Some(sheets) }
+}
+
+/// 判断工作表名 sheet_name 是否匹配用户指定的表过滤（模糊包含，大小写不敏感）
+fn sheet_matches(sheet_name: &str, filter: &Option<Vec<String>>) -> bool {
+    match filter {
+        None => true,
+        Some(sheets) => {
+            let lower = sheet_name.to_lowercase();
+            sheets.iter().any(|s| lower.contains(s.as_str()))
+        }
+    }
+}
+
 // ============================================================
 // 搜索函数
 // ============================================================
@@ -464,8 +503,10 @@ pub fn search_exact(
     case_sensitive: bool,
     max_results: usize,
     search_columns: &str,
+    search_sheets: &str,
 ) -> Vec<ExcelSearchResult> {
     let keyword = keyword.to_string();
+    let sheet_filter = parse_sheet_filter(search_sheets);
     let mut final_results: Vec<ExcelSearchResult> = Vec::new();
 
     for file in excel_files.iter() {
@@ -484,6 +525,10 @@ pub fn search_exact(
             .unwrap_or(0);
 
         'outer: for sheet in &file.sheets {
+            // 工作表名过滤：不匹配则跳过该表
+            if !sheet_matches(&sheet.sheet_name, &sheet_filter) {
+                continue;
+            }
             // 对每个工作表解析列过滤条件（每表表头可能不同）
             let col_filter = resolve_search_columns(search_columns, &sheet.headers);
 
@@ -566,10 +611,11 @@ pub fn search_associative(
     case_sensitive: bool,
     max_results: usize,
     search_columns: &str,
+    search_sheets: &str,
 ) -> Vec<AssociativeMatchResult> {
 
-    // ---- 第一步：精确匹配找到主记录 ----
-    let primary_results = search_exact(excel_files, keyword, case_sensitive, max_results, search_columns);
+    // ---- 第一步：精确匹配找到主记录（受 search_sheets 过滤）----
+    let primary_results = search_exact(excel_files, keyword, case_sensitive, max_results, search_columns, search_sheets);
 
     // ---- 第二步：解析关联列 ----
     let link_columns: Vec<String> = if associative_columns.is_empty() {
@@ -1295,6 +1341,10 @@ pub struct BatchSearchConfig {
     /// 条件搜索：指定要搜索的列名或列字母（逗号分隔）
     #[serde(default)]
     pub search_columns: String,
+
+    /// 条件搜索：指定要搜索的工作表名（逗号分隔）
+    #[serde(default)]
+    pub search_sheets: String,
 }
 
 /// 批量搜索结果
@@ -1335,6 +1385,7 @@ pub fn batch_search_from_range(
             config.case_sensitive,
             config.max_results,
             &config.search_columns,
+            &config.search_sheets,
         );
 
         let associative = if config.enable_associative {
@@ -1345,6 +1396,7 @@ pub fn batch_search_from_range(
                 config.case_sensitive,
                 config.max_results,
                 &config.search_columns,
+                &config.search_sheets,
             )
         } else {
             Vec::new()
@@ -1370,6 +1422,7 @@ pub fn search_multi_keyword(
     associative_columns: &str,
     max_results: usize,
     search_columns: &str,
+    search_sheets: &str,
 ) -> Vec<BatchSearchResult> {
 
     keywords.iter().map(|keyword| {
@@ -1379,6 +1432,7 @@ pub fn search_multi_keyword(
             case_sensitive,
             max_results,
             search_columns,
+            search_sheets,
         );
 
         let associative = if enable_associative {
@@ -1389,6 +1443,7 @@ pub fn search_multi_keyword(
                 case_sensitive,
                 max_results,
                 search_columns,
+                search_sheets,
             )
         } else {
             Vec::new()
@@ -1529,14 +1584,14 @@ mod tests {
         drop(conn);
 
         // 1. 不限列：朱玉梅命中 行2(姓名) 和 行3(备注) -> 期望 2 条
-        let all = crate::duckdb_index::search_exact_duckdb(&db_str, "朱玉梅", false, 5000, "").unwrap();
+        let all = crate::duckdb_index::search_exact_duckdb(&db_str, "朱玉梅", false, 5000, "", "").unwrap();
         println!("=== 不限列: {} 条", all.len());
         for r in &all {
             println!("  行{} 匹配列={}", r.row_number, r.matched_column);
         }
 
         // 2. 只搜姓名列(col_index=2)：只有 行2 的姓名=朱玉梅 -> 期望 1 条
-        let only_name = crate::duckdb_index::search_exact_duckdb(&db_str, "朱玉梅", false, 5000, "姓名").unwrap();
+        let only_name = crate::duckdb_index::search_exact_duckdb(&db_str, "朱玉梅", false, 5000, "姓名", "").unwrap();
         println!("=== 仅搜姓名列: {} 条", only_name.len());
         for r in &only_name {
             println!("  行{} 匹配列={}", r.row_number, r.matched_column);
@@ -1545,20 +1600,30 @@ mod tests {
         assert_eq!(only_name[0].row_number, 2);
 
         // 3. 只搜备注列(col_index=3)：只有 行3 的备注含朱玉梅 -> 期望 1 条
-        let only_remark = crate::duckdb_index::search_exact_duckdb(&db_str, "朱玉梅", false, 5000, "备注").unwrap();
+        let only_remark = crate::duckdb_index::search_exact_duckdb(&db_str, "朱玉梅", false, 5000, "备注", "").unwrap();
         println!("=== 仅搜备注列: {} 条", only_remark.len());
         assert_eq!(only_remark.len(), 1, "备注列过滤应只返回1条（行3）");
         assert_eq!(only_remark[0].row_number, 3);
 
         // 4. 只搜检查日期列：朱玉梅不在该列 -> 期望 0 条
-        let only_date = crate::duckdb_index::search_exact_duckdb(&db_str, "朱玉梅", false, 5000, "检查日期").unwrap();
+        let only_date = crate::duckdb_index::search_exact_duckdb(&db_str, "朱玉梅", false, 5000, "检查日期", "").unwrap();
         println!("=== 仅搜检查日期列: {} 条（期望0）", only_date.len());
         assert_eq!(only_date.len(), 0, "检查日期列不应命中");
 
         // 5. 故意填一个不存在的列名"病人姓名"：期望 0 条（不应回退全量！）
-        let nonexistent = crate::duckdb_index::search_exact_duckdb(&db_str, "朱玉梅", false, 5000, "病人姓名").unwrap();
+        let nonexistent = crate::duckdb_index::search_exact_duckdb(&db_str, "朱玉梅", false, 5000, "病人姓名", "").unwrap();
         println!("=== 搜不存在的列名'病人姓名': {} 条（期望0，不应回退全量）", nonexistent.len());
         assert_eq!(nonexistent.len(), 0, "不存在的列名应返回0条，不应回退全量搜索");
+
+        // 6. 搜索指定表"S1"：表名匹配 -> 期望 2 条
+        let in_s1 = crate::duckdb_index::search_exact_duckdb(&db_str, "朱玉梅", false, 5000, "", "S1").unwrap();
+        println!("=== 指定表'S1': {} 条", in_s1.len());
+        assert_eq!(in_s1.len(), 2, "指定表S1应返回2条");
+
+        // 7. 搜索指定表"其他表"：表名不匹配 -> 期望 0 条
+        let in_other = crate::duckdb_index::search_exact_duckdb(&db_str, "朱玉梅", false, 5000, "", "其他表").unwrap();
+        println!("=== 指定表'其他表': {} 条（期望0）", in_other.len());
+        assert_eq!(in_other.len(), 0, "表名不匹配应返回0条");
 
         let _ = std::fs::remove_file(&db);
         let _ = std::fs::remove_file(format!("{}-wal", db_str));
@@ -1584,19 +1649,19 @@ mod tests {
         let file = ExcelFile { path: "/t.xlsx".to_string(), filename: "t.xlsx".to_string(), sheets: vec![sheet] };
 
         // 不限列：2 条（姓名 + 备注 都命中）
-        let all = search_exact(&[file.clone()], "朱玉梅", false, 5000, "");
+        let all = search_exact(&[file.clone()], "朱玉梅", false, 5000, "", "");
         assert_eq!(all.len(), 2, "不限列应2条");
 
         // 只搜姓名列：1 条
-        let only_name = search_exact(&[file.clone()], "朱玉梅", false, 5000, "姓名");
+        let only_name = search_exact(&[file.clone()], "朱玉梅", false, 5000, "姓名", "");
         assert_eq!(only_name.len(), 1, "姓名列应1条");
 
         // 只搜备注列：1 条
-        let only_remark = search_exact(&[file.clone()], "朱玉梅", false, 5000, "备注");
+        let only_remark = search_exact(&[file.clone()], "朱玉梅", false, 5000, "备注", "");
         assert_eq!(only_remark.len(), 1, "备注列应1条");
 
         // 不存在的列名：0 条（不得回退全量）
-        let bad = search_exact(&[file], "朱玉梅", false, 5000, "病人姓名");
+        let bad = search_exact(&[file], "朱玉梅", false, 5000, "病人姓名", "");
         assert_eq!(bad.len(), 0, "不存在的列名应0条，不得回退全量");
     }
 }

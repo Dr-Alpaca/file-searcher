@@ -31,6 +31,7 @@ const chkExcelCase = document.getElementById('chk-excel-case');
 const btnExcelSearch = document.getElementById('btn-excel-search');
 const btnExcelBrowse = document.getElementById('btn-excel-browse');
 const inputSearchCols = document.getElementById('input-search-cols');
+const inputSearchSheets = document.getElementById('input-search-sheets');
 const selSummaryMode = document.getElementById('sel-summary-mode');
 
 // --- 模式切换 ---
@@ -459,6 +460,7 @@ async function startExcelSearch() {
     max_results: 5000,
     use_duckdb: true,
     search_columns: inputSearchCols.value.trim(),
+    search_sheets: inputSearchSheets.value.trim(),
   };
 
   try {
@@ -586,6 +588,7 @@ async function startBatchSearch() {
     max_results: 5000,
     use_duckdb: true,
     search_columns: inputSearchCols.value.trim(),
+    search_sheets: inputSearchSheets.value.trim(),
   };
 
   try {

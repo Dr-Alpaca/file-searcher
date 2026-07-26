@@ -349,3 +349,16 @@ DuckDB bundled 库在 cargo test binary 里执行任何 SQL 都触发 `STATUS_AC
 
 **问题2（搜索指定列未生效）**：用户填了"搜索指定列"却像没填一样返回了不该有的行。根因：DuckDB 路径 [duckdb_index.rs](src-tauri/src/duckdb_index.rs) `search_exact_duckdb` 的列过滤，把用户填的列名查 `col_index`，**若列名在索引里没精确匹配上（大小写、空格、全角逗号分隔等），`col_indices` 为空，`has_column_filter=false`，SQL 不加列过滤条件，静默回退成全量搜索**。calamine 路径 `resolve_search_columns` 同样问题：解析不到列名时返回 `None`（全量）。修复：①DuckDB 路径改用 `col_index IN (...) OR lower(col_name) IN (...)` 双条件过滤（列名大小写不敏感，参数化绑定 `?3,?4,...` 防注入），用户填了列就强制过滤，列名查不到则匹配 0 行而非全量；②calamine 路径 `resolve_search_columns` 解析不到时返回 `Some(空 Vec)` 而非 `None`，`filter.contains(col_name)` 对所有列 false 匹配 0 行；③两边都支持全角逗号`，`、分号`；`/`;` 作为分隔符（归一化为半角逗号）。回归测试 `diag_search_columns_duckdb`（手动建索引精确控制 col_index）和 `test_search_columns_calamine_no_fallback` 验证：填不存在的列名"病人姓名"时返回 0 条而非全量。
 
+### 新增"搜索指定表"（按工作表名过滤，2026-07-26）
+Excel 面板"🎯 搜索指定列"左侧新增"📋 搜索指定表"输入框，可指定只搜某些工作表（sheet），支持多个（逗号分隔）。
+
+**语义设计**（与"搜索指定列"不同）：sheet 名用**模糊包含**匹配（大小写不敏感），而非精确匹配。例如填"7月"可匹配"7月份"。原因：用户常只记得月份不记得全名，模糊更友好。留空=搜索所有表（向后兼容）。
+
+**链路**：`ExcelSearchConfig`/`BatchSearchConfig` 增 `#[serde(default)] search_sheets: String`，前端两个 config 透传。
+- calamine 路径：新增 `parse_sheet_filter`（归一化分隔符+转小写）和 `sheet_matches`（模糊包含）；`search_exact` 签名加 `search_sheets: &str`，在 sheet 循环开头 `if !sheet_matches(...) continue` 跳过不匹配的表。
+- DuckDB 路径：`search_exact_duckdb` 签名加 `search_sheets`，WHERE 追加 `AND (lower(sheet_name) LIKE '%' || ?N || '%' OR ...)`，参数接在 col_name 参数之后绑定（`?3..?3+M` 给列名，`?3+M..` 给 sheet 模式）。
+
+**关联搜索不受限**：`search_associative` 只在主记录的 `search_exact` 调用上透传 `search_sheets`；关联记录搜索（第三步）遍历所有 sheet，**不**受 sheet 过滤，保证关联完整性（关联记录可能在用户指定表之外）。`search_multi_keyword`、`batch_search_from_range` 透传。
+
+回归测试 `diag_search_columns_duckdb` 增 sheet 过滤断言（指定表"S1"返回2条、指定不存在的表"其他表"返回0条）。6 个测试全过。
+
