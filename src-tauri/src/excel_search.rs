@@ -108,6 +108,14 @@ pub struct ExcelSearchConfig {
     /// 留空 = 搜索所有工作表（向后兼容）
     #[serde(default)]
     pub search_sheets: String,
+
+    /// 是否启用统计模式（统计每个关键字出现的行数，不返回具体结果行）
+    #[serde(default)]
+    pub enable_count: bool,
+
+    /// 是否启用"判断是否出现"模式（标记每个关键字是否在搜索范围内出现）
+    #[serde(default)]
+    pub enable_presence: bool,
 }
 
 fn default_true() -> bool {
@@ -1345,9 +1353,17 @@ pub struct BatchSearchConfig {
     /// 条件搜索：指定要搜索的工作表名（逗号分隔）
     #[serde(default)]
     pub search_sheets: String,
+
+    /// 是否启用统计模式
+    #[serde(default)]
+    pub enable_count: bool,
+
+    /// 是否启用"判断是否出现"模式
+    #[serde(default)]
+    pub enable_presence: bool,
 }
 
-/// 批量搜索结果
+/// 统计结果：每个关键字的行数统计
 #[derive(Debug, Serialize, Clone)]
 pub struct BatchSearchResult {
     /// 从这个单元格提取的关键字
@@ -1356,6 +1372,116 @@ pub struct BatchSearchResult {
     pub exact_results: Vec<ExcelSearchResult>,
     /// 关联匹配结果
     pub associative_results: Vec<AssociativeMatchResult>,
+}
+
+/// 统计结果
+#[derive(Debug, Serialize, Clone)]
+pub struct KeywordCount {
+    pub keyword: String,
+    pub count: u64,
+}
+
+/// 出现判断结果
+#[derive(Debug, Serialize, Clone)]
+pub struct KeywordPresence {
+    pub keyword: String,
+    pub present: String, // "是" 或 "否"
+}
+
+/// 判断每个关键字是否出现在搜索范围内（次数>0为"是"，否则"否"）
+/// 重用 count_keywords 逻辑
+pub fn check_presence(
+    excel_files: &[ExcelFile],
+    keywords: &[String],
+    case_sensitive: bool,
+    search_columns: &str,
+    search_sheets: &str,
+) -> Vec<KeywordPresence> {
+    let counts = count_keywords(excel_files, keywords, case_sensitive, search_columns, search_sheets);
+    counts.into_iter().map(|c| KeywordPresence {
+        keyword: c.keyword,
+        present: if c.count > 0 { "是".to_string() } else { "否".to_string() },
+    }).collect()
+}
+
+/// 统计模式：对每个关键字统计它在搜索范围内出现的行数（同一行多次命中只算1次）
+/// 受 search_columns、search_sheets 过滤（同搜索语义）
+/// 批量优化：一次遍历每个 sheet 的每行，同时检查所有关键字，避免 N 次全表扫描
+pub fn count_keywords(
+    excel_files: &[ExcelFile],
+    keywords: &[String],
+    case_sensitive: bool,
+    search_columns: &str,
+    search_sheets: &str,
+) -> Vec<KeywordCount> {
+    if keywords.is_empty() {
+        return Vec::new();
+    }
+
+    // 预计算每个关键字的低效版本（仅 case_insensitive 时需要）
+    let kw_lowers: Vec<String> = if case_sensitive {
+        Vec::new()
+    } else {
+        keywords.iter().map(|k| k.to_lowercase()).collect()
+    };
+
+    let sheet_filter = parse_sheet_filter(search_sheets);
+    // 用单一 HashMap 去重：key=(keyword_idx, file, sheet, row_idx)
+    let mut row_set: std::collections::HashSet<(usize, String, String, usize)> =
+        std::collections::HashSet::new();
+
+    for file in excel_files.iter() {
+        for sheet in &file.sheets {
+            if !sheet_matches(&sheet.sheet_name, &sheet_filter) {
+                continue;
+            }
+            let col_filter = resolve_search_columns(search_columns, &sheet.headers);
+
+            for (row_idx, row) in sheet.rows.iter().enumerate() {
+                // 对每一行，同时检查所有关键字
+                let mut row_matched = vec![false; keywords.len()];
+
+                for (col_name, col_value) in row.iter() {
+                    if let Some(ref filter) = col_filter {
+                        if !filter.contains(col_name) { continue; }
+                    }
+
+                    if case_sensitive {
+                        for (i, kw) in keywords.iter().enumerate() {
+                            if !row_matched[i] && col_value.contains(kw) {
+                                row_matched[i] = true;
+                            }
+                        }
+                    } else {
+                        let lv = col_value.to_lowercase();
+                        for (i, kw) in kw_lowers.iter().enumerate() {
+                            if !row_matched[i] && lv.contains(kw) {
+                                row_matched[i] = true;
+                            }
+                        }
+                    }
+                }
+
+                // 汇总匹配结果（一行最多计1次）
+                for i in 0..keywords.len() {
+                    if row_matched[i] {
+                        row_set.insert((i, file.path.clone(), sheet.sheet_name.clone(), row_idx));
+                    }
+                }
+            }
+        }
+    }
+
+    // 从 row_set 统计每个关键字的行数
+    let mut counts: Vec<u64> = vec![0; keywords.len()];
+    for entry in &row_set {
+        counts[entry.0] += 1;
+    }
+
+    keywords.iter().enumerate().map(|(i, kw)| KeywordCount {
+        keyword: kw.clone(),
+        count: counts[i],
+    }).collect()
 }
 
 /// 从指定范围读取所有值，然后对每个值执行搜索（串行）

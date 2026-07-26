@@ -454,6 +454,83 @@ fn search_excel(
     // 方案A：索引不存在时也走 DuckDB 路径——首次自动建索引，之后自动增量维护。
     let use_duckdb = config.use_duckdb && !db_path.is_empty();
 
+    // ---- 判断是否出现模式 ----
+    if config.enable_presence {
+        return if use_duckdb && duckdb_index::index_exists(&db_path) {
+            let presence = duckdb_index::presence_duckdb(
+                &db_path, &config.keywords, config.case_sensitive,
+                &config.search_columns, &config.search_sheets,
+            )?;
+            let _ = duckdb_index::update_index(&app_handle, &db_path, &config.root_dirs);
+            let elapsed = start.elapsed().as_millis() as u64;
+            let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
+                files_scanned: 0, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
+            });
+            Ok(serde_json::json!({
+                "presence_mode": true, "presence": presence,
+                "stats": { "elapsed_ms": elapsed }
+            }))
+        } else {
+            let _ = app_handle.emit("excel-progress", excel_search::ExcelSearchProgress {
+                current_file: String::new(), files_scanned: 0,
+                stage: "正在读取 Excel 文件...".into(),
+            });
+            let excel_files = excel_search::read_all_excel_files(&config.root_dirs)?;
+            let presence = excel_search::check_presence(
+                &excel_files, &config.keywords, config.case_sensitive,
+                &config.search_columns, &config.search_sheets,
+            );
+            let elapsed = start.elapsed().as_millis() as u64;
+            let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
+                files_scanned: excel_files.len() as u64, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
+            });
+            Ok(serde_json::json!({
+                "presence_mode": true, "presence": presence,
+                "stats": { "elapsed_ms": elapsed, "files_scanned": excel_files.len() }
+            }))
+        };
+    }
+
+    // ---- 统计模式（不走索引构建） ----
+    if config.enable_count {
+        return if use_duckdb && duckdb_index::index_exists(&db_path) {
+            let counts = duckdb_index::count_duckdb(
+                &db_path, &config.keywords, config.case_sensitive,
+                &config.search_columns, &config.search_sheets,
+            )?;
+            // 确保索引最新（静默更新，不阻塞返回）
+            let _ = duckdb_index::update_index(&app_handle, &db_path, &config.root_dirs);
+            let elapsed = start.elapsed().as_millis() as u64;
+            let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
+                files_scanned: 0, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
+            });
+            Ok(serde_json::json!({
+                "count_mode": true,
+                "counts": counts,
+                "stats": { "elapsed_ms": elapsed }
+            }))
+        } else {
+            let _ = app_handle.emit("excel-progress", excel_search::ExcelSearchProgress {
+                current_file: String::new(), files_scanned: 0,
+                stage: "正在读取 Excel 文件...".into(),
+            });
+            let excel_files = excel_search::read_all_excel_files(&config.root_dirs)?;
+            let counts = excel_search::count_keywords(
+                &excel_files, &config.keywords, config.case_sensitive,
+                &config.search_columns, &config.search_sheets,
+            );
+            let elapsed = start.elapsed().as_millis() as u64;
+            let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
+                files_scanned: excel_files.len() as u64, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
+            });
+            Ok(serde_json::json!({
+                "count_mode": true,
+                "counts": counts,
+                "stats": { "elapsed_ms": elapsed, "files_scanned": excel_files.len() }
+            }))
+        };
+    }
+
     if use_duckdb {
         // 索引不存在 -> 首次自动构建
         if !duckdb_index::index_exists(&db_path) {
@@ -710,6 +787,33 @@ fn export_word(
     Ok(format!("Word 报告已保存到: {}", output_path))
 }
 
+/// 导出统计结果到 Excel
+#[tauri::command]
+fn export_count(
+    counts: Vec<excel_search::KeywordCount>,
+    output_path: String,
+) -> Result<String, String> {
+    use rust_xlsxwriter::{Workbook, Format, FormatBorder, Color};
+    let mut workbook = Workbook::new();
+    let sheet = workbook.add_worksheet();
+    sheet.set_name("统计结果")
+        .map_err(|e| format!("无法设置工作表名: {}", e))?;
+    let hf = Format::new().set_bold().set_background_color(Color::RGB(0x4472C4))
+        .set_font_color(Color::White).set_border(FormatBorder::Thin);
+    let cf = Format::new().set_border(FormatBorder::Thin);
+    sheet.write_with_format(0, 0, "字段", &hf).map_err(|e| format!("写入失败: {}", e))?;
+    sheet.write_with_format(0, 1, "次数", &hf).map_err(|e| format!("写入失败: {}", e))?;
+    for (i, c) in counts.iter().enumerate() {
+        let r = (i + 1) as u32;
+        sheet.write_with_format(r, 0, c.keyword.as_str(), &cf).map_err(|e| format!("写入失败: {}", e))?;
+        sheet.write_with_format(r, 1, c.count, &cf).map_err(|e| format!("写入失败: {}", e))?;
+    }
+    sheet.set_column_width(0, 30).map_err(|e| format!("设置列宽失败: {}", e))?;
+    sheet.set_column_width(1, 10).map_err(|e| format!("设置列宽失败: {}", e))?;
+    workbook.save(&output_path).map_err(|e| format!("保存失败: {}", e))?;
+    Ok(format!("统计结果已保存到: {}", output_path))
+}
+
 /// 批量搜索：从指定 Excel 范围读取值，逐一搜索
 #[tauri::command]
 fn batch_search_excel(
@@ -723,6 +827,46 @@ fn batch_search_excel(
         files_scanned: 0,
         stage: "正在读取源范围...".into(),
     });
+
+    // 判断是否出现模式
+    if config.enable_presence {
+        let keywords = excel_search::read_cells_from_range(
+            &config.source_file, &config.source_sheet, &config.cell_range,
+        )?;
+        let excel_files = excel_search::read_all_excel_files(&config.search_dirs)?;
+        let presence = excel_search::check_presence(
+            &excel_files, &keywords, config.case_sensitive,
+            &config.search_columns, &config.search_sheets,
+        );
+        let elapsed = start.elapsed().as_millis() as u64;
+        let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
+            files_scanned: excel_files.len() as u64, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
+        });
+        return Ok(serde_json::json!({
+            "presence_mode": true, "presence": presence,
+            "stats": { "elapsed_ms": elapsed, "files_scanned": excel_files.len() }
+        }));
+    }
+
+    // 统计模式
+    if config.enable_count {
+        let keywords = excel_search::read_cells_from_range(
+            &config.source_file, &config.source_sheet, &config.cell_range,
+        )?;
+        let excel_files = excel_search::read_all_excel_files(&config.search_dirs)?;
+        let counts = excel_search::count_keywords(
+            &excel_files, &keywords, config.case_sensitive,
+            &config.search_columns, &config.search_sheets,
+        );
+        let elapsed = start.elapsed().as_millis() as u64;
+        let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
+            files_scanned: excel_files.len() as u64, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
+        });
+        return Ok(serde_json::json!({
+            "count_mode": true, "counts": counts,
+            "stats": { "elapsed_ms": elapsed, "files_scanned": excel_files.len() }
+        }));
+    }
 
     let batch_results = excel_search::batch_search_from_range(&config)?;
 

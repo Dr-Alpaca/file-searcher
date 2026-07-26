@@ -32,6 +32,8 @@ const btnExcelSearch = document.getElementById('btn-excel-search');
 const btnExcelBrowse = document.getElementById('btn-excel-browse');
 const inputSearchCols = document.getElementById('input-search-cols');
 const inputSearchSheets = document.getElementById('input-search-sheets');
+const chkEnableCount = document.getElementById('chk-enable-count');
+const chkEnablePresence = document.getElementById('chk-enable-presence');
 const selSummaryMode = document.getElementById('sel-summary-mode');
 
 // --- 模式切换 ---
@@ -363,6 +365,90 @@ function buildExcelTable(results) {
   return table;
 }
 
+/// 渲染统计结果（两列：字段 | 次数）
+function renderCountResults(data) {
+  document.getElementById('results-panel').dataset.mode = 'excel';
+  excelResultsList.innerHTML = '';
+  lastExcelResults = data;
+
+  const exportBar = document.createElement('div');
+  exportBar.className = 'export-bar';
+  exportBar.innerHTML = `<button class="btn btn-small btn-export-excel">📥 导出 Excel</button>`;
+  excelResultsList.appendChild(exportBar);
+
+  exportBar.querySelector('.btn-export-excel').addEventListener('click', async () => {
+    try {
+      statusText.textContent = '📥 正在导出...';
+      const selected = await invoke('plugin:dialog|save', {
+        options: { title: '保存 Excel 文件', defaultPath: '统计结果.xlsx', filters: [{ name: 'Excel 文件', extensions: ['xlsx'] }] }
+      });
+      if (!selected) { statusText.textContent = '已取消导出'; return; }
+      await invoke('export_count', { counts: data.counts, outputPath: selected });
+      statusText.textContent = '✅ 统计结果已导出';
+    } catch (e) { statusText.textContent = `❌ 导出失败: ${e}`; }
+  });
+
+  const summary = document.createElement('div');
+  summary.className = 'excel-summary';
+  summary.innerHTML = `<div class="summary-item">📊 统计完成 — <strong>${data.counts.length}</strong> 个字段</div>`;
+  excelResultsList.appendChild(summary);
+
+  const table = document.createElement('table');
+  table.className = 'excel-table';
+  const thead = document.createElement('thead');
+  const hr = document.createElement('tr');
+  ['字段', '次数'].forEach(h => {
+    const th = document.createElement('th');
+    th.textContent = h;
+    hr.appendChild(th);
+  });
+  thead.appendChild(hr);
+  table.appendChild(thead);
+
+  const tbody = document.createElement('tbody');
+  for (const c of data.counts) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${escapeHtml(c.keyword)}</td><td><strong>${c.count}</strong></td>`;
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  excelResultsList.appendChild(table);
+}
+
+/// 渲染"判断是否出现"结果（两列：字段 | 是/否）
+function renderPresenceResults(data) {
+  document.getElementById('results-panel').dataset.mode = 'excel';
+  excelResultsList.innerHTML = '';
+  lastExcelResults = data;
+
+  const summary = document.createElement('div');
+  summary.className = 'excel-summary';
+  summary.innerHTML = `<div class="summary-item">🔍 判断完成 — <strong>${data.presence.length}</strong> 个字段</div>`;
+  excelResultsList.appendChild(summary);
+
+  const table = document.createElement('table');
+  table.className = 'excel-table';
+  const thead = document.createElement('thead');
+  const hr = document.createElement('tr');
+  ['字段', '是否出现'].forEach(h => {
+    const th = document.createElement('th');
+    th.textContent = h;
+    hr.appendChild(th);
+  });
+  thead.appendChild(hr);
+  table.appendChild(thead);
+
+  const tbody = document.createElement('tbody');
+  for (const p of data.presence) {
+    const tr = document.createElement('tr');
+    const ok = p.present === '是';
+    tr.innerHTML = `<td>${escapeHtml(p.keyword)}</td><td style="color:${ok?'green':'red'};font-weight:bold">${p.present}</td>`;
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  excelResultsList.appendChild(table);
+}
+
 /// 是否处于"原表模式"
 function isOriginalMode() {
   return selSummaryMode && selSummaryMode.value === 'original';
@@ -461,11 +547,28 @@ async function startExcelSearch() {
     use_duckdb: true,
     search_columns: inputSearchCols.value.trim(),
     search_sheets: inputSearchSheets.value.trim(),
+    enable_count: chkEnableCount.checked,
+    enable_presence: chkEnablePresence.checked,
   };
 
   try {
     const data = await invoke('search_excel', { config });
     lastExcelResults = data;
+
+    if (data.presence_mode) {
+      renderPresenceResults(data);
+      statusText.textContent = '✅ 判断完成';
+      statusStats.textContent = `${keywords.length} 个字段`;
+      return;
+    }
+
+    if (data.count_mode) {
+      renderCountResults(data);
+      statusText.textContent = '✅ 统计完成';
+      statusStats.textContent = `${keywords.length} 个字段`;
+      return;
+    }
+
     renderMultiKeywordResults(data);
     statusText.textContent = '✅ Excel 搜索完成';
     statusStats.textContent = `${keywords.length} 个关键字 | 精确 ${data.stats.exact_matches} 条 | 关联 ${data.stats.associative_matches} 条`;
@@ -589,10 +692,18 @@ async function startBatchSearch() {
     use_duckdb: true,
     search_columns: inputSearchCols.value.trim(),
     search_sheets: inputSearchSheets.value.trim(),
+    enable_count: chkEnableCount.checked,
+    enable_presence: chkEnablePresence.checked,
   };
 
   try {
     const data = await invoke('batch_search_excel', { config });
+    if (data.presence_mode) {
+      renderPresenceResults(data);
+      statusText.textContent = '✅ 判断完成';
+      statusStats.textContent = `${data.presence.length} 个字段`;
+      return;
+    }
     renderBatchResults(data);
     statusText.textContent = '✅ 批量搜索完成';
     statusStats.textContent = `${data.total_keywords} 个关键字 | 精确 ${data.stats.exact_matches} 条 | 关联 ${data.stats.associative_matches} 条`;
