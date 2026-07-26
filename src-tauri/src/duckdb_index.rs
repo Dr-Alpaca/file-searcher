@@ -136,8 +136,8 @@ fn ensure_indexes(conn: &rusqlite::Connection) -> Result<(), String> {
 // ============================================================
 
 /// 全量构建索引：扫描所有目录，解析 xlsx 文件，写入 SQLite
-pub fn build_index(
-    app_handle: &tauri::AppHandle,
+pub fn build_index<R: tauri::Runtime>(
+    app_handle: &tauri::AppHandle<R>,
     db_path: &str,
     root_dirs: &[String],
 ) -> Result<IndexBuildStats, String> {
@@ -226,8 +226,8 @@ pub fn build_index(
 }
 
 /// 增量更新索引：只处理新增、修改和删除的文件
-pub fn update_index(
-    app_handle: &tauri::AppHandle,
+pub fn update_index<R: tauri::Runtime>(
+    app_handle: &tauri::AppHandle<R>,
     db_path: &str,
     root_dirs: &[String],
 ) -> Result<IndexBuildStats, String> {
@@ -563,54 +563,49 @@ pub fn search_exact_duckdb(
     };
 
     // ---- 解析列过滤条件 ----
-    // 收集最终要使用的列索引
+    // 用户一旦填了"搜索指定列"，就必须按列过滤，绝不回退全量搜索。
+    // 收集：col_indices（字母解析+列名查到的索引）、col_names（用于按列名匹配，大小写不敏感）
+    // 过滤条件 = col_index IN (...) OR col_name IN (...)（两者并用，兼容索引里 col_index 缺失的情况）
+    // 若用户填了列但索引里都没有 -> 条件匹配 0 行 -> 返回空（而非全量）
     let mut col_indices: Vec<i32> = Vec::new();
+    let mut col_names_raw: Vec<String> = Vec::new();
 
     let raw = search_columns.trim();
     if !raw.is_empty() {
-        // 分离列字母和列名
-        let mut letter_indices: Vec<i32> = Vec::new();
-        let mut col_names: Vec<String> = Vec::new();
-
-        for token in raw.split(',') {
+        // 支持半角/全角逗号、分号、空白 作为分隔符
+        let normalized = raw
+            .replace('，', ",")
+            .replace('；', ",")
+            .replace(';', ",");
+        for token in normalized.split(',') {
             let t = token.trim();
             if t.is_empty() { continue; }
             if let Some(idx) = crate::excel_search::column_letter_to_index(t) {
-                letter_indices.push(idx as i32);
+                col_indices.push(idx as i32);
             } else {
-                col_names.push(t.to_string());
+                col_names_raw.push(t.to_string());
             }
         }
 
-        // 列字母直接使用
-        col_indices.extend(letter_indices);
-
-        // 列名需要通过查询解析为索引
-        if !col_names.is_empty() {
-            // 对每个列名分别查询其列索引
-            for name in &col_names {
-                let count: i64 = conn.query_row(
-                    "SELECT COUNT(*) FROM cells WHERE col_name = ?1",
-                    rusqlite::params![name],
-                    |row| row.get(0),
-                ).unwrap_or(0);
-                if count > 0 {
-                    let mut idx_stmt = conn.prepare(
-                        "SELECT DISTINCT col_index FROM cells WHERE col_name = ?1"
-                    ).map_err(|e| format!("准备列索引查询失败: {}", e))?;
-                    let idx_rows: Vec<i32> = idx_stmt.query_map(
-                        rusqlite::params![name],
-                        |row| row.get::<_, i32>(0),
-                    ).map_err(|e| format!("查询列索引失败: {}", e))?
-                    .filter_map(|r| r.ok())
-                    .collect();
-                    col_indices.extend(idx_rows);
-                }
+        // 列字母直接进 col_indices；列名再查索引（大小写不敏感）
+        if !col_names_raw.is_empty() {
+            for name in &col_names_raw {
+                let like = name.to_lowercase();
+                let mut idx_stmt = conn.prepare(
+                    "SELECT DISTINCT col_index FROM cells WHERE lower(col_name) = ?1"
+                ).map_err(|e| format!("准备列索引查询失败: {}", e))?;
+                let idx_rows: Vec<i32> = idx_stmt.query_map(
+                    rusqlite::params![like],
+                    |row| row.get::<_, i32>(0),
+                ).map_err(|e| format!("查询列索引失败: {}", e))?
+                .filter_map(|r| r.ok())
+                .collect();
+                col_indices.extend(idx_rows);
             }
         }
     }
 
-    let has_column_filter = !col_indices.is_empty();
+    let has_column_filter = !raw.is_empty();
 
     // ---- 构建 SQL ----
     // 列索引是安全的整数，可以直接嵌入 SQL
@@ -621,8 +616,25 @@ pub fn search_exact_duckdb(
     };
 
     if has_column_filter {
-        let idx_str: Vec<String> = col_indices.iter().map(|i| i.to_string()).collect();
-        where_clause = format!("({}) AND col_index IN ({})", where_clause, idx_str.join(","));
+        // col_index IN (...) OR col_name IN (...)，二者并用
+        // col_indices 可能空（列名在索引里没查到），此时只靠 col_name IN (...) 过滤
+        let mut col_cond = String::new();
+        if !col_indices.is_empty() {
+            let idx_str: Vec<String> = col_indices.iter().map(|i| i.to_string()).collect();
+            col_cond.push_str(&format!("col_index IN ({})", idx_str.join(",")));
+        }
+        if !col_names_raw.is_empty() {
+            // 列名作为参数绑定，避免注入；位置占位符从 ?3 开始（?1=keyword, ?2=limit）
+            if !col_cond.is_empty() { col_cond.push_str(" OR "); }
+            let placeholders: Vec<String> = col_names_raw.iter().enumerate()
+                .map(|(i, _)| format!("?{}", i + 3))
+                .collect();
+            col_cond.push_str(&format!("lower(col_name) IN ({})", placeholders.join(",")));
+        }
+        // 若两个都空（用户填了但全是空 token），col_cond 为空 -> 不加过滤（极端边界，等价全量，但几乎不会发生）
+        if !col_cond.is_empty() {
+            where_clause = format!("({}) AND ({})", where_clause, col_cond);
+        }
     }
 
     let sql = format!(
@@ -640,7 +652,7 @@ pub fn search_exact_duckdb(
         INNER JOIN matched m ON c.file_path = m.file_path
             AND c.sheet_name = m.sheet_name
             AND c.row_number = m.row_number
-        ORDER BY c.file_path, c.sheet_name, c.row_number, c.col_name",
+        ORDER BY c.file_path, c.sheet_name, c.row_number, c.col_index",
         where_clause
     );
 
@@ -659,9 +671,18 @@ pub fn search_exact_duckdb(
         matched_val: String,
     }
 
-    // 使用 params! 宏绑定参数（仅 keyword 和 limit，列索引已嵌入 SQL）
+    // 构建参数：keyword, limit, 再追加列名（小写）用于 col_name IN (?) 绑定
+    let col_name_lowers: Vec<String> = col_names_raw.iter().map(|s| s.to_lowercase()).collect();
+    let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+    params_vec.push(Box::new(keyword.to_string()));
+    params_vec.push(Box::new(limit));
+    for n in &col_name_lowers {
+        params_vec.push(Box::new(n.clone()));
+    }
+    let params_refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
+
     let all_cells: Vec<CellRow> = stmt
-        .query_map(rusqlite::params![keyword, limit], |row| {
+        .query_map(params_refs.as_slice(), |row| {
             Ok(CellRow {
                 file_path: row.get(0)?,
                 file_name: row.get(1)?,
@@ -708,6 +729,7 @@ pub fn search_exact_duckdb(
                         matched_column: meta.1.clone(),
                         matched_value: meta.2.clone(),
                         row_data: std::mem::take(&mut current_row_data),
+                        headers: Vec::new(),
                         file_size: meta.3,
                         modified: meta.4,
                     });
@@ -737,9 +759,25 @@ pub fn search_exact_duckdb(
                 matched_column: meta.1.clone(),
                 matched_value: meta.2.clone(),
                 row_data: std::mem::take(&mut current_row_data),
+                headers: Vec::new(),
                 file_size: meta.3,
                 modified: meta.4,
             });
+        }
+    }
+
+    // 回填各结果所属工作表的原始有序列名（按 col_index 排序后首次出现顺序即原始列序）
+    let mut sheet_headers: HashMap<(String, String), Vec<String>> = HashMap::new();
+    for cell in &all_cells {
+        let key = (cell.file_path.clone(), cell.sheet_name.clone());
+        let headers = sheet_headers.entry(key).or_default();
+        if !headers.contains(&cell.col_name) {
+            headers.push(cell.col_name.clone());
+        }
+    }
+    for r in &mut results {
+        if let Some(h) = sheet_headers.get(&(r.path.clone(), r.sheet_name.clone())) {
+            r.headers = h.clone();
         }
     }
 
@@ -904,6 +942,7 @@ pub fn search_associative_duckdb(
                                     matched_column: link_col.clone(),
                                     matched_value: link_value.clone(),
                                     row_data: std::mem::take(&mut current_row_data),
+                                    headers: Vec::new(),
                                     file_size: meta.1,
                                     modified: meta.2,
                                 });
@@ -934,6 +973,7 @@ pub fn search_associative_duckdb(
                             matched_column: link_col.clone(),
                             matched_value: link_value.clone(),
                             row_data: std::mem::take(&mut current_row_data),
+                            headers: Vec::new(),
                             file_size: meta.1,
                             modified: meta.2,
                         });

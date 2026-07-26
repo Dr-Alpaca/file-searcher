@@ -678,12 +678,14 @@ fn export_excel(
     associative_results: Vec<excel_search::AssociativeMatchResult>,
     output_path: String,
     keyword: String,
+    original_mode: bool,
 ) -> Result<String, String> {
     excel_search::export_to_excel(
         &exact_results,
         &associative_results,
         &output_path,
         &keyword,
+        original_mode,
     )?;
     Ok(format!("Excel 已保存到: {}", output_path))
 }

@@ -333,3 +333,19 @@ DuckDB bundled 库在 cargo test binary 里执行任何 SQL 都触发 `STATUS_AC
 - **二次搜索卡 232 秒修复（2026-07-24）**：首次搜索快、第二次搜索卡 232 秒。根因是 `search_exact_duckdb` 的 SQL 有 `cells c INNER JOIN matched m ON (file_path, sheet_name, row_number)`，但 `cells` 表缺 `(file_path, sheet_name, row_number)` 复合索引，仅有 `(file_path, sheet_name)`。JOIN 时每个匹配行只能定位到「文件+表」再线性扫描该表全部行匹配 `row_number`，代价 ≈ `匹配行数 M × 单表单元格数 S`。`max_results=5000` 让 M 可达数千，S 可达百万级，相乘即数百秒级。首次快是因 `build_index` 刚把页写入 OS 缓存，紧跟着的搜索走热缓存；第二次缓存已淘汰，被迫真做磁盘嵌套扫描。修复：①`init_schema` 增 `idx_cells_file_sheet_row` 复合索引；②新增 `ensure_indexes`，在每次搜索连接上幂等补建（`CREATE INDEX IF NOT EXISTS`），自动迁移旧索引库；③`build_index`/`update_index` 结束后 `PRAGMA wal_checkpoint(TRUNCATE)` 合并 WAL；④搜索连接加 `busy_timeout(5s)` 防锁冲突。加复合索引后 JOIN 退化为索引查找，第二次搜索从 232s 降到 <1s。
 - **小文件建索引卡死（虚假 used range，2026-07-24）**：10万行大文件建索引成功，一个 440kb 的小文件 `2026年患者检查.xlsx` 却卡死。根因：该文件某 sheet 的 used range 被标记成 `A1:XFD515`（XFD 是 Excel 第 16384 列/最后一列），即 16384列×515行≈843万单元格，绝大多数为空。calamine `range.rows()` 按声明维度把 843 万个空单元格全读出，[excel_search.rs](src-tauri/src/excel_search.rs) `read_excel_file` 逐个 `to_string()` 分配 String 再逐个写库，内存与时间爆炸。这是医院/办公 Excel 常见毛病：某行最右列（XFD）被不小心敲过数据或格式刷刷到尽头，Excel 永久把维度记到 XFD。诊断方法：xlsx 是 zip，解压看 `xl/worksheets/sheetN.xml` 的 `dimension ref`。修复：①`read_excel_file` 读每行时用 `rposition` 找最后一个非空单元格，只取到该位置，砍掉虚假尾部空列（全空行存为空 Vec）；②`detect_header_row` 原靠"空单元格占比>0.5"识别合并标题行，裁剪后标题行只剩1个非空、占比为0反而误判成表头（列名全退化成"列N"），改用"非空单元格数量<2"判断。效果：该文件从卡死降到 1.09s 读取，表头正确识别为 16 列真实列名（序号/检查日期/姓名…）。`build_index`/`update_index` 已在事务内逐文件写入，单文件异常不会污染整体索引。
 - 回退并行版本：分支 `parallel-backup` 保存了并行化之前的代码
+
+### 新增"原表模式"汇总视图（2026-07-26）
+搜索结果现有两种汇总方式，由 Excel 面板「📋 汇总方式」下拉框切换，切换即时重渲染无需重搜：
+- **汇总模式（默认，原样保留）**：所有命中行合并成一张大表，列前缀加 `文件名/工作表/行号/匹配列`，跨表合并列标题。
+- **原表模式（新增）**：按源工作表 `(path, sheet_name)` 分段，每段独立表格，只用该表自己的列、原始列顺序，**不加** `工作表/行号/匹配列`，跨表不合并列；每段上方有标题行 `📄 文件名 · 工作表名`，段间空行。导出 Excel 时单张工作表「原表汇总」内同样按此分段上下堆叠（标题行→表头→数据→空行→下一段）。
+
+**关键技术点**：`ExcelSearchResult.row_data` 是 `HashMap`，经 JSON 序列化到前端键顺序随机，无法保留原始列顺序。故给 `ExcelSearchResult` 增 `headers: Vec<String>`（该行所属工作表的原始有序列名，`#[serde(default)]` 向后兼容）。calamine 路径直接 `sheet.headers.clone()`；DuckDB 路径把 `search_exact_duckdb` 末尾 SQL `ORDER BY ... c.col_name` 改为 `c.col_index`，遍历时按 `(path, sheet)` 收集首次出现的列名即原始顺序，回填到结果。前端 `buildOriginalTables` 优先用 `headers`，空则回退 `row_data` 键并集。后端 `write_original_mode_sheet` 同理，按 `(path, sheet)` 分组堆叠写入单 sheet。分组键分隔符用 `/`（工作表名非法含 `/`，无碰撞）。
+
+**只作用于精确匹配**：关联匹配段两种模式下都保持原汇总显示。`export_excel` 命令增 `original_mode: bool` 透传。Word 报告暂不受影响（仍汇总）。测试 `test_export_original_mode` 验证原表模式导出生成文件且按表分段不 panic。
+
+### 日期显示为序列号 & "搜索指定列"回退全量（2026-07-26）
+
+**问题1（日期变数字）**：搜"朱玉梅"，"检查日期"列原值 `2026/7/6` 却显示成 `46209`（=该日期的 Excel 序列号）。根因：calamine 把日期单元格读成 `Data::DateTime(ExcelDateTime)`，其 `Display` 实现直接输出 `f64` 序列号（`write!(f,"{}",self.value)`），`to_string()` 后即 "46206"。Excel 单元格显示成日期是靠"数字格式"，但读出来的是裸序列号。修复：[excel_search.rs](src-tauri/src/excel_search.rs) 新增 `data_to_string(&calamine::Data)`，对 `Data::DateTime` 调 `dt.as_datetime()` 转 `chrono::NaiveDateTime` 再格式化成 `YYYY/M/D`（带时间则 `YYYY/M/D HH:MM:SS`）；浮点整数去小数尾（`2.0`→`2`）。`read_excel_file` 用它替代 `c.to_string()`。需 calamine `dates` feature + `chrono`（`default-features=false, features=["clock"]`）。**注意**：已建好的旧索引里存的还是序列号，需删除 `.file_searcher_index.db` 重建索引才生效。
+
+**问题2（搜索指定列未生效）**：用户填了"搜索指定列"却像没填一样返回了不该有的行。根因：DuckDB 路径 [duckdb_index.rs](src-tauri/src/duckdb_index.rs) `search_exact_duckdb` 的列过滤，把用户填的列名查 `col_index`，**若列名在索引里没精确匹配上（大小写、空格、全角逗号分隔等），`col_indices` 为空，`has_column_filter=false`，SQL 不加列过滤条件，静默回退成全量搜索**。calamine 路径 `resolve_search_columns` 同样问题：解析不到列名时返回 `None`（全量）。修复：①DuckDB 路径改用 `col_index IN (...) OR lower(col_name) IN (...)` 双条件过滤（列名大小写不敏感，参数化绑定 `?3,?4,...` 防注入），用户填了列就强制过滤，列名查不到则匹配 0 行而非全量；②calamine 路径 `resolve_search_columns` 解析不到时返回 `Some(空 Vec)` 而非 `None`，`filter.contains(col_name)` 对所有列 false 匹配 0 行；③两边都支持全角逗号`，`、分号`；`/`;` 作为分隔符（归一化为半角逗号）。回归测试 `diag_search_columns_duckdb`（手动建索引精确控制 col_index）和 `test_search_columns_calamine_no_fallback` 验证：填不存在的列名"病人姓名"时返回 0 条而非全量。
+

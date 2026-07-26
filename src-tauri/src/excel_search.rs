@@ -39,7 +39,7 @@ pub struct ExcelFile {
 }
 
 /// 单条 Excel 搜索结果
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct ExcelSearchResult {
     /// 文件路径
     pub path: String,
@@ -55,6 +55,8 @@ pub struct ExcelSearchResult {
     pub matched_value: String,
     /// 该行所有列的数据（列名 → 值）
     pub row_data: HashMap<String, String>,
+    #[serde(default)]
+    pub headers: Vec<String>,
     /// 文件大小
     pub file_size: u64,
     /// 文件修改时间
@@ -183,6 +185,48 @@ fn detect_header_row(all_rows: &[Vec<String>]) -> usize {
     0
 }
 
+/// 把 calamine 单元格 Data 转成可读字符串。
+/// 关键：日期单元格 Data::DateTime 的默认 Display 只输出序列号（如 46209），
+/// 用户看到的是一串数字而非 "2026/7/6"。这里判断是否日期，转成 YYYY/M/D 或 YYYY/M/D HH:MM:SS。
+fn data_to_string(data: &calamine::Data) -> String {
+    use calamine::Data;
+    use chrono::{Datelike, Timelike};
+    match data {
+        Data::Empty => String::new(),
+        Data::String(s) => s.trim().to_string(),
+        Data::Int(i) => i.to_string(),
+        Data::Float(f) => {
+            // 浮点若为整数，去掉小数尾巴（2.0 -> "2"）
+            if f.fract() == 0.0 {
+                format!("{}", *f as i64)
+            } else {
+                format!("{}", f)
+            }
+        }
+        Data::Bool(b) => b.to_string(),
+        Data::DateTime(dt) => {
+            if let Some(naive) = dt.as_datetime() {
+                let date = naive.date();
+                let time = naive.time();
+                if time.hour() == 0 && time.minute() == 0 && time.second() == 0 {
+                    format!("{}/{}/{}", date.year(), date.month(), date.day())
+                } else {
+                    format!(
+                        "{}/{}/{} {:02}:{:02}:{:02}",
+                        date.year(), date.month(), date.day(),
+                        time.hour(), time.minute(), time.second()
+                    )
+                }
+            } else {
+                // 转换失败，退回序列号
+                dt.as_f64().to_string()
+            }
+        }
+        Data::DateTimeIso(s) | Data::DurationIso(s) => s.trim().to_string(),
+        Data::Error(e) => format!("#ERR:{:?}", e),
+    }
+}
+
 /// 读取单个 Excel 文件的所有工作表数据
 pub fn read_excel_file(path: &std::path::Path) -> Result<ExcelFile, String> {
     use calamine::{open_workbook, Reader, Xlsx};
@@ -221,7 +265,7 @@ pub fn read_excel_file(path: &std::path::Path) -> Result<ExcelFile, String> {
                 match last {
                     Some(idx) => row[..=idx]
                         .iter()
-                        .map(|c| c.to_string().trim().to_string())
+                        .map(|c| data_to_string(c))
                         .collect(),
                     None => Vec::new(), // 全空行
                 }
@@ -370,13 +414,12 @@ pub fn resolve_search_columns(search_columns: &str, headers: &[String]) -> Optio
     let mut resolved: Vec<String> = Vec::new();
     let mut seen = std::collections::HashSet::new();
 
-    for token in raw.split(',') {
+    let normalized = raw.replace('，', ",").replace('；', ",").replace(';', ",");
+    for token in normalized.split(',') {
         let t = token.trim();
         if t.is_empty() {
             continue;
         }
-
-        // 1. 精确匹配列名
         if headers.contains(&t.to_string()) {
             if seen.insert(t.to_string()) {
                 resolved.push(t.to_string());
@@ -404,7 +447,7 @@ pub fn resolve_search_columns(search_columns: &str, headers: &[String]) -> Optio
         // 都不匹配 → 静默跳过
     }
 
-    if resolved.is_empty() { None } else { Some(resolved) }
+    if resolved.is_empty() { Some(Vec::new()) } else { Some(resolved) }
 }
 
 // ============================================================
@@ -484,6 +527,7 @@ pub fn search_exact(
                         matched_column,
                         matched_value,
                         row_data: row.clone(),
+                        headers: sheet.headers.clone(),
                         file_size,
                         modified,
                     });
@@ -596,6 +640,7 @@ pub fn search_associative(
                                         matched_column: link_col.clone(),
                                         matched_value: cell_value.clone(),
                                         row_data: row.clone(),
+                                        headers: sheet.headers.clone(),
                                         file_size,
                                         modified,
                                     });
@@ -643,6 +688,7 @@ pub fn export_to_excel(
     associative_results: &[AssociativeMatchResult],
     output_path: &str,
     keyword: &str,
+    original_mode: bool,
 ) -> Result<(), String> {
     use rust_xlsxwriter::{Workbook, Format, FormatBorder, Color};
 
@@ -694,9 +740,15 @@ pub fn export_to_excel(
     // ---- 工作表2：精确匹配结果 ----
     if !exact_results.is_empty() {
         let exact_sheet = workbook.add_worksheet();
-        exact_sheet.set_name("精确匹配")
-            .map_err(|e| format!("无法设置工作表名: {}", e))?;
-        write_results_sheet_inner(exact_sheet, exact_results, &header_format, &cell_format)?;
+        if original_mode {
+            exact_sheet.set_name("原表汇总")
+                .map_err(|e| format!("无法设置工作表名: {}", e))?;
+            write_original_mode_sheet(exact_sheet, exact_results, &header_format, &cell_format)?;
+        } else {
+            exact_sheet.set_name("精确匹配")
+                .map_err(|e| format!("无法设置工作表名: {}", e))?;
+            write_results_sheet_inner(exact_sheet, exact_results, &header_format, &cell_format)?;
+        }
     }
 
     // ---- 工作表3+：关联匹配结果 ----
@@ -787,6 +839,97 @@ fn write_results_sheet_inner(
 
     // 设置列宽
     for i in 0..(fixed_cols.len() + all_columns.len()) {
+        sheet.set_column_width(i as u16, 15)
+            .map_err(|e| format!("设置列宽失败: {}", e))?;
+    }
+
+    Ok(())
+}
+
+/// 原表模式：按源工作表分段堆叠写入单张工作表
+/// 每段结构：标题行(filename · sheet_name) -> 表头行 -> 数据行 -> 空行
+/// 不加 工作表/行号/匹配列 等附加列，各表用各自表头互不合并
+fn write_original_mode_sheet(
+    sheet: &mut rust_xlsxwriter::Worksheet,
+    results: &[ExcelSearchResult],
+    header_format: &rust_xlsxwriter::Format,
+    cell_format: &rust_xlsxwriter::Format,
+) -> Result<(), String> {
+    use rust_xlsxwriter::Format;
+
+    let title_format = Format::new().set_bold().set_font_size(12);
+
+    // 按 (path, sheet_name) 分组，保留首次出现顺序
+    let mut group_order: Vec<(String, String)> = Vec::new();
+    let mut groups: HashMap<(String, String), Vec<&ExcelSearchResult>> = HashMap::new();
+    for r in results {
+        let k = (r.path.clone(), r.sheet_name.clone());
+        if !groups.contains_key(&k) {
+            group_order.push(k.clone());
+        }
+        groups.entry(k).or_default().push(r);
+    }
+
+    let mut row: u32 = 0;
+    let mut max_cols: usize = 0;
+
+    for key in &group_order {
+        let group = match groups.get(key) {
+            Some(g) if !g.is_empty() => g,
+            _ => continue,
+        };
+
+        // 该表有序列名：优先用 headers（原始顺序），否则回退到 row_data 键并集
+        let columns: Vec<String> = {
+            let first_headers = group[0].headers.clone();
+            if !first_headers.is_empty() {
+                first_headers
+            } else {
+                let mut cols: Vec<String> = Vec::new();
+                for r in group {
+                    for col in r.row_data.keys() {
+                        if !cols.contains(col) {
+                            cols.push(col.clone());
+                        }
+                    }
+                }
+                cols
+            }
+        };
+        if columns.len() > max_cols {
+            max_cols = columns.len();
+        }
+
+        let primary = group[0];
+        let title = format!("{} · {}", primary.filename, primary.sheet_name);
+
+        // 标题行
+        sheet.write_with_format(row, 0, title.as_str(), &title_format)
+            .map_err(|e| format!("写入失败: {}", e))?;
+        row += 1;
+
+        // 表头行
+        for (c, col) in columns.iter().enumerate() {
+            sheet.write_with_format(row, c as u16, col.as_str(), header_format)
+                .map_err(|e| format!("写入失败: {}", e))?;
+        }
+        row += 1;
+
+        // 数据行
+        for r in group {
+            for (c, col) in columns.iter().enumerate() {
+                let value = r.row_data.get(col).map(|s| s.as_str()).unwrap_or("");
+                sheet.write_with_format(row, c as u16, value, cell_format)
+                    .map_err(|e| format!("写入失败: {}", e))?;
+            }
+            row += 1;
+        }
+
+        // 空行分隔
+        row += 1;
+    }
+
+    for i in 0..max_cols {
         sheet.set_column_width(i as u16, 15)
             .map_err(|e| format!("设置列宽失败: {}", e))?;
     }
@@ -1313,5 +1456,147 @@ mod tests {
                 println!("读取失败: {}", e);
             }
         }
+    }
+
+    /// 验证原表模式导出能生成文件且按表分段
+    #[test]
+    fn test_export_original_mode() {
+        let mk = |path: &str, fname: &str, sheet: &str, headers: Vec<&str>, vals: Vec<&str>| {
+            let mut row_data = HashMap::new();
+            for (i, h) in headers.iter().enumerate() {
+                row_data.insert((*h).to_string(), vals.get(i).copied().unwrap_or("").to_string());
+            }
+            ExcelSearchResult {
+                path: path.to_string(),
+                filename: fname.to_string(),
+                sheet_name: sheet.to_string(),
+                row_number: 2,
+                matched_column: headers.get(0).unwrap().to_string(),
+                matched_value: vals.get(0).copied().unwrap_or("").to_string(),
+                row_data,
+                headers: headers.iter().map(|s| (*s).to_string()).collect(),
+                file_size: 100,
+                modified: 0,
+            }
+        };
+
+        // 两张不同表（列不同），模拟"原汁原味"
+        let results = vec![
+            mk("/a/价格表.xlsx", "价格表.xlsx", "7月", vec!["序号", "品名", "价格"], vec!["1", "苹果", "5"]),
+            mk("/a/年龄表.xlsx", "年龄表.xlsx", "7月", vec!["姓名", "年龄"], vec!["张三", "30"]),
+        ];
+
+        let out = std::env::temp_dir().join("fs_export_original_test.xlsx");
+        export_to_excel(&results, &[], out.to_string_lossy().as_ref(), "测试", true)
+            .expect("原表模式导出失败");
+
+        assert!(out.exists(), "导出文件未生成");
+        let _ = std::fs::remove_file(&out);
+        println!("原表模式导出测试通过");
+    }
+
+    /// 诊断：验证"搜索指定列"在 DuckDB 索引路径下的 SQL 逻辑
+    /// 手动建最小索引，精确控制 col_index，直接测 search_exact_duckdb
+    #[test]
+    fn diag_search_columns_duckdb() {
+        let db = std::env::temp_dir().join("fs_diag_sql.db");
+        let db_str = db.to_string_lossy().to_string();
+        let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_file(format!("{}-wal", db_str));
+        let _ = std::fs::remove_file(format!("{}-shm", db_str));
+
+        let conn = crate::duckdb_index::open_index(&db_str).unwrap();
+        // 手动插入：模拟一张表
+        //   列序号 0=序号, 1=检查日期, 2=姓名, 3=备注
+        //   行2: 姓名=朱玉梅, 备注=无
+        //   行3: 姓名=张三,   备注=朱玉梅要复查  ← 朱玉梅只在备注列
+        let insert = |row: i32, col_name: &str, col_value: &str, col_index: i32| {
+            conn.execute(
+                "INSERT INTO cells (file_path, file_name, sheet_name, row_number, col_name, col_value, col_index, file_size, modified) VALUES (?1,'t.xlsx','S1',?2,?3,?4,?5,100,0)",
+                rusqlite::params![ "/t.xlsx", row, col_name, col_value, col_index ],
+            ).unwrap();
+        };
+        // 行2
+        insert(2, "序号", "1", 0);
+        insert(2, "检查日期", "2026/7/6", 1);
+        insert(2, "姓名", "朱玉梅", 2);
+        insert(2, "备注", "无", 3);
+        // 行3
+        insert(3, "序号", "2", 0);
+        insert(3, "检查日期", "2026/7/7", 1);
+        insert(3, "姓名", "张三", 2);
+        insert(3, "备注", "朱玉梅要复查", 3);
+        drop(conn);
+
+        // 1. 不限列：朱玉梅命中 行2(姓名) 和 行3(备注) -> 期望 2 条
+        let all = crate::duckdb_index::search_exact_duckdb(&db_str, "朱玉梅", false, 5000, "").unwrap();
+        println!("=== 不限列: {} 条", all.len());
+        for r in &all {
+            println!("  行{} 匹配列={}", r.row_number, r.matched_column);
+        }
+
+        // 2. 只搜姓名列(col_index=2)：只有 行2 的姓名=朱玉梅 -> 期望 1 条
+        let only_name = crate::duckdb_index::search_exact_duckdb(&db_str, "朱玉梅", false, 5000, "姓名").unwrap();
+        println!("=== 仅搜姓名列: {} 条", only_name.len());
+        for r in &only_name {
+            println!("  行{} 匹配列={}", r.row_number, r.matched_column);
+        }
+        assert_eq!(only_name.len(), 1, "姓名列过滤应只返回1条（行2）");
+        assert_eq!(only_name[0].row_number, 2);
+
+        // 3. 只搜备注列(col_index=3)：只有 行3 的备注含朱玉梅 -> 期望 1 条
+        let only_remark = crate::duckdb_index::search_exact_duckdb(&db_str, "朱玉梅", false, 5000, "备注").unwrap();
+        println!("=== 仅搜备注列: {} 条", only_remark.len());
+        assert_eq!(only_remark.len(), 1, "备注列过滤应只返回1条（行3）");
+        assert_eq!(only_remark[0].row_number, 3);
+
+        // 4. 只搜检查日期列：朱玉梅不在该列 -> 期望 0 条
+        let only_date = crate::duckdb_index::search_exact_duckdb(&db_str, "朱玉梅", false, 5000, "检查日期").unwrap();
+        println!("=== 仅搜检查日期列: {} 条（期望0）", only_date.len());
+        assert_eq!(only_date.len(), 0, "检查日期列不应命中");
+
+        // 5. 故意填一个不存在的列名"病人姓名"：期望 0 条（不应回退全量！）
+        let nonexistent = crate::duckdb_index::search_exact_duckdb(&db_str, "朱玉梅", false, 5000, "病人姓名").unwrap();
+        println!("=== 搜不存在的列名'病人姓名': {} 条（期望0，不应回退全量）", nonexistent.len());
+        assert_eq!(nonexistent.len(), 0, "不存在的列名应返回0条，不应回退全量搜索");
+
+        let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_file(format!("{}-wal", db_str));
+        let _ = std::fs::remove_file(format!("{}-shm", db_str));
+        println!("=== DuckDB 列过滤诊断全部通过 ===");
+    }
+
+    /// 回归：calamine 路径"搜索指定列"列名解析失败时不得回退全量
+    #[test]
+    fn test_search_columns_calamine_no_fallback() {
+        let mk_row = |pairs: Vec<(&str, &str)>| -> HashMap<String, String> {
+            pairs.into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        };
+        let headers = vec!["序号".to_string(), "姓名".to_string(), "备注".to_string()];
+        let sheet = ExcelSheet {
+            sheet_name: "S1".to_string(),
+            headers: headers.clone(),
+            rows: vec![
+                mk_row(vec![("序号", "1"), ("姓名", "朱玉梅"), ("备注", "无")]),
+                mk_row(vec![("序号", "2"), ("姓名", "张三"), ("备注", "朱玉梅要复查")]),
+            ],
+        };
+        let file = ExcelFile { path: "/t.xlsx".to_string(), filename: "t.xlsx".to_string(), sheets: vec![sheet] };
+
+        // 不限列：2 条（姓名 + 备注 都命中）
+        let all = search_exact(&[file.clone()], "朱玉梅", false, 5000, "");
+        assert_eq!(all.len(), 2, "不限列应2条");
+
+        // 只搜姓名列：1 条
+        let only_name = search_exact(&[file.clone()], "朱玉梅", false, 5000, "姓名");
+        assert_eq!(only_name.len(), 1, "姓名列应1条");
+
+        // 只搜备注列：1 条
+        let only_remark = search_exact(&[file.clone()], "朱玉梅", false, 5000, "备注");
+        assert_eq!(only_remark.len(), 1, "备注列应1条");
+
+        // 不存在的列名：0 条（不得回退全量）
+        let bad = search_exact(&[file], "朱玉梅", false, 5000, "病人姓名");
+        assert_eq!(bad.len(), 0, "不存在的列名应0条，不得回退全量");
     }
 }

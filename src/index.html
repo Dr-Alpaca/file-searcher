@@ -84,6 +84,11 @@
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <label for="input-search-cols" style="font-size:13px;font-weight:500;white-space:nowrap;">🎯 搜索指定列</label>
             <input type="text" id="input-search-cols" placeholder="按列名: 病人姓名,住院号   或 按字母: A,B,E  (留空=搜索全部)" style="width:420px;padding:5px 10px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:12px;outline:none;" />
+            <label for="sel-summary-mode" style="font-size:13px;font-weight:500;white-space:nowrap;">📋 汇总方式</label>
+            <select id="sel-summary-mode" style="padding:5px 10px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:12px;outline:none;">
+              <option value="merged" selected>汇总模式（合并列+附加列）</option>
+              <option value="original">原表模式（各表独立不合并）</option>
+            </select>
           </div>
         </div>
       </div>

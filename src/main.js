@@ -31,6 +31,7 @@ const chkExcelCase = document.getElementById('chk-excel-case');
 const btnExcelSearch = document.getElementById('btn-excel-search');
 const btnExcelBrowse = document.getElementById('btn-excel-browse');
 const inputSearchCols = document.getElementById('input-search-cols');
+const selSummaryMode = document.getElementById('sel-summary-mode');
 
 // --- 模式切换 ---
 const tabText = document.getElementById('tab-text');
@@ -287,7 +288,11 @@ function renderMultiKeywordResults(data) {
 
     if (hasResults) {
       if (result.exact_results.length > 0) {
-        section.appendChild(buildExcelTable(result.exact_results));
+        if (isOriginalMode()) {
+          section.appendChild(buildOriginalTables(result.exact_results));
+        } else {
+          section.appendChild(buildExcelTable(result.exact_results));
+        }
       }
 
       for (const assoc of result.associative_results) {
@@ -355,6 +360,79 @@ function buildExcelTable(results) {
   table.appendChild(tbody);
 
   return table;
+}
+
+/// 是否处于"原表模式"
+function isOriginalMode() {
+  return selSummaryMode && selSummaryMode.value === 'original';
+}
+
+/// 原表模式：按源工作表分段渲染，每段独立表格 + 标题，不加附加列、不合并列
+function buildOriginalTables(results) {
+  const container = document.createElement('div');
+  container.className = 'original-tables';
+
+  // 按 (path, sheet_name) 分组，保留首次出现顺序
+  const order = [];
+  const groups = new Map();
+  for (const r of results) {
+    const k = r.path + '/' + r.sheet_name;
+    if (!groups.has(k)) { groups.set(k, []); order.push(k); }
+    groups.get(k).push(r);
+  }
+
+  for (const k of order) {
+    const group = groups.get(k);
+    const primary = group[0];
+
+    // 有序列名：优先用 headers（原始顺序），否则回退到 row_data 键并集
+    let columns;
+    if (primary.headers && primary.headers.length > 0) {
+      columns = primary.headers.slice();
+    } else {
+      columns = [];
+      const seen = new Set();
+      for (const r of group) {
+        for (const col of Object.keys(r.row_data)) {
+          if (!seen.has(col)) { seen.add(col); columns.push(col); }
+        }
+      }
+    }
+
+    // 标题行
+    const caption = document.createElement('div');
+    caption.className = 'original-caption';
+    caption.textContent = `📄 ${primary.filename} · ${primary.sheet_name}`;
+    container.appendChild(caption);
+
+    // 表格
+    const table = document.createElement('table');
+    table.className = 'excel-table';
+    const thead = document.createElement('thead');
+    const hr = document.createElement('tr');
+    columns.forEach(h => {
+      const th = document.createElement('th');
+      th.textContent = h;
+      hr.appendChild(th);
+    });
+    thead.appendChild(hr);
+    table.appendChild(thead);
+
+    const tbody = document.createElement('tbody');
+    for (const r of group) {
+      const tr = document.createElement('tr');
+      columns.forEach(c => {
+        const td = document.createElement('td');
+        td.textContent = r.row_data[c] || '';
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    container.appendChild(table);
+  }
+
+  return container;
 }
 
 async function startExcelSearch() {
@@ -545,6 +623,7 @@ async function exportToExcel(data) {
       associativeResults: data.associative_results,
       outputPath: selected,
       keyword: data.exact_results.length > 0 ? '搜索' : inputExcelKeywords.value.trim().split('\n')[0] || '搜索',
+      originalMode: isOriginalMode(),
     });
     statusText.textContent = '✅ ' + result;
   } catch (error) {
@@ -584,6 +663,13 @@ btnSearch.addEventListener('click', startSearch);
 inputKeyword.addEventListener('keydown', (e) => { if (e.key === 'Enter') startSearch(); });
 
 btnExcelSearch.addEventListener('click', startExcelSearch);
+
+// 切换汇总方式时，若有上次搜索结果则即时重渲染（无需重新搜索）
+if (selSummaryMode) {
+  selSummaryMode.addEventListener('change', () => {
+    if (lastExcelResults) renderMultiKeywordResults(lastExcelResults);
+  });
+}
 
 // 浏览按钮
 btnBrowse.addEventListener('click', async () => {

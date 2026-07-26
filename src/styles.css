@@ -660,6 +660,22 @@ input[type="number"] {
   margin: 0;
 }
 
+/* 原表模式：各源表分段 */
+.original-tables {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 12px 24px;
+}
+.original-caption {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  border-left: 3px solid #4472C4;
+  padding: 6px 10px;
+}
+
 /* 关联匹配组 */
 .assoc-group {
   border-bottom: 1px solid var(--border);
