@@ -25,3 +25,5 @@ rust_xlsxwriter = "0.80"
 docx-rs = "0.4"
 rayon = "1"
 rusqlite = { version = "0.31", features = ["bundled"] }
+quick-xml = "0.31"
+zip = "0.6"

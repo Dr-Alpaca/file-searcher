@@ -11,6 +11,7 @@
 // --- 声明子模块 ---
 mod excel_search;
 mod duckdb_index;
+mod lightweight_xlsx;
 
 // --- 引入外部依赖（相当于 import）---
 use regex::Regex;               // 正则表达式引擎

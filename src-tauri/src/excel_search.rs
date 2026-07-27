@@ -1281,10 +1281,22 @@ pub fn read_cells_from_range(
     sheet_name: &str,
     range: &str,
 ) -> Result<Vec<String>, String> {
-    use calamine::{open_workbook, Reader, Xlsx};
-
     let (start_row, start_col, end_row, end_col) = parse_cell_range(range)?;
 
+    // 优先用轻量读取器：只解析目标行，不全量解析整个 sheet。
+    // calamine 的 worksheet_range 必须全量解析（如 393 万单元格需 100 秒），
+    // 而批量搜索的源关键字范围通常很小（如 G9:G11），轻量读取器秒级完成。
+    match crate::lightweight_xlsx::read_range_lightweight(
+        file_path, sheet_name, start_row, end_row, start_col, end_col,
+    ) {
+        Ok(values) => return Ok(values),
+        Err(e) => {
+            eprintln!("[read_cells] 轻量读取器失败，回退 calamine: {}", e);
+        }
+    }
+
+    // 回退：calamine 全量解析（小文件或轻量读取器不支持的格式）
+    use calamine::{open_workbook, Reader, Xlsx};
     let path = std::path::Path::new(file_path);
     let mut workbook: Xlsx<_> = open_workbook(path)
         .map_err(|e| format!("无法打开 Excel 文件: {}", e))?;
@@ -1299,25 +1311,16 @@ pub fn read_cells_from_range(
 
     let mut values = Vec::new();
 
-    // 收集范围内的所有行（转为 Vec 方便随机访问）
-    let all_rows: Vec<Vec<String>> = range_data.rows()
-        .map(|row| row.iter().map(|c| c.to_string().trim().to_string()).collect())
-        .collect();
-
-    // 遍历指定范围
     for row_idx in start_row..=end_row {
         let row_0based = row_idx - 1;
-
-        if row_0based >= all_rows.len() {
-            break; // 超出实际行数
-        }
 
         for col_idx in start_col..=end_col {
             let col_0based = col_idx - 1;
 
-            if let Some(cell) = all_rows[row_0based].get(col_0based) {
-                if !cell.is_empty() {
-                    values.push(cell.clone());
+            if let Some(cell) = range_data.get((row_0based, col_0based)) {
+                let s = data_to_string(cell);
+                if !s.is_empty() {
+                    values.push(s);
                 }
             }
         }
@@ -1490,20 +1493,25 @@ pub fn batch_search_from_range(
 ) -> Result<Vec<BatchSearchResult>, String> {
 
     // 第一步：读取源范围中的所有值
+    let t0 = std::time::Instant::now();
     let keywords = read_cells_from_range(
         &config.source_file,
         &config.source_sheet,
         &config.cell_range,
     )?;
+    eprintln!("[batch] 读源关键字 {} 个 耗时 {:?}ms", keywords.len(), t0.elapsed().as_millis());
 
     if keywords.is_empty() {
         return Err("指定范围内没有找到任何值".into());
     }
 
     // 第二步：读取所有搜索目录中的 Excel 文件
+    let t1 = std::time::Instant::now();
     let excel_files = read_all_excel_files(&config.search_dirs)?;
+    eprintln!("[batch] 读搜索目录文件 {} 个 耗时 {:?}ms", excel_files.len(), t1.elapsed().as_millis());
 
     // 第三步：串行搜索每个关键字
+    let t2 = std::time::Instant::now();
     let results: Vec<BatchSearchResult> = keywords.iter().map(|keyword| {
         let exact = search_exact(
             &excel_files,
@@ -1534,6 +1542,7 @@ pub fn batch_search_from_range(
             associative_results: associative,
         }
     }).collect();
+    eprintln!("[batch] 搜索 {} 个关键字 耗时 {:?}ms", keywords.len(), t2.elapsed().as_millis());
 
     Ok(results)
 }
