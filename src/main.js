@@ -879,4 +879,4 @@ setupListeners();
 // ============================================================
 
 statusText.textContent = '就绪 - 输入关键字搜索 Excel';
-console.log('Flash Searcher v1.3.0 已加载');
+console.log('Flash Searcher v1.5 已加载');
