@@ -93,9 +93,9 @@ pub struct ExcelSearchConfig {
     pub case_sensitive: bool,
     /// 最多返回多少条结果（0 = 不限）
     pub max_results: usize,
-    /// 是否使用 DuckDB 索引（如果可用）
+    /// 是否使用索引（SQLite）（如果可用）
     #[serde(default = "default_true")]
-    pub use_duckdb: bool,
+    pub use_index: bool,
 
     /// 条件搜索：指定要搜索的列名或列字母（逗号分隔）
     /// 例如："病人姓名,住院号" 或 "A,B,E"
@@ -1388,6 +1388,7 @@ pub fn read_keywords_with_link(
     // 1. 先读关键字范围，拿到行号
     let (start_row, start_col, end_row, end_col) = parse_cell_range(range)?;
     let keywords = read_cells_from_range(file_path, sheet_name, range)?;
+    eprintln!("[kw_link] 读到关键字 {} 个 (范围 {}, sheet '{}')", keywords.len(), range, sheet_name);
 
     if link_col.trim().is_empty() {
         return Ok(keywords.into_iter().map(|k| (k, String::new())).collect());
@@ -1397,9 +1398,9 @@ pub fn read_keywords_with_link(
     let link_col_idx = if let Some(idx) = column_letter_to_index(link_col.trim()) {
         Some(idx + 1) // 转 1-based
     } else {
-        // 列名：读表头第一行找
         None
     };
+    eprintln!("[kw_link] 关联列 '{}' 解析为列字母索引: {:?}", link_col, link_col_idx);
 
     // 3. 用轻量读取器读关联列（关键字所在行）
     // 若已知列字母，直接读 (start_row, link_col_1based) 单点
@@ -1502,6 +1503,10 @@ pub struct BatchSearchConfig {
     /// 搜索深度：1=只搜根目录，2=进一层子文件夹。默认 1。
     #[serde(default = "default_search_depth")]
     pub search_depth: usize,
+
+    /// 是否使用索引（SQLite）。默认开启。
+    #[serde(default = "default_true")]
+    pub use_index: bool,
 
     /// 关联校验：源文件的关联列名（取值用）
     #[serde(default)]
@@ -2115,17 +2120,17 @@ mod tests {
         println!("原表模式导出测试通过");
     }
 
-    /// 诊断：验证"搜索指定列"在 DuckDB 索引路径下的 SQL 逻辑
-    /// 手动建最小索引，精确控制 col_index，直接测 search_exact_duckdb
+    /// 诊断：验证"搜索指定列"在 SQLite 索引路径下的 SQL 逻辑
+    /// 手动建最小索引，精确控制 col_index，直接测 search_exact_index
     #[test]
-    fn diag_search_columns_duckdb() {
+    fn diag_search_columns_index() {
         let db = std::env::temp_dir().join("fs_diag_sql.db");
         let db_str = db.to_string_lossy().to_string();
         let _ = std::fs::remove_file(&db);
         let _ = std::fs::remove_file(format!("{}-wal", db_str));
         let _ = std::fs::remove_file(format!("{}-shm", db_str));
 
-        let conn = crate::duckdb_index::open_index(&db_str).unwrap();
+        let conn = crate::sqlite_index::open_index(&db_str).unwrap();
         // 手动插入：模拟一张表
         //   列序号 0=序号, 1=检查日期, 2=姓名, 3=备注
         //   行2: 姓名=朱玉梅, 备注=无
@@ -2149,14 +2154,14 @@ mod tests {
         drop(conn);
 
         // 1. 不限列：朱玉梅命中 行2(姓名) 和 行3(备注) -> 期望 2 条
-        let all = crate::duckdb_index::search_exact_duckdb(&db_str, "朱玉梅", false, 5000, "", "").unwrap();
+        let all = crate::sqlite_index::search_exact_index(&db_str, "朱玉梅", false, 5000, "", "").unwrap();
         println!("=== 不限列: {} 条", all.len());
         for r in &all {
             println!("  行{} 匹配列={}", r.row_number, r.matched_column);
         }
 
         // 2. 只搜姓名列(col_index=2)：只有 行2 的姓名=朱玉梅 -> 期望 1 条
-        let only_name = crate::duckdb_index::search_exact_duckdb(&db_str, "朱玉梅", false, 5000, "姓名", "").unwrap();
+        let only_name = crate::sqlite_index::search_exact_index(&db_str, "朱玉梅", false, 5000, "姓名", "").unwrap();
         println!("=== 仅搜姓名列: {} 条", only_name.len());
         for r in &only_name {
             println!("  行{} 匹配列={}", r.row_number, r.matched_column);
@@ -2165,35 +2170,35 @@ mod tests {
         assert_eq!(only_name[0].row_number, 2);
 
         // 3. 只搜备注列(col_index=3)：只有 行3 的备注含朱玉梅 -> 期望 1 条
-        let only_remark = crate::duckdb_index::search_exact_duckdb(&db_str, "朱玉梅", false, 5000, "备注", "").unwrap();
+        let only_remark = crate::sqlite_index::search_exact_index(&db_str, "朱玉梅", false, 5000, "备注", "").unwrap();
         println!("=== 仅搜备注列: {} 条", only_remark.len());
         assert_eq!(only_remark.len(), 1, "备注列过滤应只返回1条（行3）");
         assert_eq!(only_remark[0].row_number, 3);
 
         // 4. 只搜检查日期列：朱玉梅不在该列 -> 期望 0 条
-        let only_date = crate::duckdb_index::search_exact_duckdb(&db_str, "朱玉梅", false, 5000, "检查日期", "").unwrap();
+        let only_date = crate::sqlite_index::search_exact_index(&db_str, "朱玉梅", false, 5000, "检查日期", "").unwrap();
         println!("=== 仅搜检查日期列: {} 条（期望0）", only_date.len());
         assert_eq!(only_date.len(), 0, "检查日期列不应命中");
 
         // 5. 故意填一个不存在的列名"病人姓名"：期望 0 条（不应回退全量！）
-        let nonexistent = crate::duckdb_index::search_exact_duckdb(&db_str, "朱玉梅", false, 5000, "病人姓名", "").unwrap();
+        let nonexistent = crate::sqlite_index::search_exact_index(&db_str, "朱玉梅", false, 5000, "病人姓名", "").unwrap();
         println!("=== 搜不存在的列名'病人姓名': {} 条（期望0，不应回退全量）", nonexistent.len());
         assert_eq!(nonexistent.len(), 0, "不存在的列名应返回0条，不应回退全量搜索");
 
         // 6. 搜索指定表"S1"：表名匹配 -> 期望 2 条
-        let in_s1 = crate::duckdb_index::search_exact_duckdb(&db_str, "朱玉梅", false, 5000, "", "S1").unwrap();
+        let in_s1 = crate::sqlite_index::search_exact_index(&db_str, "朱玉梅", false, 5000, "", "S1").unwrap();
         println!("=== 指定表'S1': {} 条", in_s1.len());
         assert_eq!(in_s1.len(), 2, "指定表S1应返回2条");
 
         // 7. 搜索指定表"其他表"：表名不匹配 -> 期望 0 条
-        let in_other = crate::duckdb_index::search_exact_duckdb(&db_str, "朱玉梅", false, 5000, "", "其他表").unwrap();
+        let in_other = crate::sqlite_index::search_exact_index(&db_str, "朱玉梅", false, 5000, "", "其他表").unwrap();
         println!("=== 指定表'其他表': {} 条（期望0）", in_other.len());
         assert_eq!(in_other.len(), 0, "表名不匹配应返回0条");
 
         let _ = std::fs::remove_file(&db);
         let _ = std::fs::remove_file(format!("{}-wal", db_str));
         let _ = std::fs::remove_file(format!("{}-shm", db_str));
-        println!("=== DuckDB 列过滤诊断全部通过 ===");
+        println!("=== SQLite 列过滤诊断全部通过 ===");
     }
 
     /// 回归：calamine 路径"搜索指定列"列名解析失败时不得回退全量

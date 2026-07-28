@@ -7,9 +7,9 @@
 // 3. 缓存失效检测和增量更新
 // 4. 搜索时优先使用 SQLite，不可用时回退 calamine
 //
-// 注：模块名保留 duckdb_index 是为了不改动 lib.rs 的调用点；
-//     内部已从 DuckDB 迁移到 SQLite（rusqlite + bundled），
-//     因 DuckDB bundled 库在部分 Windows 环境打开文件型数据库会段错误。
+// 注：模块名原是 duckdb_index（历史原因） 是为了不改动 lib.rs 的调用点；
+//     内部已迁移到 SQLite（rusqlite bundled）（rusqlite + bundled），
+//     因原 DuckDB bundled 库在部分 Windows 环境打开文件型数据库会段错误。
 // ============================================================
 
 use serde::Serialize;
@@ -552,7 +552,7 @@ pub fn check_index_status(db_path: &str, root_dirs: &[String], max_depth: usize)
 // ============================================================
 
 /// 通过 SQLite 索引执行精确搜索
-pub fn search_exact_duckdb(
+pub fn search_exact_index(
     db_path: &str,
     keyword: &str,
     case_sensitive: bool,
@@ -830,7 +830,7 @@ pub fn search_exact_duckdb(
 }
 
 /// 通过 SQLite 索引执行关联搜索
-pub fn search_associative_duckdb(
+pub fn search_associative_index(
     db_path: &str,
     keyword: &str,
     associative_columns: &str,
@@ -844,7 +844,7 @@ pub fn search_associative_duckdb(
     let _ = ensure_indexes(&conn);
 
     // 第一步：精确搜索找到主记录（受 search_sheets 过滤；关联记录搜索不受此限，保证关联完整性）
-    let primary_results = search_exact_duckdb(db_path, keyword, case_sensitive, max_results, search_columns, search_sheets)?;
+    let primary_results = search_exact_index(db_path, keyword, case_sensitive, max_results, search_columns, search_sheets)?;
 
     if primary_results.is_empty() {
         return Ok(Vec::new());
@@ -1042,7 +1042,7 @@ pub fn search_associative_duckdb(
 }
 
 /// 统计模式：对每个关键字统计它在搜索范围内出现的行数（一行只计1次）
-pub fn count_duckdb(
+pub fn count_index(
     db_path: &str,
     keywords: &[String],
     case_sensitive: bool,
@@ -1054,7 +1054,7 @@ pub fn count_duckdb(
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let _ = ensure_indexes(&conn);
 
-    // 解析列过滤（同 search_exact_duckdb 逻辑）
+    // 解析列过滤（同 search_exact_index 逻辑）
     let mut col_indices: Vec<i32> = Vec::new();
     let mut col_names_raw: Vec<String> = Vec::new();
     let raw = search_columns.trim();
@@ -1210,15 +1210,15 @@ pub fn count_duckdb(
     Ok(results)
 }
 
-/// 判断每个关键字是否在索引中出现（次数>0为"是"），重用 count_duckdb
-pub fn presence_duckdb(
+/// 判断每个关键字是否在索引中出现（次数>0为"是"），重用 count_index
+pub fn presence_index(
     db_path: &str,
     keywords: &[String],
     case_sensitive: bool,
     search_columns: &str,
     search_sheets: &str,
 ) -> Result<Vec<crate::excel_search::KeywordPresence>, String> {
-    let counts = count_duckdb(db_path, keywords, case_sensitive, search_columns, search_sheets)?;
+    let counts = count_index(db_path, keywords, case_sensitive, search_columns, search_sheets)?;
     Ok(counts.into_iter().map(|c| crate::excel_search::KeywordPresence {
         keyword: c.keyword,
         present: if c.count > 0 { "是".to_string() } else { "否".to_string() },

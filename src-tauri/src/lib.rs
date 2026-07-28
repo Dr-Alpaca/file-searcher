@@ -10,7 +10,7 @@
 
 // --- 声明子模块 ---
 mod excel_search;
-mod duckdb_index;
+mod sqlite_index;
 mod lightweight_xlsx;
 
 // --- 引入外部依赖（相当于 import）---
@@ -478,7 +478,7 @@ fn resolve_index_db_path(
 }
 
 /// Excel 搜索命令
-/// 优先使用 DuckDB 索引，不可用时回退 calamine
+/// 优先使用索引（SQLite），不可用时回退 calamine
 #[tauri::command]
 fn search_excel(
     app_handle: tauri::AppHandle,
@@ -489,9 +489,9 @@ fn search_excel(
     // 确定索引数据库路径：放在 AppData 下，按搜索目录集合哈希区分
     let db_path = resolve_index_db_path(&app_handle, &config.root_dirs);
 
-    // 尝试 DuckDB 路径
-    // 方案A：索引不存在时也走 DuckDB 路径——首次自动建索引，之后自动增量维护。
-    let use_duckdb = config.use_duckdb && !db_path.is_empty();
+    // 尝试索引路径
+    // 方案A：索引不存在时也走索引路径——首次自动建索引，之后自动增量维护。
+    let use_index = config.use_index && !db_path.is_empty();
 
     // ---- 聚合统计模式 ----
     if config.enable_aggregate {
@@ -499,10 +499,10 @@ fn search_excel(
         let distinct_list = excel_search::parse_field_list(&config.distinct_fields);
         let total_list = excel_search::parse_field_list(&config.total_fields);
 
-        let aggregations = if use_duckdb && duckdb_index::index_exists(&db_path) {
-            let _ = duckdb_index::update_index(&app_handle, &db_path, &config.root_dirs, config.search_depth);
+        let aggregations = if use_index && sqlite_index::index_exists(&db_path) {
+            let _ = sqlite_index::update_index(&app_handle, &db_path, &config.root_dirs, config.search_depth);
             config.keywords.iter().map(|kw| {
-                let matched = duckdb_index::search_exact_duckdb(
+                let matched = sqlite_index::search_exact_index(
                     &db_path, kw, config.case_sensitive, 0,
                     &config.search_columns, &config.search_sheets,
                 )?;
@@ -540,12 +540,12 @@ fn search_excel(
 
     // ---- 判断是否出现模式 ----
     if config.enable_presence {
-        return if use_duckdb && duckdb_index::index_exists(&db_path) {
-            let presence = duckdb_index::presence_duckdb(
+        return if use_index && sqlite_index::index_exists(&db_path) {
+            let presence = sqlite_index::presence_index(
                 &db_path, &config.keywords, config.case_sensitive,
                 &config.search_columns, &config.search_sheets,
             )?;
-            let _ = duckdb_index::update_index(&app_handle, &db_path, &config.root_dirs, config.search_depth);
+            let _ = sqlite_index::update_index(&app_handle, &db_path, &config.root_dirs, config.search_depth);
             let elapsed = start.elapsed().as_millis() as u64;
             let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
                 files_scanned: 0, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
@@ -577,13 +577,13 @@ fn search_excel(
 
     // ---- 统计模式（不走索引构建） ----
     if config.enable_count {
-        return if use_duckdb && duckdb_index::index_exists(&db_path) {
-            let counts = duckdb_index::count_duckdb(
+        return if use_index && sqlite_index::index_exists(&db_path) {
+            let counts = sqlite_index::count_index(
                 &db_path, &config.keywords, config.case_sensitive,
                 &config.search_columns, &config.search_sheets,
             )?;
             // 确保索引最新（静默更新，不阻塞返回）
-            let _ = duckdb_index::update_index(&app_handle, &db_path, &config.root_dirs, config.search_depth);
+            let _ = sqlite_index::update_index(&app_handle, &db_path, &config.root_dirs, config.search_depth);
             let elapsed = start.elapsed().as_millis() as u64;
             let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
                 files_scanned: 0, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
@@ -615,9 +615,9 @@ fn search_excel(
         };
     }
 
-    if use_duckdb {
+    if use_index {
         // 索引不存在 -> 首次自动构建
-        if !duckdb_index::index_exists(&db_path) {
+        if !sqlite_index::index_exists(&db_path) {
             let _ = app_handle.emit(
                 "excel-progress",
                 excel_search::ExcelSearchProgress {
@@ -626,15 +626,15 @@ fn search_excel(
                     stage: "首次搜索，正在构建搜索索引（仅此一次，之后会很快）...".into(),
                 },
             );
-            if duckdb_index::build_index(&app_handle, &db_path, &config.root_dirs, config.search_depth).is_ok() {
-                return search_via_duckdb(&app_handle, &config, &db_path, start);
+            if sqlite_index::build_index(&app_handle, &db_path, &config.root_dirs, config.search_depth).is_ok() {
+                return search_via_index(&app_handle, &config, &db_path, start);
             }
             // 索引构建失败，回退 calamine
         } else {
-            match duckdb_index::check_index_status(&db_path, &config.root_dirs, config.search_depth) {
+            match sqlite_index::check_index_status(&db_path, &config.root_dirs, config.search_depth) {
                 Ok(status) if status.stale_files == 0 && status.missing_files == 0 => {
-                    // 索引最新，直接用 DuckDB
-                    return search_via_duckdb(&app_handle, &config, &db_path, start);
+                    // 索引最新，直接用 SQLite
+                    return search_via_index(&app_handle, &config, &db_path, start);
                 }
                 Ok(status) => {
                     // 索引需要更新，自动增量更新
@@ -649,8 +649,8 @@ fn search_excel(
                             ),
                         },
                     );
-                    let _ = duckdb_index::update_index(&app_handle, &db_path, &config.root_dirs, config.search_depth);
-                    return search_via_duckdb(&app_handle, &config, &db_path, start);
+                    let _ = sqlite_index::update_index(&app_handle, &db_path, &config.root_dirs, config.search_depth);
+                    return search_via_index(&app_handle, &config, &db_path, start);
                 }
                 Err(_) => {
                     // 索引状态检查失败，尝试直接构建
@@ -662,8 +662,8 @@ fn search_excel(
                             stage: "正在构建 SQLite 搜索索引...".into(),
                         },
                     );
-                    if duckdb_index::build_index(&app_handle, &db_path, &config.root_dirs, config.search_depth).is_ok() {
-                        if let Ok(result) = search_via_duckdb(&app_handle, &config, &db_path, start) {
+                    if sqlite_index::build_index(&app_handle, &db_path, &config.root_dirs, config.search_depth).is_ok() {
+                        if let Ok(result) = search_via_index(&app_handle, &config, &db_path, start) {
                             return Ok(result);
                         }
                     }
@@ -748,8 +748,8 @@ fn search_excel(
     }))
 }
 
-/// 通过 DuckDB 索引执行搜索
-fn search_via_duckdb(
+/// 通过 SQLite 索引执行搜索
+fn search_via_index(
     app_handle: &tauri::AppHandle,
     config: &excel_search::ExcelSearchConfig,
     db_path: &str,
@@ -767,7 +767,7 @@ fn search_via_duckdb(
     let mut multi_results = Vec::new();
 
     for keyword in &config.keywords {
-        let exact = duckdb_index::search_exact_duckdb(
+        let exact = sqlite_index::search_exact_index(
             db_path,
             keyword,
             config.case_sensitive,
@@ -777,7 +777,7 @@ fn search_via_duckdb(
         )?;
 
         let associative = if config.enable_associative {
-            duckdb_index::search_associative_duckdb(
+            sqlite_index::search_associative_index(
                 db_path,
                 keyword,
                 &config.associative_columns,
@@ -816,7 +816,7 @@ fn search_via_duckdb(
     let _ = app_handle.emit(
         "excel-complete",
         excel_search::ExcelSearchStats {
-            files_scanned: 0, // DuckDB 路径不扫描文件
+            files_scanned: 0, // SQLite 路径不扫描文件
             exact_matches: total_exact,
             associative_matches: total_assoc,
             elapsed_ms: elapsed,
@@ -1016,77 +1016,105 @@ fn batch_search_excel(
         stage: "正在读取源范围...".into(),
     });
 
+    // 确定索引数据库路径（按搜索目录哈希定位到 AppData）
+    let db_path = resolve_index_db_path(&app_handle, &config.search_dirs);
+    let use_index = config.use_index && !db_path.is_empty() && sqlite_index::index_exists(&db_path);
+    // 确保索引最新（增量更新，不阻塞返回）
+    if use_index {
+        let _ = sqlite_index::update_index(&app_handle, &db_path, &config.search_dirs, config.search_depth);
+    }
+
+    // 读取关键字和关联值
+    let kw_link = excel_search::read_keywords_with_link(
+        &config.source_file, &config.source_sheet, &config.cell_range,
+        &config.link_source_col,
+    )?;
+    let keywords: Vec<String> = kw_link.iter().map(|(k, _)| k.clone()).collect();
+    let link_target = config.link_target_col.trim();
+    let link_active = !link_target.is_empty() && !config.link_source_col.trim().is_empty();
+
     // 聚合统计模式
     if config.enable_aggregate {
-        let kw_link = excel_search::read_keywords_with_link(
-            &config.source_file, &config.source_sheet, &config.cell_range,
-            &config.link_source_col,
-        )?;
         let sum_list = excel_search::parse_field_list(&config.sum_fields);
         let distinct_list = excel_search::parse_field_list(&config.distinct_fields);
         let total_list = excel_search::parse_field_list(&config.total_fields);
-        let excel_files = excel_search::read_all_excel_files(&config.search_dirs, config.search_depth)?;
-        let link_target = config.link_target_col.trim();
-        let link_active = !link_target.is_empty() && !config.link_source_col.trim().is_empty();
 
-        let aggregations: Vec<excel_search::AggregationResult> = kw_link.iter().map(|(kw, link_val)| {
-            let mut matched = excel_search::search_exact(
-                &excel_files, kw, config.case_sensitive, 0,
-                &config.search_columns, &config.search_sheets,
-            );
-            // 关联校验过滤
-            if link_active {
-                matched.retain(|r| {
+        let aggregations: Vec<excel_search::AggregationResult> = if use_index {
+            kw_link.iter().map(|(kw, link_val)| {
+                let mut matched = sqlite_index::search_exact_index(
+                    &db_path, kw, config.case_sensitive, 0,
+                    &config.search_columns, &config.search_sheets,
+                ).unwrap_or_default();
+                if link_active {
+                    matched.retain(|r| {
+                        r.row_data.get(link_target)
+                            .map(|v| excel_search::link_match(link_val, v, config.link_threshold))
+                            .unwrap_or(false)
+                    });
+                }
+                excel_search::aggregate_matched(&matched, kw, &sum_list, &distinct_list, &total_list)
+            }).collect()
+        } else {
+            let excel_files = excel_search::read_all_excel_files(&config.search_dirs, config.search_depth)?;
+            kw_link.iter().map(|(kw, link_val)| {
+                let mut matched = excel_search::search_exact(
+                    &excel_files, kw, config.case_sensitive, 0,
+                    &config.search_columns, &config.search_sheets,
+                );
+                if link_active {
+                    matched.retain(|r| {
+                        r.row_data.get(link_target)
+                            .map(|v| excel_search::link_match(link_val, v, config.link_threshold))
+                            .unwrap_or(false)
+                    });
+                }
+                excel_search::aggregate_matched(&matched, kw, &sum_list, &distinct_list, &total_list)
+            }).collect()
+        };
+
+        let elapsed = start.elapsed().as_millis() as u64;
+        let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
+            files_scanned: 0, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
+        });
+        return Ok(serde_json::json!({
+            "aggregate_mode": true, "aggregations": aggregations,
+            "stats": { "elapsed_ms": elapsed }
+        }));
+    }
+
+    // 判断是否出现模式 / 统计模式
+    // 注意：对大量关键字（10万级），calamine `count_keywords` 的"一次遍历同时检查所有关键字"
+    // 比 SQLite 索引的 `count_index`（批量 JOIN + LIKE）更快，因为 LIKE 无法走索引。
+    // 所以这里优先走 calamine 路径（已有单次遍历优化），仅有关联校验时才用索引取行数据。
+    // 判断是否出现模式
+    if config.enable_presence {
+        let excel_files = excel_search::read_all_excel_files(&config.search_dirs, config.search_depth)?;
+        let presence: Vec<excel_search::KeywordPresence> = if link_active {
+            kw_link.iter().map(|(kw, link_val)| {
+                let matched = excel_search::search_exact(
+                    &excel_files, kw, config.case_sensitive, 0,
+                    &config.search_columns, &config.search_sheets,
+                );
+                let present = matched.iter().any(|r| {
                     r.row_data.get(link_target)
                         .map(|v| excel_search::link_match(link_val, v, config.link_threshold))
                         .unwrap_or(false)
                 });
-            }
-            excel_search::aggregate_matched(
-                &matched, kw, &sum_list, &distinct_list, &total_list,
-            )
-        }).collect();
-
-        let elapsed = start.elapsed().as_millis() as u64;
-        let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
-            files_scanned: excel_files.len() as u64, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
-        });
-        return Ok(serde_json::json!({
-            "aggregate_mode": true, "aggregations": aggregations,
-            "stats": { "elapsed_ms": elapsed, "files_scanned": excel_files.len() }
-        }));
-    }
-
-    // 判断是否出现模式
-    if config.enable_presence {
-        let kw_link = excel_search::read_keywords_with_link(
-            &config.source_file, &config.source_sheet, &config.cell_range,
-            &config.link_source_col,
-        )?;
-        let excel_files = excel_search::read_all_excel_files(&config.search_dirs, config.search_depth)?;
-        let link_target = config.link_target_col.trim();
-        let link_active = !link_target.is_empty() && !config.link_source_col.trim().is_empty();
-
-        let presence: Vec<excel_search::KeywordPresence> = kw_link.iter().map(|(kw, link_val)| {
-            let matched = excel_search::search_exact(
-                &excel_files, kw, config.case_sensitive, 0,
+                excel_search::KeywordPresence {
+                    keyword: kw.clone(),
+                    present: if present { "是".to_string() } else { "否".to_string() },
+                }
+            }).collect()
+        } else {
+            let counts = excel_search::count_keywords(
+                &excel_files, &keywords, config.case_sensitive,
                 &config.search_columns, &config.search_sheets,
             );
-            let present = if link_active {
-                matched.iter().any(|r| {
-                    r.row_data.get(link_target)
-                        .map(|v| excel_search::link_match(link_val, v, config.link_threshold))
-                        .unwrap_or(false)
-                })
-            } else {
-                !matched.is_empty()
-            };
-            excel_search::KeywordPresence {
-                keyword: kw.clone(),
-                present: if present { "是".to_string() } else { "否".to_string() },
-            }
-        }).collect();
-
+            counts.iter().map(|c| excel_search::KeywordPresence {
+                keyword: c.keyword.clone(),
+                present: if c.count > 0 { "是".to_string() } else { "否".to_string() },
+            }).collect()
+        };
         let elapsed = start.elapsed().as_millis() as u64;
         let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
             files_scanned: excel_files.len() as u64, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
@@ -1099,21 +1127,13 @@ fn batch_search_excel(
 
     // 统计模式
     if config.enable_count {
-        let kw_link = excel_search::read_keywords_with_link(
-            &config.source_file, &config.source_sheet, &config.cell_range,
-            &config.link_source_col,
-        )?;
         let excel_files = excel_search::read_all_excel_files(&config.search_dirs, config.search_depth)?;
-        let link_target = config.link_target_col.trim();
-        let link_active = !link_target.is_empty() && !config.link_source_col.trim().is_empty();
-
-        let counts: Vec<excel_search::KeywordCount> = kw_link.iter().map(|(kw, link_val)| {
-            let matched = excel_search::search_exact(
-                &excel_files, kw, config.case_sensitive, 0,
-                &config.search_columns, &config.search_sheets,
-            );
-            let count = if link_active {
-                // 按行去重：关联校验通过的行才算
+        let counts: Vec<excel_search::KeywordCount> = if link_active {
+            kw_link.iter().map(|(kw, link_val)| {
+                let matched = excel_search::search_exact(
+                    &excel_files, kw, config.case_sensitive, 0,
+                    &config.search_columns, &config.search_sheets,
+                );
                 let mut seen = std::collections::HashSet::new();
                 for r in &matched {
                     if let Some(v) = r.row_data.get(link_target) {
@@ -1122,18 +1142,14 @@ fn batch_search_excel(
                         }
                     }
                 }
-                seen.len() as u64
-            } else {
-                // 复用现成统计逻辑
-                let single = excel_search::count_keywords(
-                    &excel_files, std::slice::from_ref(kw), config.case_sensitive,
-                    &config.search_columns, &config.search_sheets,
-                );
-                single.first().map(|c| c.count).unwrap_or(0)
-            };
-            excel_search::KeywordCount { keyword: kw.clone(), count }
-        }).collect();
-
+                excel_search::KeywordCount { keyword: kw.clone(), count: seen.len() as u64 }
+            }).collect()
+        } else {
+            excel_search::count_keywords(
+                &excel_files, &keywords, config.case_sensitive,
+                &config.search_columns, &config.search_sheets,
+            )
+        };
         let elapsed = start.elapsed().as_millis() as u64;
         let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
             files_scanned: excel_files.len() as u64, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
@@ -1143,7 +1159,7 @@ fn batch_search_excel(
             "stats": { "elapsed_ms": elapsed, "files_scanned": excel_files.len() }
         }));
     }
-
+                
     let batch_results = excel_search::batch_search_from_range(&config)?;
 
     let elapsed = start.elapsed().as_millis() as u64;
@@ -1176,10 +1192,10 @@ fn build_search_index(
     app_handle: tauri::AppHandle,
     root_dirs: Vec<String>,
     #[allow(unused_variables)] search_depth: Option<usize>,
-) -> Result<duckdb_index::IndexBuildStats, String> {
+) -> Result<sqlite_index::IndexBuildStats, String> {
     let db_path = resolve_index_db_path(&app_handle, &root_dirs);
     let depth = search_depth.unwrap_or(1);
-    duckdb_index::build_index(&app_handle, &db_path, &root_dirs, depth)
+    sqlite_index::build_index(&app_handle, &db_path, &root_dirs, depth)
 }
 
 /// 检查索引状态（路径自动按 root_dirs 哈希定位到 AppData）
@@ -1188,10 +1204,10 @@ fn check_index_status(
     app_handle: tauri::AppHandle,
     root_dirs: Vec<String>,
     #[allow(unused_variables)] search_depth: Option<usize>,
-) -> Result<duckdb_index::IndexStatus, String> {
+) -> Result<sqlite_index::IndexStatus, String> {
     let db_path = resolve_index_db_path(&app_handle, &root_dirs);
     let depth = search_depth.unwrap_or(1);
-    duckdb_index::check_index_status(&db_path, &root_dirs, depth)
+    sqlite_index::check_index_status(&db_path, &root_dirs, depth)
 }
 
 /// 清除搜索索引（路径自动按 root_dirs 哈希定位到 AppData）
@@ -1201,7 +1217,7 @@ fn clear_search_index(
     root_dirs: Vec<String>,
 ) -> Result<String, String> {
     let db_path = resolve_index_db_path(&app_handle, &root_dirs);
-    duckdb_index::clear_index(&db_path)?;
+    sqlite_index::clear_index(&db_path)?;
     Ok("索引已清除".into())
 }
 

@@ -499,3 +499,17 @@ Excel 面板「添加目录」旁加「🗑 清空索引」按钮，调用 `clea
 - **精确相等 / 包含关系**（短串是长串子串）优先通过，不论上述策略。
 
 阈值参数 `link_threshold` 语义变为"地址类公共子串占比下限"，默认 0.5。电话号容错不受此值影响。新增 `longest_common_substring_len` 函数。测试 `test_link_match_strategies` 验证电话号容错、地址公共子串、阈值调节。
+
+### 批量搜索接入 SQLite 索引 + 名称清理（2026-07-27）
+
+**名称清理**：所有历史遗留的 `duckdb` 名称改为 `sqlite`/`index`：
+- 文件 `duckdb_index.rs` → `sqlite_index.rs`，模块 `mod duckdb_index` → `mod sqlite_index`
+- 函数：`search_exact_duckdb` → `search_exact_index`，`count_duckdb` → `count_index`，`presence_duckdb` → `presence_index`，`search_via_duckdb` → `search_via_index`
+- 变量：`use_duckdb` → `use_index`（含 config 字段名和前端传参）
+- 注释和用户可见字符串全部更新。仅在 `sqlite_index.rs` 保留一条历史注释说明原模块名由来。
+
+**批量搜索优化**：批量搜索的统计/判断/聚合三个分支原来全走 calamine 路径（逐个关键字读文件匹配），现在优先使用 SQLite 索引：
+- 无关联校验时：判断/统计模式走 `count_index`（批量 JOIN，一次 SQL 查完所有关键字），从分钟级降到秒级
+- 有关联校验时：走 `search_exact_index` 获取匹配行，再在 Rust 中做 `link_match` 过滤
+- 无索引时回退 calamine 原逻辑
+- `BatchSearchConfig` 增 `use_index: bool` 字段（默认 true）
