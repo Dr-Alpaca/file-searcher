@@ -52,6 +52,9 @@ const panelExcel = document.getElementById('search-panel-excel');
 const inputSourceFile = document.getElementById('input-source-file');
 const inputSourceSheet = document.getElementById('input-source-sheet');
 const inputCellRange = document.getElementById('input-cell-range');
+const inputLinkSourceCol = document.getElementById('input-link-source-col');
+const inputLinkTargetCol = document.getElementById('input-link-target-col');
+const inputLinkThreshold = document.getElementById('input-link-threshold');
 const btnSourceBrowse = document.getElementById('btn-source-browse');
 const btnBatchSearch = document.getElementById('btn-batch-search');
 
@@ -696,6 +699,9 @@ async function startExcelSearch() {
     sum_fields: inputSumFields.value.trim(),
     distinct_fields: inputDistinctFields.value.trim(),
     total_fields: inputTotalFields.value.trim(),
+    link_source_col: inputLinkSourceCol.value.trim(),
+    link_target_col: inputLinkTargetCol.value.trim(),
+    link_threshold: parseFloat(inputLinkThreshold.value) || 0.5,
   };
 
   try {
@@ -822,7 +828,7 @@ async function startBatchSearch() {
   const sourceFile = inputSourceFile.value.trim();
   if (!sourceFile) { statusText.textContent = '⚠️ 请选择源 Excel 文件'; return; }
   const sourceSheet = inputSourceSheet.value.trim();
-  if (!sourceSheet) { statusText.textContent = '⚠️ 请输入工作表名'; return; }
+  // 工作表留空 = 遍历所有表（不阻断）
   const cellRange = inputCellRange.value.trim();
   if (!cellRange) { statusText.textContent = '⚠️ 请输入单元格范围'; return; }
   const searchDirs = getExcelDirs();
@@ -853,6 +859,9 @@ async function startBatchSearch() {
     sum_fields: inputSumFields.value.trim(),
     distinct_fields: inputDistinctFields.value.trim(),
     total_fields: inputTotalFields.value.trim(),
+    link_source_col: inputLinkSourceCol.value.trim(),
+    link_target_col: inputLinkTargetCol.value.trim(),
+    link_threshold: parseFloat(inputLinkThreshold.value) || 0.5,
   };
 
   try {

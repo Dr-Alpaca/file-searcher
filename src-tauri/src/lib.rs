@@ -1018,18 +1018,35 @@ fn batch_search_excel(
 
     // 聚合统计模式
     if config.enable_aggregate {
-        let keywords = excel_search::read_cells_from_range(
+        let kw_link = excel_search::read_keywords_with_link(
             &config.source_file, &config.source_sheet, &config.cell_range,
+            &config.link_source_col,
         )?;
         let sum_list = excel_search::parse_field_list(&config.sum_fields);
         let distinct_list = excel_search::parse_field_list(&config.distinct_fields);
         let total_list = excel_search::parse_field_list(&config.total_fields);
         let excel_files = excel_search::read_all_excel_files(&config.search_dirs, config.search_depth)?;
-        let aggregations = excel_search::aggregate_results(
-            &excel_files, &keywords, config.case_sensitive,
-            &config.search_columns, &config.search_sheets,
-            &sum_list, &distinct_list, &total_list,
-        );
+        let link_target = config.link_target_col.trim();
+        let link_active = !link_target.is_empty() && !config.link_source_col.trim().is_empty();
+
+        let aggregations: Vec<excel_search::AggregationResult> = kw_link.iter().map(|(kw, link_val)| {
+            let mut matched = excel_search::search_exact(
+                &excel_files, kw, config.case_sensitive, 0,
+                &config.search_columns, &config.search_sheets,
+            );
+            // 关联校验过滤
+            if link_active {
+                matched.retain(|r| {
+                    r.row_data.get(link_target)
+                        .map(|v| excel_search::link_match(link_val, v, config.link_threshold))
+                        .unwrap_or(false)
+                });
+            }
+            excel_search::aggregate_matched(
+                &matched, kw, &sum_list, &distinct_list, &total_list,
+            )
+        }).collect();
+
         let elapsed = start.elapsed().as_millis() as u64;
         let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
             files_scanned: excel_files.len() as u64, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
@@ -1042,14 +1059,34 @@ fn batch_search_excel(
 
     // 判断是否出现模式
     if config.enable_presence {
-        let keywords = excel_search::read_cells_from_range(
+        let kw_link = excel_search::read_keywords_with_link(
             &config.source_file, &config.source_sheet, &config.cell_range,
+            &config.link_source_col,
         )?;
         let excel_files = excel_search::read_all_excel_files(&config.search_dirs, config.search_depth)?;
-        let presence = excel_search::check_presence(
-            &excel_files, &keywords, config.case_sensitive,
-            &config.search_columns, &config.search_sheets,
-        );
+        let link_target = config.link_target_col.trim();
+        let link_active = !link_target.is_empty() && !config.link_source_col.trim().is_empty();
+
+        let presence: Vec<excel_search::KeywordPresence> = kw_link.iter().map(|(kw, link_val)| {
+            let matched = excel_search::search_exact(
+                &excel_files, kw, config.case_sensitive, 0,
+                &config.search_columns, &config.search_sheets,
+            );
+            let present = if link_active {
+                matched.iter().any(|r| {
+                    r.row_data.get(link_target)
+                        .map(|v| excel_search::link_match(link_val, v, config.link_threshold))
+                        .unwrap_or(false)
+                })
+            } else {
+                !matched.is_empty()
+            };
+            excel_search::KeywordPresence {
+                keyword: kw.clone(),
+                present: if present { "是".to_string() } else { "否".to_string() },
+            }
+        }).collect();
+
         let elapsed = start.elapsed().as_millis() as u64;
         let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
             files_scanned: excel_files.len() as u64, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
@@ -1062,14 +1099,41 @@ fn batch_search_excel(
 
     // 统计模式
     if config.enable_count {
-        let keywords = excel_search::read_cells_from_range(
+        let kw_link = excel_search::read_keywords_with_link(
             &config.source_file, &config.source_sheet, &config.cell_range,
+            &config.link_source_col,
         )?;
         let excel_files = excel_search::read_all_excel_files(&config.search_dirs, config.search_depth)?;
-        let counts = excel_search::count_keywords(
-            &excel_files, &keywords, config.case_sensitive,
-            &config.search_columns, &config.search_sheets,
-        );
+        let link_target = config.link_target_col.trim();
+        let link_active = !link_target.is_empty() && !config.link_source_col.trim().is_empty();
+
+        let counts: Vec<excel_search::KeywordCount> = kw_link.iter().map(|(kw, link_val)| {
+            let matched = excel_search::search_exact(
+                &excel_files, kw, config.case_sensitive, 0,
+                &config.search_columns, &config.search_sheets,
+            );
+            let count = if link_active {
+                // 按行去重：关联校验通过的行才算
+                let mut seen = std::collections::HashSet::new();
+                for r in &matched {
+                    if let Some(v) = r.row_data.get(link_target) {
+                        if excel_search::link_match(link_val, v, config.link_threshold) {
+                            seen.insert((r.path.clone(), r.sheet_name.clone(), r.row_number));
+                        }
+                    }
+                }
+                seen.len() as u64
+            } else {
+                // 复用现成统计逻辑
+                let single = excel_search::count_keywords(
+                    &excel_files, std::slice::from_ref(kw), config.case_sensitive,
+                    &config.search_columns, &config.search_sheets,
+                );
+                single.first().map(|c| c.count).unwrap_or(0)
+            };
+            excel_search::KeywordCount { keyword: kw.clone(), count }
+        }).collect();
+
         let elapsed = start.elapsed().as_millis() as u64;
         let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
             files_scanned: excel_files.len() as u64, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,

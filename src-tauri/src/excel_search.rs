@@ -144,6 +144,11 @@ fn default_search_depth() -> usize {
     1
 }
 
+/// 关联校验相似度阈值默认值（地址类公共子串占比下限，0.5=公共子串占短串一半即可）
+fn default_link_threshold() -> f64 {
+    0.5
+}
+
 /// 搜索完成后的统计信息
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct ExcelSearchStats {
@@ -1310,10 +1315,20 @@ pub fn read_cells_from_range(
     // 优先用轻量读取器：只解析目标行，不全量解析整个 sheet。
     // calamine 的 worksheet_range 必须全量解析（如 393 万单元格需 100 秒），
     // 而批量搜索的源关键字范围通常很小（如 G9:G11），轻量读取器秒级完成。
+    // sheet_name 为空时遍历所有 sheet，各 sheet 的值按顺序拼接。
     match crate::lightweight_xlsx::read_range_lightweight(
         file_path, sheet_name, start_row, end_row, start_col, end_col,
     ) {
-        Ok(values) => return Ok(values),
+        Ok(sheet_results) => {
+            // 多 sheet 结果拼平成单个关键字列表
+            let values: Vec<String> = sheet_results.into_iter()
+                .flat_map(|(_, vs)| vs)
+                .collect();
+            if !values.is_empty() || !sheet_name.is_empty() {
+                return Ok(values);
+            }
+            // sheet_name 为空且没读到值，回退 calamine（可能文件格式特殊）
+        }
         Err(e) => {
             eprintln!("[read_cells] 轻量读取器失败，回退 calamine: {}", e);
         }
@@ -1326,31 +1341,134 @@ pub fn read_cells_from_range(
         .map_err(|e| format!("无法打开 Excel 文件: {}", e))?;
 
     let sheet_names = workbook.sheet_names().to_vec();
-    let target_sheet = sheet_names.iter()
-        .find(|n| n.as_str() == sheet_name)
-        .ok_or_else(|| format!("找不到工作表: {}", sheet_name))?;
-
-    let range_data = workbook.worksheet_range(target_sheet)
-        .map_err(|e| format!("无法读取工作表: {}", e))?;
+    // sheet_name 为空 -> 遍历所有 sheet；否则只读指定 sheet
+    let targets: Vec<String> = if sheet_name.is_empty() {
+        sheet_names.clone()
+    } else {
+        sheet_names.iter()
+            .filter(|n| n.as_str() == sheet_name)
+            .cloned()
+            .collect()
+    };
 
     let mut values = Vec::new();
+    for target in &targets {
+        let range_data = match workbook.worksheet_range(target) {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
 
-    for row_idx in start_row..=end_row {
-        let row_0based = row_idx - 1;
-
-        for col_idx in start_col..=end_col {
-            let col_0based = col_idx - 1;
-
-            if let Some(cell) = range_data.get((row_0based, col_0based)) {
-                let s = data_to_string(cell);
-                if !s.is_empty() {
-                    values.push(s);
+        for row_idx in start_row..=end_row {
+            let row_0based = row_idx - 1;
+            for col_idx in start_col..=end_col {
+                let col_0based = col_idx - 1;
+                if let Some(cell) = range_data.get((row_0based, col_0based)) {
+                    let s = data_to_string(cell);
+                    if !s.is_empty() {
+                        values.push(s);
+                    }
                 }
             }
         }
     }
 
     Ok(values)
+}
+
+/// 读取源文件关键字及其同行的关联值（配对）。
+/// 关键字在 cell_range（如 G9:G11），关联值在 link_col 列、同行。
+/// link_col 为列名（如"住院号"）或列字母（如"D"），按 sheet 的表头解析列位置。
+/// 返回 [(keyword, link_value)]，link_col 为空时 link_value 返回空串。
+pub fn read_keywords_with_link(
+    file_path: &str,
+    sheet_name: &str,
+    range: &str,
+    link_col: &str,
+) -> Result<Vec<(String, String)>, String> {
+    // 1. 先读关键字范围，拿到行号
+    let (start_row, start_col, end_row, end_col) = parse_cell_range(range)?;
+    let keywords = read_cells_from_range(file_path, sheet_name, range)?;
+
+    if link_col.trim().is_empty() {
+        return Ok(keywords.into_iter().map(|k| (k, String::new())).collect());
+    }
+
+    // 2. 解析关联列：列字母 -> 0-based 索引；列名需读表头查找
+    let link_col_idx = if let Some(idx) = column_letter_to_index(link_col.trim()) {
+        Some(idx + 1) // 转 1-based
+    } else {
+        // 列名：读表头第一行找
+        None
+    };
+
+    // 3. 用轻量读取器读关联列（关键字所在行）
+    // 若已知列字母，直接读 (start_row, link_col_1based) 单点
+    let mut pairs = Vec::new();
+    if let Some(link_1based) = link_col_idx {
+        // 读 link 列的同行单元格
+        let link_vals = read_cells_from_range(file_path, sheet_name,
+            &format!("{}{}:{}{}", col_idx_to_letter(link_1based), start_row,
+                     col_idx_to_letter(link_1based), end_row))?;
+        // 配对（按顺序；若行数不一致取短的）
+        for (k, v) in keywords.iter().zip(link_vals.iter()) {
+            pairs.push((k.clone(), v.clone()));
+        }
+        // 关键字多于关联值（某些行关联列空），补空
+        while pairs.len() < keywords.len() {
+            pairs.push((keywords[pairs.len()].clone(), String::new()));
+        }
+    } else {
+        // 列名解析：回退用 calamine 读表头确定列字母（开销小，只读表头行）
+        // 简化处理：用轻量读取器读第1行所有列，找匹配列名
+        use calamine::{open_workbook, Reader, Xlsx};
+        let path = std::path::Path::new(file_path);
+        let mut workbook: Xlsx<_> = open_workbook(path)
+            .map_err(|e| format!("无法打开 Excel 文件: {}", e))?;
+        let sheet_names = workbook.sheet_names().to_vec();
+        let targets: Vec<String> = if sheet_name.is_empty() {
+            sheet_names.clone()
+        } else {
+            sheet_names.iter().filter(|n| n.as_str() == sheet_name).cloned().collect()
+        };
+
+        // 找到包含该列名的表，确定列字母
+        let mut found_col_letter: Option<String> = None;
+        for t in &targets {
+            if let Ok(rd) = workbook.worksheet_range(t) {
+                if let Some(header_row) = rd.rows().next() {
+                    for (ci, cell) in header_row.iter().enumerate() {
+                        if data_to_string(cell).trim() == link_col.trim() {
+                            found_col_letter = Some(col_idx_to_letter(ci + 1));
+                            break;
+                        }
+                    }
+                }
+            }
+            if found_col_letter.is_some() { break; }
+        }
+        let letter = found_col_letter.ok_or_else(|| format!("找不到关联列: {}", link_col))?;
+        let link_vals = read_cells_from_range(file_path, sheet_name,
+            &format!("{}{}:{}{}", letter, start_row, letter, end_row))?;
+        for (k, v) in keywords.iter().zip(link_vals.iter()) {
+            pairs.push((k.clone(), v.clone()));
+        }
+        while pairs.len() < keywords.len() {
+            pairs.push((keywords[pairs.len()].clone(), String::new()));
+        }
+    }
+
+    Ok(pairs)
+}
+
+/// 列索引(1-based)转列字母（1->A, 27->AA）
+fn col_idx_to_letter(mut idx: usize) -> String {
+    let mut s = String::new();
+    while idx > 0 {
+        idx -= 1;
+        s.insert(0, (b'A' + (idx % 26) as u8) as char);
+        idx /= 26;
+    }
+    s
 }
 
 /// 批量搜索配置
@@ -1384,6 +1502,16 @@ pub struct BatchSearchConfig {
     /// 搜索深度：1=只搜根目录，2=进一层子文件夹。默认 1。
     #[serde(default = "default_search_depth")]
     pub search_depth: usize,
+
+    /// 关联校验：源文件的关联列名（取值用）
+    #[serde(default)]
+    pub link_source_col: String,
+    /// 关联校验：搜索范围命中行的关联列名（比对用）
+    #[serde(default)]
+    pub link_target_col: String,
+    /// 关联校验相似度阈值（0~1，默认 0.8）。精确相等优先，不等再算相似度。
+    #[serde(default = "default_link_threshold")]
+    pub link_threshold: f64,
 
     /// 是否启用统计模式
     #[serde(default)]
@@ -1480,6 +1608,92 @@ pub fn parse_field_list(fields: &str) -> Vec<String> {
 }
 
 /// 把单元格字符串解析为数字。
+/// 判断两个值是否"关联匹配"，按内容自动选策略：
+/// - 纯数字串（电话号、身份证号等）：编辑距离容错，错的位数 ≤ max(2, 长度的10%) 算相似
+/// - 其他（含中文地址等）：最长公共子串长度 ≥ 较短串的 threshold（默认0.5）算相似
+/// - 精确相等 / 包含关系 优先通过
+/// 大小写不敏感、去首尾空格。
+pub fn link_match(source_val: &str, target_val: &str, threshold: f64) -> bool {
+    let s = source_val.trim().to_lowercase();
+    let t = target_val.trim().to_lowercase();
+    if s.is_empty() && t.is_empty() {
+        return true;
+    }
+    if s.is_empty() || t.is_empty() {
+        return false;
+    }
+    // 精确相等
+    if s == t {
+        return true;
+    }
+    // 包含关系（短串是长串的子串）
+    if s.contains(&t) || t.contains(&s) {
+        return true;
+    }
+
+    let sc: Vec<char> = s.chars().collect();
+    let tc: Vec<char> = t.chars().collect();
+    let is_numeric = sc.iter().all(|c| c.is_ascii_digit())
+        && tc.iter().all(|c| c.is_ascii_digit());
+
+    if is_numeric {
+        // 纯数字串：编辑距离容错
+        let dist = levenshtein(&s, &t);
+        let max_len = sc.len().max(tc.len());
+        // 允许错的位数 = max(2, 长度的10%)
+        let allow = ((2.0_f64).max(max_len as f64 * 0.1)).ceil() as usize;
+        dist <= allow
+    } else {
+        // 含中文/字母：最长公共子串占短串比例 ≥ threshold
+        let lcs = longest_common_substring_len(&sc, &tc);
+        let min_len = sc.len().min(tc.len());
+        let ratio = lcs as f64 / min_len as f64;
+        let thr = if threshold > 0.0 && threshold <= 1.0 { threshold } else { 0.5 };
+        ratio >= thr
+    }
+}
+
+/// 最长公共子串长度（按字符）
+fn longest_common_substring_len(a: &[char], b: &[char]) -> usize {
+    let (n, m) = (a.len(), b.len());
+    if n == 0 || m == 0 { return 0; }
+    let mut prev = vec![0usize; m + 1];
+    let mut curr = vec![0usize; m + 1];
+    let mut best = 0;
+    for i in 1..=n {
+        for j in 1..=m {
+            curr[j] = if a[i-1] == b[j-1] {
+                prev[j-1] + 1
+            } else {
+                0
+            };
+            if curr[j] > best { best = curr[j]; }
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    best
+}
+
+/// 莱文斯坦编辑距离
+fn levenshtein(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let (n, m) = (a.len(), b.len());
+    if n == 0 { return m; }
+    if m == 0 { return n; }
+    let mut prev: Vec<usize> = (0..=m).collect();
+    let mut curr: Vec<usize> = vec![0; m + 1];
+    for i in 1..=n {
+        curr[0] = i;
+        for j in 1..=m {
+            let cost = if a[i-1] == b[j-1] { 0 } else { 1 };
+            curr[j] = (prev[j] + 1).min(curr[j-1] + 1).min(prev[j-1] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[m]
+}
+
 /// 规则：移除千分位逗号和货币符号后，必须是纯数字（可含小数点、负号）。
 /// 含字母、斜杠（如日期 "2026/7/6"）、中文单位等则视为非数值返回 None。
 pub fn parse_number(s: &str) -> Option<f64> {
@@ -2014,5 +2228,30 @@ mod tests {
         // 不存在的列名：0 条（不得回退全量）
         let bad = search_exact(&[file], "朱玉梅", false, 5000, "病人姓名", "");
         assert_eq!(bad.len(), 0, "不存在的列名应0条，不得回退全量");
+    }
+
+    /// 关联校验多策略：电话号容错 + 地址公共子串
+    #[test]
+    fn test_link_match_strategies() {
+        // 精确相等
+        assert!(link_match("13800138000", "13800138000", 0.5));
+        assert!(link_match("长安市人民路", "长安市人民路", 0.5));
+        // 包含关系
+        assert!(link_match("长安市", "长安市人民路1号", 0.5));
+
+        // 电话号：纯数字，错1-2位算相似
+        assert!(link_match("13800138000", "13800138001", 0.5), "电话号错1位应相似");
+        assert!(link_match("13800138000", "13800138002", 0.5), "电话号错2位应相似");
+        // 电话号错太多不算
+        assert!(!link_match("13800138000", "13912345678", 0.5), "电话号差太多不应相似");
+
+        // 地址：公共子串占短串≥50%
+        assert!(link_match("长安市人民路", "长安市解放路", 0.5), "都有'长安市'应相似");
+        assert!(link_match("浙江省宁波市", "浙江省杭州市", 0.5), "都有'浙江省'应相似(占短串约43%? 实际3/6=50%)");
+        // 地址公共部分太少不算
+        assert!(!link_match("长安市人民路1号", "北京市朝阳区", 0.5), "无公共子串不应相似");
+
+        // 阈值调高更严格
+        assert!(!link_match("长安市人民路", "长安市解放路", 0.8), "阈值0.8时'长安市'3字占6字50%不应过");
     }
 }

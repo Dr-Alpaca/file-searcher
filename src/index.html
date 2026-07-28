@@ -49,7 +49,7 @@
           </div>
           <div class="option-group">
             <label for="input-source-sheet">工作表</label>
-            <input type="text" id="input-source-sheet" placeholder="如: 7月份" />
+            <input type="text" id="input-source-sheet" placeholder="如: 7月份 (留空=遍历所有表)" />
           </div>
           <div class="option-group">
             <label for="input-cell-range">单元格范围</label>
@@ -57,6 +57,23 @@
           </div>
           <div class="option-group" style="align-self:flex-end;">
             <button id="btn-batch-search" class="btn btn-primary">🔎 批量搜索</button>
+          </div>
+        </div>
+        <div class="batch-row" style="margin-top:6px;">
+          <div class="option-group">
+            <label for="input-link-source-col" title="从源文件取哪一列的值作为关联校验依据（列名或字母，如住院号或D）">🔗 源关联列</label>
+            <input type="text" id="input-link-source-col" placeholder="源文件关联列: 住院号或D" style="width:160px;" />
+          </div>
+          <div class="option-group">
+            <label for="input-link-target-col" title="命中行用哪一列和源关联值比对（列名或字母）">🔗 范围关联列</label>
+            <input type="text" id="input-link-target-col" placeholder="范围文件关联列: 病人ID或E" style="width:160px;" />
+          </div>
+          <div class="option-group">
+            <label for="input-link-threshold" title="地址类公共子串占短串的比例下限(0~1)，默认0.5。电话号码自动容错1-2位，不受此值影响">相似阈值</label>
+            <input type="number" id="input-link-threshold" value="0.5" min="0" max="1" step="0.1" style="width:60px;" />
+          </div>
+          <div class="option-group" style="font-size:11px;color:var(--text-muted);align-self:center;">
+            电话号自动容错1-2位 / 地址类看公共子串占比（填了关联列才生效）
           </div>
         </div>
       </div>
