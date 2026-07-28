@@ -130,6 +130,7 @@ pub fn read_range_lightweight(
     }
     // 解析 sheet name -> r:id 映射（sheet_name 为空则收集所有 sheet）
     let mut sheet_rids: Vec<(String, String)> = Vec::new();
+    let mut all_sheet_names: Vec<String> = Vec::new();
     {
         let mut xml = Reader::from_str(&workbook_xml);
         xml.trim_text(true);
@@ -150,6 +151,7 @@ pub fn read_range_lightweight(
                         }
                         // sheet_name 为空 = 匹配所有 sheet，全部收集
                         // 否则只匹配指定名字的 sheet
+                        all_sheet_names.push(name.clone());
                         if sheet_name.is_empty() || name == sheet_name {
                             sheet_rids.push((name, rid));
                             if !sheet_name.is_empty() {
@@ -164,6 +166,14 @@ pub fn read_range_lightweight(
             }
             buf.clear();
         }
+    }
+    // sheet 名非空但没匹配到任何 sheet -> 明确报错（列出可用 sheet 名，避免静默返回空）
+    if !sheet_name.is_empty() && sheet_rids.is_empty() && !all_sheet_names.is_empty() {
+        let available = all_sheet_names.join(", ");
+        return Err(format!(
+            "找不到工作表「{}」。该文件可用的工作表：{}",
+            sheet_name, available
+        ));
     }
     // 3. 读取 workbook.xml.rels，构建 rId -> target 映射
     let rid_to_target: std::collections::HashMap<String, String> = {

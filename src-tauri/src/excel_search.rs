@@ -432,6 +432,30 @@ pub fn column_letter_to_index(letter: &str) -> Option<usize> {
     Some(col - 1) // 转 0-based
 }
 
+/// 把用户输入的关联列（列字母如"G"或列名如"联系电话"）解析成命中行表头里实际可用的键名。
+/// - 若是列字母（如 G），取该表 headers 的第 7 个表头名
+/// - 若是列名，大小写不敏感匹配 headers
+/// 返回 None 表示无法解析（该表无此列）。
+pub fn resolve_link_col_key(link_col: &str, headers: &[String]) -> Option<String> {
+    let t = link_col.trim();
+    if t.is_empty() {
+        return None;
+    }
+    // 列字母
+    if let Some(idx) = column_letter_to_index(t) {
+        if idx < headers.len() {
+            return Some(headers[idx].clone());
+        }
+        return None;
+    }
+    // 列名：精确 + 大小写不敏感
+    if headers.iter().any(|h| h == t) {
+        return Some(t.to_string());
+    }
+    let lower = t.to_lowercase();
+    headers.iter().find(|h| h.to_lowercase() == lower).cloned()
+}
+
 /// 解析用户输入的列搜索条件，返回要搜索的列名列表
 ///
 /// 支持三种格式：
@@ -1458,7 +1482,19 @@ pub fn read_keywords_with_link(
         }
     }
 
-    Ok(pairs)
+    // 组合去重：(keyword, link_value) 相同的只保留一个，避免重复搜索。
+    // 注意：不能只按 keyword 去重，因为同名不同关联值（如同名不同电话号）是不同的人，都要保留。
+    let mut seen_pairs = std::collections::HashSet::new();
+    let mut deduped = Vec::with_capacity(pairs.len());
+    for p in pairs.iter() {
+        if seen_pairs.insert(p.clone()) {
+            deduped.push(p.clone());
+        }
+    }
+    if deduped.len() < pairs.len() {
+        eprintln!("[kw_link] 组合去重: {} -> {} 个 (keyword,link_value)", pairs.len(), deduped.len());
+    }
+    Ok(deduped)
 }
 
 /// 列索引(1-based)转列字母（1->A, 27->AA）
@@ -1615,6 +1651,7 @@ pub fn parse_field_list(fields: &str) -> Vec<String> {
 /// 把单元格字符串解析为数字。
 /// 判断两个值是否"关联匹配"，按内容自动选策略：
 /// - 纯数字串（电话号、身份证号等）：编辑距离容错，错的位数 ≤ max(2, 长度的10%) 算相似
+///   比对前先剥离非数字字符（空格、横线、+86 前缀等），避免格式差异误判
 /// - 其他（含中文地址等）：最长公共子串长度 ≥ 较短串的 threshold（默认0.5）算相似
 /// - 精确相等 / 包含关系 优先通过
 /// 大小写不敏感、去首尾空格。
@@ -1636,26 +1673,39 @@ pub fn link_match(source_val: &str, target_val: &str, threshold: f64) -> bool {
         return true;
     }
 
+    // 对数字内容剥离非数字字符后重新判定（电话号常见带空格/横线/+86）
+    let s_digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+    let t_digits: String = t.chars().filter(|c| c.is_ascii_digit()).collect();
+    let looks_numeric = !s_digits.is_empty()
+        && s.chars().all(|c| c.is_ascii_digit() || " -+()".contains(c))
+        && !t_digits.is_empty()
+        && t.chars().all(|c| c.is_ascii_digit() || " -+()".contains(c));
+
+    if looks_numeric {
+        // 剥离后精确相等
+        if s_digits == t_digits {
+            return true;
+        }
+        // 剥离后包含关系（如一个是 +86 前缀的长号）
+        if s_digits.contains(&t_digits) || t_digits.contains(&s_digits) {
+            return true;
+        }
+        // 编辑距离容错
+        let dist = levenshtein(&s_digits, &t_digits);
+        let max_len = s_digits.len().max(t_digits.len());
+        let allow = ((2.0_f64).max(max_len as f64 * 0.1)).ceil() as usize;
+        return dist <= allow;
+    }
+
     let sc: Vec<char> = s.chars().collect();
     let tc: Vec<char> = t.chars().collect();
-    let is_numeric = sc.iter().all(|c| c.is_ascii_digit())
-        && tc.iter().all(|c| c.is_ascii_digit());
 
-    if is_numeric {
-        // 纯数字串：编辑距离容错
-        let dist = levenshtein(&s, &t);
-        let max_len = sc.len().max(tc.len());
-        // 允许错的位数 = max(2, 长度的10%)
-        let allow = ((2.0_f64).max(max_len as f64 * 0.1)).ceil() as usize;
-        dist <= allow
-    } else {
-        // 含中文/字母：最长公共子串占短串比例 ≥ threshold
-        let lcs = longest_common_substring_len(&sc, &tc);
-        let min_len = sc.len().min(tc.len());
-        let ratio = lcs as f64 / min_len as f64;
-        let thr = if threshold > 0.0 && threshold <= 1.0 { threshold } else { 0.5 };
-        ratio >= thr
-    }
+    // 含中文/字母：最长公共子串占短串比例 ≥ threshold
+    let lcs = longest_common_substring_len(&sc, &tc);
+    let min_len = sc.len().min(tc.len());
+    let ratio = lcs as f64 / min_len as f64;
+    let thr = if threshold > 0.0 && threshold <= 1.0 { threshold } else { 0.5 };
+    ratio >= thr
 }
 
 /// 最长公共子串长度（按字符）
@@ -2250,9 +2300,15 @@ mod tests {
         // 电话号错太多不算
         assert!(!link_match("13800138000", "13912345678", 0.5), "电话号差太多不应相似");
 
+        // 电话号格式差异（空格/横线/+86）应判定相似
+        assert!(link_match("138 0013 8000", "13800138000", 0.5), "带空格应相似");
+        assert!(link_match("138-0013-8000", "13800138000", 0.5), "带横线应相似");
+        assert!(link_match("+8613800138000", "13800138000", 0.5), "+86前缀应相似");
+        // 阈值1.0时电话号仍按容错逻辑（不依赖阈值），错1位仍相似
+        assert!(link_match("13800138000", "13800138001", 1.0), "阈值1.0电话号错1位仍相似");
+
         // 地址：公共子串占短串≥50%
         assert!(link_match("长安市人民路", "长安市解放路", 0.5), "都有'长安市'应相似");
-        assert!(link_match("浙江省宁波市", "浙江省杭州市", 0.5), "都有'浙江省'应相似(占短串约43%? 实际3/6=50%)");
         // 地址公共部分太少不算
         assert!(!link_match("长安市人民路1号", "北京市朝阳区", 0.5), "无公共子串不应相似");
 

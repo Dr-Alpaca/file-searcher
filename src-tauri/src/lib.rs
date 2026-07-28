@@ -1047,7 +1047,8 @@ fn batch_search_excel(
                 ).unwrap_or_default();
                 if link_active {
                     matched.retain(|r| {
-                        r.row_data.get(link_target)
+                        let key = excel_search::resolve_link_col_key(link_target, &r.headers);
+                        key.as_ref().and_then(|k| r.row_data.get(k))
                             .map(|v| excel_search::link_match(link_val, v, config.link_threshold))
                             .unwrap_or(false)
                     });
@@ -1063,7 +1064,8 @@ fn batch_search_excel(
                 );
                 if link_active {
                     matched.retain(|r| {
-                        r.row_data.get(link_target)
+                        let key = excel_search::resolve_link_col_key(link_target, &r.headers);
+                        key.as_ref().and_then(|k| r.row_data.get(k))
                             .map(|v| excel_search::link_match(link_val, v, config.link_threshold))
                             .unwrap_or(false)
                     });
@@ -1083,83 +1085,197 @@ fn batch_search_excel(
     }
 
     // 判断是否出现模式 / 统计模式
-    // 注意：对大量关键字（10万级），calamine `count_keywords` 的"一次遍历同时检查所有关键字"
-    // 比 SQLite 索引的 `count_index`（批量 JOIN + LIKE）更快，因为 LIKE 无法走索引。
-    // 所以这里优先走 calamine 路径（已有单次遍历优化），仅有关联校验时才用索引取行数据。
-    // 判断是否出现模式
-    if config.enable_presence {
-        let excel_files = excel_search::read_all_excel_files(&config.search_dirs, config.search_depth)?;
-        let presence: Vec<excel_search::KeywordPresence> = if link_active {
-            kw_link.iter().map(|(kw, link_val)| {
-                let matched = excel_search::search_exact(
-                    &excel_files, kw, config.case_sensitive, 0,
+    // 策略：
+    //   - 有索引且关键字数适中（≤5000）：用 SQLite 批量 JOIN（count_index），一次 SQL，最快
+    //   - 有索引且关键字极多（>5000）：calamine count_keywords 一次遍历同时检查所有关键字
+    //     （LIKE 无法走索引，海量关键字时 JOIN 比单次遍历慢）
+    //   - 无索引：calamine count_keywords
+    //   - 有 link_active（关联校验）：必须取行数据做 link_match，逐个查询
+    {
+        let is_presence = config.enable_presence;
+        let is_count = config.enable_count;
+        if is_presence || is_count {
+            const INDEX_KW_THRESHOLD: usize = 5000;
+            let use_index_join = use_index && !link_active && keywords.len() <= INDEX_KW_THRESHOLD;
+            eprintln!("[presence/count] use_index={} link_active={} kw={} -> 路径A={}/B={} C兜底",
+                use_index, link_active, keywords.len(),
+                use_index_join, use_index && link_active);
+
+            // ---- 路径 A：索引批量 JOIN（无关联校验，关键字适中）----
+            if use_index_join {
+                let counts = sqlite_index::count_index(
+                    &db_path, &keywords, config.case_sensitive,
                     &config.search_columns, &config.search_sheets,
-                );
-                let present = matched.iter().any(|r| {
-                    r.row_data.get(link_target)
-                        .map(|v| excel_search::link_match(link_val, v, config.link_threshold))
-                        .unwrap_or(false)
+                ).unwrap_or_default();
+                let elapsed = start.elapsed().as_millis() as u64;
+                let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
+                    files_scanned: 0, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
                 });
-                excel_search::KeywordPresence {
-                    keyword: kw.clone(),
-                    present: if present { "是".to_string() } else { "否".to_string() },
+                return if is_presence {
+                    let presence: Vec<excel_search::KeywordPresence> = counts.iter().map(|c| excel_search::KeywordPresence {
+                        keyword: c.keyword.clone(),
+                        present: if c.count > 0 { "是".to_string() } else { "否".to_string() },
+                    }).collect();
+                    Ok(serde_json::json!({ "presence_mode": true, "presence": presence, "stats": { "elapsed_ms": elapsed } }))
+                } else {
+                    Ok(serde_json::json!({ "count_mode": true, "counts": counts, "stats": { "elapsed_ms": elapsed } }))
+                };
+            }
+
+            // ---- 路径 B：有索引 + 关联校验，逐个取行 + link_match ----
+            if use_index && link_active {
+                if is_presence {
+                    let presence: Vec<excel_search::KeywordPresence> = kw_link.iter().map(|(kw, link_val)| {
+                        let matched = sqlite_index::search_exact_index(
+                            &db_path, kw, config.case_sensitive, 0,
+                            &config.search_columns, &config.search_sheets,
+                        ).unwrap_or_default();
+                        let debug = kw == "张亚仙";
+                        if debug {
+                            eprintln!("[DBG 张亚仙] 源关联值='{}' 命中{}行 link_target='{}' thr={}",
+                                link_val, matched.len(), link_target, config.link_threshold);
+                            for r in matched.iter().take(3) {
+                                let key = excel_search::resolve_link_col_key(link_target, &r.headers);
+                                let tv = key.as_ref().and_then(|k| r.row_data.get(k)).cloned().unwrap_or_default();
+                                eprintln!("[DBG]   命中行 {}:{} headers前3={:?} 解析键={:?} 关联列值='{}' link_match={}",
+                                    r.filename, r.row_number,
+                                    &r.headers.iter().take(3).cloned().collect::<Vec<_>>(),
+                                    key, tv,
+                                    excel_search::link_match(link_val, &tv, config.link_threshold));
+                            }
+                        }
+                        let present = matched.iter().any(|r| {
+                            let key = excel_search::resolve_link_col_key(link_target, &r.headers);
+                            key.as_ref().and_then(|k| r.row_data.get(k))
+                                .map(|v| excel_search::link_match(link_val, v, config.link_threshold))
+                                .unwrap_or(false)
+                        });
+                        excel_search::KeywordPresence {
+                            keyword: kw.clone(),
+                            present: if present { "是".to_string() } else { "否".to_string() },
+                        }
+                    }).collect();
+                    let elapsed = start.elapsed().as_millis() as u64;
+                    let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
+                        files_scanned: 0, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
+                    });
+                    return Ok(serde_json::json!({ "presence_mode": true, "presence": presence, "stats": { "elapsed_ms": elapsed } }));
+                } else {
+                    let counts: Vec<excel_search::KeywordCount> = kw_link.iter().map(|(kw, link_val)| {
+                        let matched = sqlite_index::search_exact_index(
+                            &db_path, kw, config.case_sensitive, 0,
+                            &config.search_columns, &config.search_sheets,
+                        ).unwrap_or_default();
+                        let mut seen = std::collections::HashSet::new();
+                        for r in &matched {
+                            let key = excel_search::resolve_link_col_key(link_target, &r.headers);
+                            if let Some(v) = key.as_ref().and_then(|k| r.row_data.get(k)) {
+                                if excel_search::link_match(link_val, v, config.link_threshold) {
+                                    seen.insert((r.path.clone(), r.sheet_name.clone(), r.row_number));
+                                }
+                            }
+                        }
+                        excel_search::KeywordCount { keyword: kw.clone(), count: seen.len() as u64 }
+                    }).collect();
+                    let elapsed = start.elapsed().as_millis() as u64;
+                    let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
+                        files_scanned: 0, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
+                    });
+                    return Ok(serde_json::json!({ "count_mode": true, "counts": counts, "stats": { "elapsed_ms": elapsed } }));
                 }
-            }).collect()
-        } else {
+            }
+
+            // ---- 路径 C：calamine（无索引 / 海量关键字）----
+            let excel_files = excel_search::read_all_excel_files(&config.search_dirs, config.search_depth)?;
+            if link_active {
+                // 有关联校验：逐个 search_exact + link_match
+                // 缓存：相同关键字只搜一次（同名不同关联值复用同一批命中行，只换关联值校验）
+                use std::collections::HashMap;
+                let mut search_cache: HashMap<String, Vec<excel_search::ExcelSearchResult>> = HashMap::new();
+                let get_matched = |kw: &str, cache: &mut HashMap<String, Vec<excel_search::ExcelSearchResult>>| {
+                    if !cache.contains_key(kw) {
+                        cache.insert(kw.to_string(), excel_search::search_exact(
+                            &excel_files, kw, config.case_sensitive, 0,
+                            &config.search_columns, &config.search_sheets,
+                        ));
+                    }
+                    cache.get(kw).unwrap().clone()
+                };
+                if is_presence {
+                    let presence: Vec<excel_search::KeywordPresence> = kw_link.iter().map(|(kw, link_val)| {
+                        let matched = get_matched(kw, &mut search_cache);
+                        let debug = kw == "张亚仙";
+                        if debug {
+                            eprintln!("[DBG-C 张亚仙] 源关联值='{}' 命中{}行 link_target='{}' thr={}",
+                                link_val, matched.len(), link_target, config.link_threshold);
+                            for r in matched.iter().take(3) {
+                                let key = excel_search::resolve_link_col_key(link_target, &r.headers);
+                                let tv = key.as_ref().and_then(|k| r.row_data.get(k)).cloned().unwrap_or_default();
+                                eprintln!("[DBG-C]   {}:{} headers前3={:?} 解析键={:?} 关联列值='{}' link_match={}",
+                                    r.filename, r.row_number,
+                                    &r.headers.iter().take(3).cloned().collect::<Vec<_>>(),
+                                    key, tv,
+                                    excel_search::link_match(link_val, &tv, config.link_threshold));
+                            }
+                        }
+                        let present = matched.iter().any(|r| {
+                            let key = excel_search::resolve_link_col_key(link_target, &r.headers);
+                            key.as_ref().and_then(|k| r.row_data.get(k))
+                                .map(|v| excel_search::link_match(link_val, v, config.link_threshold))
+                                .unwrap_or(false)
+                        });
+                        excel_search::KeywordPresence {
+                            keyword: kw.clone(),
+                            present: if present { "是".to_string() } else { "否".to_string() },
+                        }
+                    }).collect();
+                    let elapsed = start.elapsed().as_millis() as u64;
+                    let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
+                        files_scanned: excel_files.len() as u64, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
+                    });
+                    return Ok(serde_json::json!({ "presence_mode": true, "presence": presence, "stats": { "elapsed_ms": elapsed, "files_scanned": excel_files.len() } }));
+                } else {
+                    let counts: Vec<excel_search::KeywordCount> = kw_link.iter().map(|(kw, link_val)| {
+                        let matched = get_matched(kw, &mut search_cache);
+                        let mut seen = std::collections::HashSet::new();
+                        for r in &matched {
+                            let key = excel_search::resolve_link_col_key(link_target, &r.headers);
+                            if let Some(v) = key.as_ref().and_then(|k| r.row_data.get(k)) {
+                                if excel_search::link_match(link_val, v, config.link_threshold) {
+                                    seen.insert((r.path.clone(), r.sheet_name.clone(), r.row_number));
+                                }
+                            }
+                        }
+                        excel_search::KeywordCount { keyword: kw.clone(), count: seen.len() as u64 }
+                    }).collect();
+                    let elapsed = start.elapsed().as_millis() as u64;
+                    let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
+                        files_scanned: excel_files.len() as u64, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
+                    });
+                    return Ok(serde_json::json!({ "count_mode": true, "counts": counts, "stats": { "elapsed_ms": elapsed, "files_scanned": excel_files.len() } }));
+                }
+            }
+            // 无关联校验：count_keywords 一次遍历同时检查所有关键字
             let counts = excel_search::count_keywords(
                 &excel_files, &keywords, config.case_sensitive,
                 &config.search_columns, &config.search_sheets,
             );
-            counts.iter().map(|c| excel_search::KeywordPresence {
-                keyword: c.keyword.clone(),
-                present: if c.count > 0 { "是".to_string() } else { "否".to_string() },
-            }).collect()
-        };
-        let elapsed = start.elapsed().as_millis() as u64;
-        let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
-            files_scanned: excel_files.len() as u64, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
-        });
-        return Ok(serde_json::json!({
-            "presence_mode": true, "presence": presence,
-            "stats": { "elapsed_ms": elapsed, "files_scanned": excel_files.len() }
-        }));
+            let elapsed = start.elapsed().as_millis() as u64;
+            let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
+                files_scanned: excel_files.len() as u64, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
+            });
+            return if is_presence {
+                let presence: Vec<excel_search::KeywordPresence> = counts.iter().map(|c| excel_search::KeywordPresence {
+                    keyword: c.keyword.clone(),
+                    present: if c.count > 0 { "是".to_string() } else { "否".to_string() },
+                }).collect();
+                Ok(serde_json::json!({ "presence_mode": true, "presence": presence, "stats": { "elapsed_ms": elapsed, "files_scanned": excel_files.len() } }))
+            } else {
+                Ok(serde_json::json!({ "count_mode": true, "counts": counts, "stats": { "elapsed_ms": elapsed, "files_scanned": excel_files.len() } }))
+            };
+        }
     }
 
-    // 统计模式
-    if config.enable_count {
-        let excel_files = excel_search::read_all_excel_files(&config.search_dirs, config.search_depth)?;
-        let counts: Vec<excel_search::KeywordCount> = if link_active {
-            kw_link.iter().map(|(kw, link_val)| {
-                let matched = excel_search::search_exact(
-                    &excel_files, kw, config.case_sensitive, 0,
-                    &config.search_columns, &config.search_sheets,
-                );
-                let mut seen = std::collections::HashSet::new();
-                for r in &matched {
-                    if let Some(v) = r.row_data.get(link_target) {
-                        if excel_search::link_match(link_val, v, config.link_threshold) {
-                            seen.insert((r.path.clone(), r.sheet_name.clone(), r.row_number));
-                        }
-                    }
-                }
-                excel_search::KeywordCount { keyword: kw.clone(), count: seen.len() as u64 }
-            }).collect()
-        } else {
-            excel_search::count_keywords(
-                &excel_files, &keywords, config.case_sensitive,
-                &config.search_columns, &config.search_sheets,
-            )
-        };
-        let elapsed = start.elapsed().as_millis() as u64;
-        let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
-            files_scanned: excel_files.len() as u64, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
-        });
-        return Ok(serde_json::json!({
-            "count_mode": true, "counts": counts,
-            "stats": { "elapsed_ms": elapsed, "files_scanned": excel_files.len() }
-        }));
-    }
-                
     let batch_results = excel_search::batch_search_from_range(&config)?;
 
     let elapsed = start.elapsed().as_millis() as u64;
