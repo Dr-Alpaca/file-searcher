@@ -72,6 +72,7 @@
         </div>
         <div class="excel-options-row">
           <button id="btn-add-excel-dir" class="btn btn-small">➕ 添加目录</button>
+          <button id="btn-clear-index" class="btn btn-small" title="清空 AppData 中所有搜索索引，释放磁盘空间">🗑 清空索引</button>
           <label class="checkbox-label"><input type="checkbox" id="chk-associative" />启用关联匹配</label>
           <label class="checkbox-label"><input type="checkbox" id="chk-excel-case" />区分大小写</label>
           <div class="assoc-col-input">
@@ -80,10 +81,24 @@
           </div>
           <label class="checkbox-label"><input type="checkbox" id="chk-enable-count" />统计出现次数</label>
           <label class="checkbox-label"><input type="checkbox" id="chk-enable-presence" />判断是否出现</label>
+          <label class="checkbox-label"><input type="checkbox" id="chk-enable-aggregate" />聚合统计</label>
+        </div>
+        <!-- 聚合统计输入 -->
+        <div class="excel-options-row" style="margin-top:8px;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <label for="input-sum-fields" style="font-size:13px;font-weight:500;white-space:nowrap;">➕ 求和字段</label>
+            <input type="text" id="input-sum-fields" placeholder="求和: 红会金额,押金" style="width:200px;padding:5px 10px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:12px;outline:none;" />
+            <label for="input-distinct-fields" style="font-size:13px;font-weight:500;white-space:nowrap;">🔢 去重统计</label>
+            <input type="text" id="input-distinct-fields" placeholder="去重: 姓名,身份证号" style="width:200px;padding:5px 10px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:12px;outline:none;" />
+            <label for="input-total-fields" style="font-size:13px;font-weight:500;white-space:nowrap;">Σ 合计字段</label>
+            <input type="text" id="input-total-fields" placeholder="合计(求和字段子集): 红会金额,押金" style="width:240px;padding:5px 10px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:12px;outline:none;" />
+          </div>
         </div>
         <!-- 条件搜索列输入 -->
         <div class="excel-options-row" style="margin-top:8px;border-top:1px solid var(--border);padding-top:8px;">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <label for="input-search-depth" style="font-size:13px;font-weight:500;white-space:nowrap;">⏬ 搜索深度</label>
+            <input type="number" id="input-search-depth" value="1" min="0" max="20" style="width:60px;padding:5px 8px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:12px;outline:none;" title="1=只搜根目录，2=进一层子文件夹，0=不限深度" />
             <label for="input-search-sheets" style="font-size:13px;font-weight:500;white-space:nowrap;">📋 搜索指定表</label>
             <input type="text" id="input-search-sheets" placeholder="工作表名: 7月份,8月 (留空=全部)" style="width:180px;padding:5px 10px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:12px;outline:none;" />
             <label for="input-search-cols" style="font-size:13px;font-weight:500;white-space:nowrap;">🎯 搜索指定列</label>

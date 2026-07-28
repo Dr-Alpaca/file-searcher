@@ -109,6 +109,10 @@ pub struct ExcelSearchConfig {
     #[serde(default)]
     pub search_sheets: String,
 
+    /// 搜索深度：1=只搜根目录本身，2=进一层子文件夹，依此类推。默认 1。
+    #[serde(default = "default_search_depth")]
+    pub search_depth: usize,
+
     /// 是否启用统计模式（统计每个关键字出现的行数，不返回具体结果行）
     #[serde(default)]
     pub enable_count: bool,
@@ -116,14 +120,32 @@ pub struct ExcelSearchConfig {
     /// 是否启用"判断是否出现"模式（标记每个关键字是否在搜索范围内出现）
     #[serde(default)]
     pub enable_presence: bool,
+
+    /// 是否启用聚合统计模式（对匹配行求和、去重种类统计、合计）
+    #[serde(default)]
+    pub enable_aggregate: bool,
+    /// 聚合统计：求和字段（逗号分隔，如 "红会金额,押金"）
+    #[serde(default)]
+    pub sum_fields: String,
+    /// 聚合统计：去重种类统计字段（逗号分隔，如 "姓名,身份证号"）
+    #[serde(default)]
+    pub distinct_fields: String,
+    /// 聚合统计：合计字段（求和字段的子集，把这些求和结果再相加）
+    #[serde(default)]
+    pub total_fields: String,
 }
 
 fn default_true() -> bool {
     true
 }
 
+/// 搜索深度默认值：1（只搜根目录本身，不进子文件夹）
+fn default_search_depth() -> usize {
+    1
+}
+
 /// 搜索完成后的统计信息
-#[derive(Debug, Serialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct ExcelSearchStats {
     /// 扫描了多少个 Excel 文件
     pub files_scanned: u64,
@@ -136,7 +158,7 @@ pub struct ExcelSearchStats {
 }
 
 /// 搜索进度（实时发送给前端）
-#[derive(Debug, Serialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct ExcelSearchProgress {
     /// 当前正在处理的文件
     pub current_file: String,
@@ -342,14 +364,16 @@ pub fn read_excel_file(path: &std::path::Path) -> Result<ExcelFile, String> {
 
 /// 遍历目录，读取所有 Excel 文件
 /// 从多个目录中读取所有 Excel 文件（串行读取）
-pub fn read_all_excel_files(root_dirs: &[String]) -> Result<Vec<ExcelFile>, String> {
+/// max_depth: 1=只搜根目录本身，2=进一层子文件夹，0=不限（用 usize::MAX）
+pub fn read_all_excel_files(root_dirs: &[String], max_depth: usize) -> Result<Vec<ExcelFile>, String> {
     use walkdir::WalkDir;
+    let depth = if max_depth == 0 { usize::MAX } else { max_depth };
 
     // 第一步：收集所有目录中的 Excel 文件路径（串行，IO轻）
     let mut all_paths = Vec::new();
     for root_dir in root_dirs {
         for entry in WalkDir::new(root_dir)
-            .max_depth(10)
+            .max_depth(depth)
             .follow_links(false)
             .into_iter()
             .filter_map(|e| e.ok())
@@ -1357,6 +1381,10 @@ pub struct BatchSearchConfig {
     #[serde(default)]
     pub search_sheets: String,
 
+    /// 搜索深度：1=只搜根目录，2=进一层子文件夹。默认 1。
+    #[serde(default = "default_search_depth")]
+    pub search_depth: usize,
+
     /// 是否启用统计模式
     #[serde(default)]
     pub enable_count: bool,
@@ -1364,10 +1392,20 @@ pub struct BatchSearchConfig {
     /// 是否启用"判断是否出现"模式
     #[serde(default)]
     pub enable_presence: bool,
+
+    /// 是否启用聚合统计模式
+    #[serde(default)]
+    pub enable_aggregate: bool,
+    #[serde(default)]
+    pub sum_fields: String,
+    #[serde(default)]
+    pub distinct_fields: String,
+    #[serde(default)]
+    pub total_fields: String,
 }
 
 /// 统计结果：每个关键字的行数统计
-#[derive(Debug, Serialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct BatchSearchResult {
     /// 从这个单元格提取的关键字
     pub keyword: String,
@@ -1378,17 +1416,195 @@ pub struct BatchSearchResult {
 }
 
 /// 统计结果
-#[derive(Debug, Serialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct KeywordCount {
     pub keyword: String,
     pub count: u64,
 }
 
 /// 出现判断结果
-#[derive(Debug, Serialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct KeywordPresence {
     pub keyword: String,
     pub present: String, // "是" 或 "否"
+}
+
+// ============================================================
+// 聚合统计
+// ============================================================
+
+/// 单个字段的求和结果
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct FieldSum {
+    pub field: String,
+    pub sum: f64,
+    pub count: u64, // 实际参与求和的数值个数（非数值被跳过）
+}
+
+/// 单个字段的去重种类统计
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct FieldDistinct {
+    pub field: String,
+    pub distinct_count: u64, // 去重后种类数
+    pub total_count: u64,    // 非空值总数
+}
+
+/// 合计：对若干求和字段的结果再求和
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct GrandTotal {
+    pub fields: String, // 参与合计的字段，如 "红会金额+押金"
+    pub total: f64,
+}
+
+/// 聚合统计结果（每个关键字一份）
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct AggregationResult {
+    pub keyword: String,
+    pub total_rows: u64,
+    pub sums: Vec<FieldSum>,
+    pub distinct_counts: Vec<FieldDistinct>,
+    pub grand_total: Option<GrandTotal>,
+}
+
+/// 解析字段列表（逗号/分号分隔，支持全角）
+pub fn parse_field_list(fields: &str) -> Vec<String> {
+    let raw = fields.trim();
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let normalized = raw.replace('，', ",").replace('；', ",").replace(';', ",");
+    normalized.split(',')
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+/// 把单元格字符串解析为数字。
+/// 规则：移除千分位逗号和货币符号后，必须是纯数字（可含小数点、负号）。
+/// 含字母、斜杠（如日期 "2026/7/6"）、中文单位等则视为非数值返回 None。
+pub fn parse_number(s: &str) -> Option<f64> {
+    let s = s.trim();
+    if s.is_empty() {
+        return None;
+    }
+    // 移除千分位逗号、货币符号、空格
+    let cleaned: String = s.chars()
+        .filter(|c| *c != ',' && *c != '¥' && *c != '$' && *c != '€' && *c != ' ' && *c != '\u{a0}')
+        .collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+    // 必须全部是数字/小数点/负号，否则视为非数值
+    let valid = cleaned.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '-');
+    if !valid {
+        return None;
+    }
+    // 小数点不能超过一个
+    if cleaned.matches('.').count() > 1 {
+        return None;
+    }
+    cleaned.parse::<f64>().ok()
+}
+
+/// 对一组匹配行执行聚合统计
+pub fn aggregate_matched(
+    matched: &[ExcelSearchResult],
+    keyword: &str,
+    sum_fields: &[String],
+    distinct_fields: &[String],
+    total_fields: &[String],
+) -> AggregationResult {
+    let total_rows = matched.len() as u64;
+
+    // 求和：对每个字段累加数值
+    let sums: Vec<FieldSum> = sum_fields.iter().map(|field| {
+        let mut sum = 0.0;
+        let mut count = 0u64;
+        for r in matched {
+            if let Some(v) = r.row_data.get(field) {
+                if let Some(n) = parse_number(v) {
+                    sum += n;
+                    count += 1;
+                }
+            }
+        }
+        FieldSum { field: field.clone(), sum, count }
+    }).collect();
+
+    // 去重种类统计
+    let distinct_counts: Vec<FieldDistinct> = distinct_fields.iter().map(|field| {
+        let mut seen = std::collections::HashSet::new();
+        let mut total = 0u64;
+        for r in matched {
+            if let Some(v) = r.row_data.get(field) {
+                if !v.is_empty() {
+                    seen.insert(v.clone());
+                    total += 1;
+                }
+            }
+        }
+        FieldDistinct { field: field.clone(), distinct_count: seen.len() as u64, total_count: total }
+    }).collect();
+
+    // 合计：对 total_fields 中各字段的求和结果再相加
+    let grand_total = if total_fields.is_empty() {
+        None
+    } else {
+        // 构建字段->和 映射（求和结果已有则复用，否则即时计算）
+        let sum_map: std::collections::HashMap<&str, f64> = sums.iter()
+            .map(|s| (s.field.as_str(), s.sum)).collect();
+        let mut total = 0.0;
+        let mut used: Vec<&str> = Vec::new();
+        for tf in total_fields {
+            let val = sum_map.get(tf.as_str()).copied().unwrap_or_else(|| {
+                // 不在求和字段里，即时计算
+                let mut s = 0.0;
+                for r in matched {
+                    if let Some(v) = r.row_data.get(tf) {
+                        if let Some(n) = parse_number(v) {
+                            s += n;
+                        }
+                    }
+                }
+                s
+            });
+            total += val;
+            used.push(tf.as_str());
+        }
+        Some(GrandTotal {
+            fields: used.join(" + "),
+            total,
+        })
+    };
+
+    AggregationResult {
+        keyword: keyword.to_string(),
+        total_rows,
+        sums,
+        distinct_counts,
+        grand_total,
+    }
+}
+
+/// 聚合统计（calamine 路径）：对每个关键字获取匹配行后聚合
+pub fn aggregate_results(
+    excel_files: &[ExcelFile],
+    keywords: &[String],
+    case_sensitive: bool,
+    search_columns: &str,
+    search_sheets: &str,
+    sum_fields: &[String],
+    distinct_fields: &[String],
+    total_fields: &[String],
+) -> Vec<AggregationResult> {
+    keywords.iter().map(|keyword| {
+        // 聚合需要全部匹配行，max_results=0 表示不限
+        let matched = search_exact(
+            excel_files, keyword, case_sensitive, 0,
+            search_columns, search_sheets,
+        );
+        aggregate_matched(&matched, keyword, sum_fields, distinct_fields, total_fields)
+    }).collect()
 }
 
 /// 判断每个关键字是否出现在搜索范围内（次数>0为"是"，否则"否"）
@@ -1507,7 +1723,7 @@ pub fn batch_search_from_range(
 
     // 第二步：读取所有搜索目录中的 Excel 文件
     let t1 = std::time::Instant::now();
-    let excel_files = read_all_excel_files(&config.search_dirs)?;
+    let excel_files = read_all_excel_files(&config.search_dirs, config.search_depth)?;
     eprintln!("[batch] 读搜索目录文件 {} 个 耗时 {:?}ms", excel_files.len(), t1.elapsed().as_millis());
 
     // 第三步：串行搜索每个关键字

@@ -25,6 +25,7 @@ const inputExcelKeywords = document.getElementById('input-excel-keywords');
 const inputExcelRoot = document.getElementById('input-excel-root');
 const excelDirList = document.getElementById('excel-dir-list');
 const btnAddExcelDir = document.getElementById('btn-add-excel-dir');
+const btnClearIndex = document.getElementById('btn-clear-index');
 const inputAssocCols = document.getElementById('input-assoc-cols');
 const chkAssociative = document.getElementById('chk-associative');
 const chkExcelCase = document.getElementById('chk-excel-case');
@@ -32,8 +33,13 @@ const btnExcelSearch = document.getElementById('btn-excel-search');
 const btnExcelBrowse = document.getElementById('btn-excel-browse');
 const inputSearchCols = document.getElementById('input-search-cols');
 const inputSearchSheets = document.getElementById('input-search-sheets');
+const inputSearchDepth = document.getElementById('input-search-depth');
 const chkEnableCount = document.getElementById('chk-enable-count');
 const chkEnablePresence = document.getElementById('chk-enable-presence');
+const chkEnableAggregate = document.getElementById('chk-enable-aggregate');
+const inputSumFields = document.getElementById('input-sum-fields');
+const inputDistinctFields = document.getElementById('input-distinct-fields');
+const inputTotalFields = document.getElementById('input-total-fields');
 const selSummaryMode = document.getElementById('sel-summary-mode');
 
 // --- 模式切换 ---
@@ -145,6 +151,21 @@ function addExcelDirInput(value = '') {
 }
 
 btnAddExcelDir.addEventListener('click', () => addExcelDirInput());
+
+// 清空所有索引（释放 AppData 磁盘空间）
+btnClearIndex.addEventListener('click', async () => {
+  if (!confirm('确定清空所有搜索索引吗？\n\n这会删除 AppData 中的全部索引库，下次搜索将重新构建。\n不影响你的 Excel 文件。')) return;
+  try {
+    btnClearIndex.disabled = true;
+    statusText.textContent = '🗑 正在清空索引...';
+    const result = await invoke('clear_all_indexes');
+    statusText.textContent = '✅ ' + result;
+  } catch (e) {
+    statusText.textContent = `❌ 清空失败: ${e}`;
+  } finally {
+    btnClearIndex.disabled = false;
+  }
+});
 
 // ============================================================
 // 第四部分：模式切换
@@ -449,6 +470,110 @@ function renderPresenceResults(data) {
   excelResultsList.appendChild(table);
 }
 
+/// 渲染聚合统计结果（求和、去重种类、合计）
+function renderAggregateResults(data) {
+  document.getElementById('results-panel').dataset.mode = 'excel';
+  excelResultsList.innerHTML = '';
+  lastExcelResults = data;
+
+  // 导出按钮
+  const exportBar = document.createElement('div');
+  exportBar.className = 'export-bar';
+  exportBar.innerHTML = `<button class="btn btn-small btn-export-excel">📥 导出 Excel</button>`;
+  excelResultsList.appendChild(exportBar);
+  exportBar.querySelector('.btn-export-excel').addEventListener('click', async () => {
+    try {
+      statusText.textContent = '📥 正在导出...';
+      const selected = await invoke('plugin:dialog|save', {
+        options: { title: '保存 Excel 文件', defaultPath: '聚合统计.xlsx', filters: [{ name: 'Excel 文件', extensions: ['xlsx'] }] }
+      });
+      if (!selected) { statusText.textContent = '已取消导出'; return; }
+      await invoke('export_aggregate', { aggregations: data.aggregations, outputPath: selected });
+      statusText.textContent = '✅ 聚合统计已导出';
+    } catch (e) { statusText.textContent = `❌ 导出失败: ${e}`; }
+  });
+
+  for (const agg of data.aggregations) {
+    const section = document.createElement('div');
+    section.className = 'excel-section';
+
+    // 标题
+    const h3 = document.createElement('h3');
+    h3.innerHTML = `📊 关键字：<mark>${escapeHtml(agg.keyword)}</mark> · 匹配 <strong>${agg.total_rows}</strong> 行`;
+    section.appendChild(h3);
+
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'padding:12px 24px;display:flex;flex-direction:column;gap:12px;';
+
+    // 求和表
+    if (agg.sums && agg.sums.length > 0) {
+      const t = document.createElement('table');
+      t.className = 'excel-table';
+      t.innerHTML = `<thead><tr><th>字段</th><th>求和</th><th>数值个数</th></tr></thead>`;
+      const tb = document.createElement('tbody');
+      for (const s of agg.sums) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td>${escapeHtml(s.field)}</td><td style="font-weight:bold;color:#4472C4">${formatNum(s.sum)}</td><td>${s.count}</td>`;
+        tb.appendChild(tr);
+      }
+      t.appendChild(tb);
+      const cap = document.createElement('div');
+      cap.className = 'original-caption';
+      cap.textContent = '➕ 求和';
+      wrap.appendChild(cap);
+      wrap.appendChild(t);
+    }
+
+    // 去重种类表
+    if (agg.distinct_counts && agg.distinct_counts.length > 0) {
+      const t = document.createElement('table');
+      t.className = 'excel-table';
+      t.innerHTML = `<thead><tr><th>字段</th><th>种类数(去重)</th><th>非空总数</th></tr></thead>`;
+      const tb = document.createElement('tbody');
+      for (const d of agg.distinct_counts) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td>${escapeHtml(d.field)}</td><td style="font-weight:bold;color:green">${d.distinct_count}</td><td>${d.total_count}</td>`;
+        tb.appendChild(tr);
+      }
+      t.appendChild(tb);
+      const cap = document.createElement('div');
+      cap.className = 'original-caption';
+      cap.textContent = '🔢 去重种类统计';
+      wrap.appendChild(cap);
+      wrap.appendChild(t);
+    }
+
+    // 合计
+    if (agg.grand_total) {
+      const t = document.createElement('table');
+      t.className = 'excel-table';
+      t.innerHTML = `<thead><tr><th>合计字段</th><th>合计</th></tr></thead>`;
+      const tb = document.createElement('tbody');
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td style="font-weight:bold">${escapeHtml(agg.grand_total.fields)}</td><td style="font-weight:bold;font-size:15px;color:#C00000">${formatNum(agg.grand_total.total)}</td>`;
+      tb.appendChild(tr);
+      t.appendChild(tb);
+      const cap = document.createElement('div');
+      cap.className = 'original-caption';
+      cap.textContent = 'Σ 合计';
+      wrap.appendChild(cap);
+      wrap.appendChild(t);
+    }
+
+    if (wrap.children.length === 0) {
+      wrap.innerHTML = '<div class="placeholder">未指定求和/去重/合计字段</div>';
+    }
+    section.appendChild(wrap);
+    excelResultsList.appendChild(section);
+  }
+}
+
+/// 数字格式化：去掉多余小数尾
+function formatNum(n) {
+  if (Number.isInteger(n)) return n.toString();
+  return n.toFixed(2).replace(/\.?0+$/, '');
+}
+
 /// 是否处于"原表模式"
 function isOriginalMode() {
   return selSummaryMode && selSummaryMode.value === 'original';
@@ -547,8 +672,13 @@ async function startExcelSearch() {
     use_duckdb: true,
     search_columns: inputSearchCols.value.trim(),
     search_sheets: inputSearchSheets.value.trim(),
+    search_depth: parseInt(inputSearchDepth.value, 10) || 1,
     enable_count: chkEnableCount.checked,
     enable_presence: chkEnablePresence.checked,
+    enable_aggregate: chkEnableAggregate.checked,
+    sum_fields: inputSumFields.value.trim(),
+    distinct_fields: inputDistinctFields.value.trim(),
+    total_fields: inputTotalFields.value.trim(),
   };
 
   try {
@@ -559,6 +689,13 @@ async function startExcelSearch() {
       renderPresenceResults(data);
       statusText.textContent = '✅ 判断完成';
       statusStats.textContent = `${keywords.length} 个字段`;
+      return;
+    }
+
+    if (data.aggregate_mode) {
+      renderAggregateResults(data);
+      statusText.textContent = '✅ 聚合统计完成';
+      statusStats.textContent = `${keywords.length} 个关键字`;
       return;
     }
 
@@ -692,8 +829,13 @@ async function startBatchSearch() {
     use_duckdb: true,
     search_columns: inputSearchCols.value.trim(),
     search_sheets: inputSearchSheets.value.trim(),
+    search_depth: parseInt(inputSearchDepth.value, 10) || 1,
     enable_count: chkEnableCount.checked,
     enable_presence: chkEnablePresence.checked,
+    enable_aggregate: chkEnableAggregate.checked,
+    sum_fields: inputSumFields.value.trim(),
+    distinct_fields: inputDistinctFields.value.trim(),
+    total_fields: inputTotalFields.value.trim(),
   };
 
   try {
@@ -702,6 +844,12 @@ async function startBatchSearch() {
       renderPresenceResults(data);
       statusText.textContent = '✅ 判断完成';
       statusStats.textContent = `${data.presence.length} 个字段`;
+      return;
+    }
+    if (data.aggregate_mode) {
+      renderAggregateResults(data);
+      statusText.textContent = '✅ 聚合统计完成';
+      statusStats.textContent = `${data.aggregations.length} 个关键字`;
       return;
     }
     renderBatchResults(data);

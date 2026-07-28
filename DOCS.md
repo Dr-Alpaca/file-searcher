@@ -1,6 +1,6 @@
 # File Searcher — 项目结构与功能文档
 
-> 最后更新：2026-07-23
+> 最后更新：2026-07-27（v1.5）
 
 ## 项目概览
 
@@ -11,6 +11,22 @@
 - **后端：** Rust (Tauri v2 框架)
 - **构建：** Tauri CLI (`npx tauri dev` / `npx tauri build`)
 - **打包输出：** NSIS 安装包 (`.exe`) + 便携版 (`.exe`)
+
+**代码规模（v1.5，共约 6410 行）：**
+
+| 语言 | 文件 | 行数 |
+|---|---|---|
+| Rust | excel_search.rs | 1801 |
+| Rust | duckdb_index.rs | 1317 |
+| Rust | lib.rs | 946 |
+| Rust | lightweight_xlsx.rs | 337 |
+| Rust | main.rs | 22 |
+| JavaScript | main.js | 881 |
+| CSS | styles.css | 918 |
+| HTML | index.html | 188 |
+| **合计** | | **6410** |
+
+（不含 Cargo.lock / package-lock.json 等锁文件，不含 target / node_modules 构建产物。Rust 占 4423 行，前端 1987 行。）
 
 ---
 
@@ -376,3 +392,58 @@ Excel 面板「关联列」输入框右侧新增两个独立复选框：「统�
 - DuckDB 路径 `count_duckdb`：改用建临时表 `_count_keys` + 一次 `INNER JOIN` + `COUNT(DISTINCT ...) GROUP BY` 替代 N 次独立查询，10 万关键字≈1 次 SQL。临时表查询完自动 `DROP`。
 - Calamine 路径 `count_keywords`：改为一次遍历每个 sheet 每行，对每个单元格**同时检查所有关键字**（预计算小写版本），单层 `HashSet<(keyword_idx, file, sheet, row)>` 去重，避免 N×M 遍历。
 - 注意：`LIKE '%keyword%'` 无法走索引，cells 表行数极大时（千万级）JOIN 仍可能较慢。后续可考虑引入全文索引（FTS5）或倒排索引方案。同时统计/判断模式的 DuckDB 路径仅在有索引时使用，无索引时回退 calamine 路径。两个模式都不走索引构建流程（`max_results` 限制不生效）。
+
+### 新增"聚合统计"模式（2026-07-27）
+
+Excel 面板新增「聚合统计」复选框（在统计/判断复选框右侧），勾选后对匹配行执行聚合统计，不返回具体结果行。配套三个输入框：
+- **求和字段**：逗号分隔，对每个字段分别求和（数值累加，非数值跳过）。如 `红会金额,押金`
+- **去重统计**：逗号分隔，对每个字段统计去重后的种类数 + 非空总数。如 `姓名,身份证号`
+- **合计字段**：逗号分隔（求和字段的子集），把这些字段的求和结果再相加。如 `红会金额,押金`
+
+**语义**：沿用搜索范围限定（关键字 + 搜索指定列 + 搜索指定表 + 目录 + 大小写）。先按关键字过滤出匹配行，再对匹配行聚合。每个关键字一份聚合结果。
+
+**数值解析**：[excel_search.rs](src-tauri/src/excel_search.rs) `parse_number` 移除千分位逗号、货币符号（¥/$/€）后，必须是纯数字（可含小数点、负号）才参与求和。含字母、斜杠（如日期 `2026/7/6`）、中文单位等视为非数值跳过，避免误把日期当数字累加。
+
+**结果展示**：每个关键字显示匹配行数 + 三张表（求和/去重种类/合计），支持导出 Excel（`export_aggregate` 命令，单 sheet 依次排列）。
+
+**实现**：聚合函数 `aggregate_matched` 接收匹配行 `&[ExcelSearchResult]`，对 `row_data` 按字段聚合。普通搜索 DuckDB 路径用 `search_exact_duckdb(max_results=0)` 取全部匹配行后聚合；calamine 路径同理。批量搜索走 calamine。`max_results=0` 表示不限（聚合需全部匹配行才准确）。
+
+### 轻量 xlsx 读取器与批量搜索源文件优化（2026-07-27）
+
+批量搜索读源关键字（`read_cells_from_range`）原用 calamine `worksheet_range` 全量解析整个 sheet，遇到 393 万单元格的大文件需 100+ 秒。新增 [lightweight_xlsx.rs](src-tauri/src/lightweight_xlsx.rs) 模块，用 `zip` + `quick-xml` 直接解析 xlsx 内部 XML：
+1. 解析 `xl/workbook.xml` 找 sheet 名 -> r:id（注意属性可能是带命名空间前缀的 `r:id`，非裸 `id`）
+2. 解析 `xl/_rels/workbook.xml.rels` 找 r:id -> sheet XML 文件路径
+3. 流式扫描目标 sheet XML，只处理 `r` 属性在目标行范围内的 `<row>`，**遇到 `r > end_row` 立即 break**（不扫完整个 162MB 文件），按需查 sharedStrings
+
+效果：23MB 源文件读 3 个关键字从 101 秒降到 <1 秒。失败时回退 calamine。
+
+### 版本号 v1.5（2026-07-27）
+
+统一更新 5 处版本号到 1.5.0：Cargo.toml、package.json、tauri.conf.json、index.html 页脚、main.js 控制台日志。用户可见显示名用 `v1.5`。代码规模约 6410 行（Rust 4423 + 前端 1987）。
+
+### 索引库位置迁移到 AppData（2026-07-27）
+
+**问题**：原把索引库 `.file_searcher_index.db` 放在**第一个搜索目录**下（[lib.rs](src-tauri/src/lib.rs) `root_dirs.first()`）。导致：搜 `D:\测试2\测试3` 时库却建在 `D:\测试2`（上一级），位置不可预期；污染用户搜索目录；清理困难。
+
+**修复**：新增 `resolve_index_db_path`，库改放到应用 AppData 目录：
+- 路径：`%LOCALAPPDATA%/<bundle>/index/index-<hash>.db`
+- `<hash>` 是搜索目录集合（排序后）的哈希，相同目录集合复用同一库（增量更新有效），不同目录集合各自独立、不互相覆盖
+- 同时写一份 `index-<hash>.txt` 元信息记录该库对应的搜索目录，方便排查
+- 库与搜索目录完全分离，不再污染用户数据
+
+`build_search_index`/`check_index_status`/`clear_search_index` 三个命令同步改造，内部自动按 root_dirs 哈希定位库，不再需要前端传 db_path。需 `use tauri::Manager` 提供 `app_handle.path()`。旧散落在搜索目录的库已手动清理（2.6GB）。
+
+### 新增"搜索深度"可选项（2026-07-27）
+
+Excel 面板「搜索指定表」左侧新增「⏬ 搜索深度」数字输入框（默认 1）：
+- **深度 1**：只搜根目录下的文件，不进子文件夹（默认值）
+- **深度 2**：进一层子文件夹
+- **深度 0**：不限深度（等价原来的行为）
+
+语义与文件管理器"展开层级"直觉一致。原来硬编码 `max_depth(10)` 改为用配置传入的 `search_depth`。
+
+**实现**：两个 config 增 `#[serde(default = "default_search_depth")] search_depth: usize`（默认 1）。`read_all_excel_files`、`build_index`、`update_index`、`check_index_status` 都增 `max_depth` 参数，内部 `depth = if max_depth==0 { usize::MAX } else { max_depth }`。lib.rs 所有调用点传 `config.search_depth`。`build_search_index`/`check_index_status` 命令用 `Option<usize>` 可选参数默认 1。前端 `parseInt` 解析，非法值回退 1。
+
+### 新增"清空索引"按钮（2026-07-27）
+
+Excel 面板「添加目录」旁加「🗑 清空索引」按钮，调用 `clear_all_indexes` 命令删除 AppData 下整个 `index` 文件夹（所有索引库 + 元信息），统计释放的 MB 数。带确认框防误操作，不影响 Excel 文件。

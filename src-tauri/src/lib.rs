@@ -21,6 +21,7 @@ use std::io::{BufRead, BufReader}; // 缓冲读取文件（高效！）
 use std::path::Path;            // 跨平台路径处理
 use tauri;                      // Tauri 框架
 use tauri::Emitter;             // 提供 emit() 方法，用于向前端发送事件
+use tauri::Manager;             // 提供 path() 等方法，用于解析应用数据目录
 use walkdir::WalkDir;           // 目录遍历库
 
 
@@ -434,6 +435,48 @@ fn search_files(
 // 第四部分：Excel 搜索命令
 // ============================================================
 
+/// 计算索引数据库路径：放在应用 AppData 目录下，按搜索目录集合的哈希区分。
+/// 这样库位置固定、可预期，不污染用户搜索目录；相同目录集合复用同一库，不同集合各自独立。
+fn resolve_index_db_path(
+    app_handle: &tauri::AppHandle,
+    root_dirs: &[String],
+) -> String {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    use std::io::Write;
+
+    // 1. 取 AppData/Local/<bundle>/index 目录
+    let dir = app_handle.path().app_local_data_dir().ok();
+    let base = match &dir {
+        Some(d) => d.clone(),
+        None => return String::new(),
+    };
+
+    // 2. 对搜索目录集合算稳定哈希（排序后哈希，避免顺序影响）
+    let mut sorted: Vec<&String> = root_dirs.iter().collect();
+    sorted.sort();
+    let mut hasher = DefaultHasher::new();
+    for d in &sorted {
+        d.hash(&mut hasher);
+    }
+    let hash = format!("{:016x}", hasher.finish());
+
+    // 3. 库文件名 index-<hash>.db，目录确保存在
+    let index_dir = base.join("index");
+    let _ = std::fs::create_dir_all(&index_dir);
+
+    // 4. 记录该哈希对应的搜索目录（方便排查；覆盖写）
+    let meta_path = index_dir.join(format!("index-{}.txt", hash));
+    if let Ok(mut f) = std::fs::File::create(&meta_path) {
+        let _ = writeln!(f, "搜索目录:");
+        for d in &sorted {
+            let _ = writeln!(f, "  {}", d);
+        }
+    }
+
+    index_dir.join(format!("index-{}.db", hash)).to_string_lossy().to_string()
+}
+
 /// Excel 搜索命令
 /// 优先使用 DuckDB 索引，不可用时回退 calamine
 #[tauri::command]
@@ -443,17 +486,57 @@ fn search_excel(
 ) -> Result<serde_json::Value, String> {
     let start = std::time::Instant::now();
 
-    // 确定 DuckDB 索引文件路径（第一个搜索目录下）
-    let db_path = if let Some(first_dir) = config.root_dirs.first() {
-        let idx_path = std::path::Path::new(first_dir).join(".file_searcher_index.db");
-        idx_path.to_string_lossy().to_string()
-    } else {
-        String::new()
-    };
+    // 确定索引数据库路径：放在 AppData 下，按搜索目录集合哈希区分
+    let db_path = resolve_index_db_path(&app_handle, &config.root_dirs);
 
     // 尝试 DuckDB 路径
     // 方案A：索引不存在时也走 DuckDB 路径——首次自动建索引，之后自动增量维护。
     let use_duckdb = config.use_duckdb && !db_path.is_empty();
+
+    // ---- 聚合统计模式 ----
+    if config.enable_aggregate {
+        let sum_list = excel_search::parse_field_list(&config.sum_fields);
+        let distinct_list = excel_search::parse_field_list(&config.distinct_fields);
+        let total_list = excel_search::parse_field_list(&config.total_fields);
+
+        let aggregations = if use_duckdb && duckdb_index::index_exists(&db_path) {
+            let _ = duckdb_index::update_index(&app_handle, &db_path, &config.root_dirs, config.search_depth);
+            config.keywords.iter().map(|kw| {
+                let matched = duckdb_index::search_exact_duckdb(
+                    &db_path, kw, config.case_sensitive, 0,
+                    &config.search_columns, &config.search_sheets,
+                )?;
+                Ok(excel_search::aggregate_matched(
+                    &matched, kw, &sum_list, &distinct_list, &total_list,
+                ))
+            }).collect::<Result<Vec<_>, String>>()?
+        } else {
+            let _ = app_handle.emit("excel-progress", excel_search::ExcelSearchProgress {
+                current_file: String::new(), files_scanned: 0,
+                stage: "正在读取 Excel 文件...".into(),
+            });
+            let excel_files = excel_search::read_all_excel_files(&config.root_dirs, config.search_depth)?;
+            config.keywords.iter().map(|kw| {
+                let matched = excel_search::search_exact(
+                    &excel_files, kw, config.case_sensitive, 0,
+                    &config.search_columns, &config.search_sheets,
+                );
+                excel_search::aggregate_matched(
+                    &matched, kw, &sum_list, &distinct_list, &total_list,
+                )
+            }).collect()
+        };
+
+        let elapsed = start.elapsed().as_millis() as u64;
+        let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
+            files_scanned: 0, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
+        });
+        return Ok(serde_json::json!({
+            "aggregate_mode": true,
+            "aggregations": aggregations,
+            "stats": { "elapsed_ms": elapsed }
+        }));
+    }
 
     // ---- 判断是否出现模式 ----
     if config.enable_presence {
@@ -462,7 +545,7 @@ fn search_excel(
                 &db_path, &config.keywords, config.case_sensitive,
                 &config.search_columns, &config.search_sheets,
             )?;
-            let _ = duckdb_index::update_index(&app_handle, &db_path, &config.root_dirs);
+            let _ = duckdb_index::update_index(&app_handle, &db_path, &config.root_dirs, config.search_depth);
             let elapsed = start.elapsed().as_millis() as u64;
             let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
                 files_scanned: 0, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
@@ -476,7 +559,7 @@ fn search_excel(
                 current_file: String::new(), files_scanned: 0,
                 stage: "正在读取 Excel 文件...".into(),
             });
-            let excel_files = excel_search::read_all_excel_files(&config.root_dirs)?;
+            let excel_files = excel_search::read_all_excel_files(&config.root_dirs, config.search_depth)?;
             let presence = excel_search::check_presence(
                 &excel_files, &config.keywords, config.case_sensitive,
                 &config.search_columns, &config.search_sheets,
@@ -500,7 +583,7 @@ fn search_excel(
                 &config.search_columns, &config.search_sheets,
             )?;
             // 确保索引最新（静默更新，不阻塞返回）
-            let _ = duckdb_index::update_index(&app_handle, &db_path, &config.root_dirs);
+            let _ = duckdb_index::update_index(&app_handle, &db_path, &config.root_dirs, config.search_depth);
             let elapsed = start.elapsed().as_millis() as u64;
             let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
                 files_scanned: 0, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
@@ -515,7 +598,7 @@ fn search_excel(
                 current_file: String::new(), files_scanned: 0,
                 stage: "正在读取 Excel 文件...".into(),
             });
-            let excel_files = excel_search::read_all_excel_files(&config.root_dirs)?;
+            let excel_files = excel_search::read_all_excel_files(&config.root_dirs, config.search_depth)?;
             let counts = excel_search::count_keywords(
                 &excel_files, &config.keywords, config.case_sensitive,
                 &config.search_columns, &config.search_sheets,
@@ -543,12 +626,12 @@ fn search_excel(
                     stage: "首次搜索，正在构建搜索索引（仅此一次，之后会很快）...".into(),
                 },
             );
-            if duckdb_index::build_index(&app_handle, &db_path, &config.root_dirs).is_ok() {
+            if duckdb_index::build_index(&app_handle, &db_path, &config.root_dirs, config.search_depth).is_ok() {
                 return search_via_duckdb(&app_handle, &config, &db_path, start);
             }
             // 索引构建失败，回退 calamine
         } else {
-            match duckdb_index::check_index_status(&db_path, &config.root_dirs) {
+            match duckdb_index::check_index_status(&db_path, &config.root_dirs, config.search_depth) {
                 Ok(status) if status.stale_files == 0 && status.missing_files == 0 => {
                     // 索引最新，直接用 DuckDB
                     return search_via_duckdb(&app_handle, &config, &db_path, start);
@@ -566,7 +649,7 @@ fn search_excel(
                             ),
                         },
                     );
-                    let _ = duckdb_index::update_index(&app_handle, &db_path, &config.root_dirs);
+                    let _ = duckdb_index::update_index(&app_handle, &db_path, &config.root_dirs, config.search_depth);
                     return search_via_duckdb(&app_handle, &config, &db_path, start);
                 }
                 Err(_) => {
@@ -579,7 +662,7 @@ fn search_excel(
                             stage: "正在构建 SQLite 搜索索引...".into(),
                         },
                     );
-                    if duckdb_index::build_index(&app_handle, &db_path, &config.root_dirs).is_ok() {
+                    if duckdb_index::build_index(&app_handle, &db_path, &config.root_dirs, config.search_depth).is_ok() {
                         if let Ok(result) = search_via_duckdb(&app_handle, &config, &db_path, start) {
                             return Ok(result);
                         }
@@ -600,7 +683,7 @@ fn search_excel(
         },
     );
 
-    let excel_files = excel_search::read_all_excel_files(&config.root_dirs)?;
+    let excel_files = excel_search::read_all_excel_files(&config.root_dirs, config.search_depth)?;
 
     let files_scanned = excel_files.len() as u64;
     let _ = app_handle.emit(
@@ -815,6 +898,70 @@ fn export_count(
     Ok(format!("统计结果已保存到: {}", output_path))
 }
 
+/// 导出聚合统计结果到 Excel
+#[tauri::command]
+fn export_aggregate(
+    aggregations: Vec<excel_search::AggregationResult>,
+    output_path: String,
+) -> Result<String, String> {
+    use rust_xlsxwriter::{Workbook, Format, FormatBorder, Color};
+    let mut workbook = Workbook::new();
+    let sheet = workbook.add_worksheet();
+    sheet.set_name("聚合统计").map_err(|e| format!("无法设置工作表名: {}", e))?;
+    let hf = Format::new().set_bold().set_background_color(Color::RGB(0x4472C4))
+        .set_font_color(Color::White).set_border(FormatBorder::Thin);
+    let cf = Format::new().set_border(FormatBorder::Thin);
+    let bf = Format::new().set_bold().set_border(FormatBorder::Thin);
+
+    let mut row: u32 = 0;
+    for agg in &aggregations {
+        // 关键字标题
+        sheet.write_with_format(row, 0, format!("关键字: {}", agg.keyword).as_str(), &bf)
+            .map_err(|e| format!("写入失败: {}", e))?;
+        row += 1;
+        sheet.write_with_format(row, 0, format!("匹配行数: {}", agg.total_rows).as_str(), &cf)
+            .map_err(|e| format!("写入失败: {}", e))?;
+        row += 1;
+
+        // 求和表头
+        sheet.write_with_format(row, 0, "字段", &hf).map_err(|e| format!("写入失败: {}", e))?;
+        sheet.write_with_format(row, 1, "求和", &hf).map_err(|e| format!("写入失败: {}", e))?;
+        sheet.write_with_format(row, 2, "数值个数", &hf).map_err(|e| format!("写入失败: {}", e))?;
+        sheet.write_with_format(row, 3, "类型", &hf).map_err(|e| format!("写入失败: {}", e))?;
+        row += 1;
+        for s in &agg.sums {
+            sheet.write_with_format(row, 0, s.field.as_str(), &cf).map_err(|e| format!("写入失败: {}", e))?;
+            sheet.write_with_format(row, 1, s.sum, &cf).map_err(|e| format!("写入失败: {}", e))?;
+            sheet.write_with_format(row, 2, s.count, &cf).map_err(|e| format!("写入失败: {}", e))?;
+            sheet.write_with_format(row, 3, "求和", &cf).map_err(|e| format!("写入失败: {}", e))?;
+            row += 1;
+        }
+        // 去重种类
+        for d in &agg.distinct_counts {
+            sheet.write_with_format(row, 0, d.field.as_str(), &cf).map_err(|e| format!("写入失败: {}", e))?;
+            sheet.write_with_format(row, 1, d.distinct_count, &cf).map_err(|e| format!("写入失败: {}", e))?;
+            sheet.write_with_format(row, 2, d.total_count, &cf).map_err(|e| format!("写入失败: {}", e))?;
+            sheet.write_with_format(row, 3, "去重种类", &cf).map_err(|e| format!("写入失败: {}", e))?;
+            row += 1;
+        }
+        // 合计
+        if let Some(gt) = &agg.grand_total {
+            sheet.write_with_format(row, 0, gt.fields.as_str(), &bf).map_err(|e| format!("写入失败: {}", e))?;
+            sheet.write_with_format(row, 1, gt.total, &bf).map_err(|e| format!("写入失败: {}", e))?;
+            sheet.write_with_format(row, 2, "", &cf).map_err(|e| format!("写入失败: {}", e))?;
+            sheet.write_with_format(row, 3, "合计", &bf).map_err(|e| format!("写入失败: {}", e))?;
+            row += 1;
+        }
+        row += 1; // 空行分隔
+    }
+    sheet.set_column_width(0, 24).map_err(|e| format!("设置列宽失败: {}", e))?;
+    sheet.set_column_width(1, 14).map_err(|e| format!("设置列宽失败: {}", e))?;
+    sheet.set_column_width(2, 12).map_err(|e| format!("设置列宽失败: {}", e))?;
+    sheet.set_column_width(3, 12).map_err(|e| format!("设置列宽失败: {}", e))?;
+    workbook.save(&output_path).map_err(|e| format!("保存失败: {}", e))?;
+    Ok(format!("聚合统计已保存到: {}", output_path))
+}
+
 /// 批量搜索：从指定 Excel 范围读取值，逐一搜索
 #[tauri::command]
 fn batch_search_excel(
@@ -829,12 +976,36 @@ fn batch_search_excel(
         stage: "正在读取源范围...".into(),
     });
 
+    // 聚合统计模式
+    if config.enable_aggregate {
+        let keywords = excel_search::read_cells_from_range(
+            &config.source_file, &config.source_sheet, &config.cell_range,
+        )?;
+        let sum_list = excel_search::parse_field_list(&config.sum_fields);
+        let distinct_list = excel_search::parse_field_list(&config.distinct_fields);
+        let total_list = excel_search::parse_field_list(&config.total_fields);
+        let excel_files = excel_search::read_all_excel_files(&config.search_dirs, config.search_depth)?;
+        let aggregations = excel_search::aggregate_results(
+            &excel_files, &keywords, config.case_sensitive,
+            &config.search_columns, &config.search_sheets,
+            &sum_list, &distinct_list, &total_list,
+        );
+        let elapsed = start.elapsed().as_millis() as u64;
+        let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
+            files_scanned: excel_files.len() as u64, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
+        });
+        return Ok(serde_json::json!({
+            "aggregate_mode": true, "aggregations": aggregations,
+            "stats": { "elapsed_ms": elapsed, "files_scanned": excel_files.len() }
+        }));
+    }
+
     // 判断是否出现模式
     if config.enable_presence {
         let keywords = excel_search::read_cells_from_range(
             &config.source_file, &config.source_sheet, &config.cell_range,
         )?;
-        let excel_files = excel_search::read_all_excel_files(&config.search_dirs)?;
+        let excel_files = excel_search::read_all_excel_files(&config.search_dirs, config.search_depth)?;
         let presence = excel_search::check_presence(
             &excel_files, &keywords, config.case_sensitive,
             &config.search_columns, &config.search_sheets,
@@ -854,7 +1025,7 @@ fn batch_search_excel(
         let keywords = excel_search::read_cells_from_range(
             &config.source_file, &config.source_sheet, &config.cell_range,
         )?;
-        let excel_files = excel_search::read_all_excel_files(&config.search_dirs)?;
+        let excel_files = excel_search::read_all_excel_files(&config.search_dirs, config.search_depth)?;
         let counts = excel_search::count_keywords(
             &excel_files, &keywords, config.case_sensitive,
             &config.search_columns, &config.search_sheets,
@@ -895,30 +1066,62 @@ fn batch_search_excel(
     }))
 }
 
-/// 手动构建 DuckDB 搜索索引
+/// 手动构建搜索索引（路径自动按 root_dirs 哈希定位到 AppData）
 #[tauri::command]
 fn build_search_index(
     app_handle: tauri::AppHandle,
     root_dirs: Vec<String>,
-    db_path: String,
+    #[allow(unused_variables)] search_depth: Option<usize>,
 ) -> Result<duckdb_index::IndexBuildStats, String> {
-    duckdb_index::build_index(&app_handle, &db_path, &root_dirs)
+    let db_path = resolve_index_db_path(&app_handle, &root_dirs);
+    let depth = search_depth.unwrap_or(1);
+    duckdb_index::build_index(&app_handle, &db_path, &root_dirs, depth)
 }
 
-/// 检查 DuckDB 索引状态
+/// 检查索引状态（路径自动按 root_dirs 哈希定位到 AppData）
 #[tauri::command]
 fn check_index_status(
-    db_path: String,
+    app_handle: tauri::AppHandle,
     root_dirs: Vec<String>,
+    #[allow(unused_variables)] search_depth: Option<usize>,
 ) -> Result<duckdb_index::IndexStatus, String> {
-    duckdb_index::check_index_status(&db_path, &root_dirs)
+    let db_path = resolve_index_db_path(&app_handle, &root_dirs);
+    let depth = search_depth.unwrap_or(1);
+    duckdb_index::check_index_status(&db_path, &root_dirs, depth)
 }
 
-/// 清除 DuckDB 搜索索引
+/// 清除搜索索引（路径自动按 root_dirs 哈希定位到 AppData）
 #[tauri::command]
-fn clear_search_index(db_path: String) -> Result<String, String> {
+fn clear_search_index(
+    app_handle: tauri::AppHandle,
+    root_dirs: Vec<String>,
+) -> Result<String, String> {
+    let db_path = resolve_index_db_path(&app_handle, &root_dirs);
     duckdb_index::clear_index(&db_path)?;
     Ok("索引已清除".into())
+}
+
+/// 清空所有索引：删除 AppData 下整个 index 文件夹（释放磁盘空间）
+#[tauri::command]
+fn clear_all_indexes(app_handle: tauri::AppHandle) -> Result<String, String> {
+    let base = app_handle.path().app_local_data_dir()
+        .map_err(|e| format!("无法获取应用数据目录: {}", e))?;
+    let index_dir = base.join("index");
+    if !index_dir.exists() {
+        return Ok("没有需要清理的索引".into());
+    }
+    // 统计释放空间
+    let mut total_bytes: u64 = 0;
+    for entry in std::fs::read_dir(&index_dir).map_err(|e| format!("读取索引目录失败: {}", e))? {
+        if let Ok(e) = entry {
+            if let Ok(m) = e.metadata() {
+                total_bytes += m.len();
+            }
+        }
+    }
+    std::fs::remove_dir_all(&index_dir).map_err(|e| format!("删除索引目录失败: {}", e))?;
+    let mb = total_bytes as f64 / (1024.0 * 1024.0);
+    Ok(format!("已清空所有索引，释放 {:.1} MB 磁盘空间", mb))
 }
 
 // ============================================================
@@ -938,7 +1141,7 @@ pub fn run() {
         // 注册插件：系统对话框（浏览文件夹时使用）
         .plugin(tauri_plugin_dialog::init())
         // 注册命令：把 search_files 函数暴露给前端
-        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, batch_search_excel, build_search_index, check_index_status, clear_search_index])
+        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_aggregate, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes])
         // 加载配置并运行
         .run(tauri::generate_context!())
         // 如果出错，直接崩溃并显示错误信息

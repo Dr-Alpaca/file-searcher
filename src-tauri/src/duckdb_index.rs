@@ -136,12 +136,15 @@ fn ensure_indexes(conn: &rusqlite::Connection) -> Result<(), String> {
 // ============================================================
 
 /// 全量构建索引：扫描所有目录，解析 xlsx 文件，写入 SQLite
+/// max_depth: 1=只搜根目录，2=进一层子文件夹，0=不限
 pub fn build_index<R: tauri::Runtime>(
     app_handle: &tauri::AppHandle<R>,
     db_path: &str,
     root_dirs: &[String],
+    max_depth: usize,
 ) -> Result<IndexBuildStats, String> {
     use walkdir::WalkDir;
+    let depth = if max_depth == 0 { usize::MAX } else { max_depth };
 
     let start = std::time::Instant::now();
     let conn = open_index(db_path)?;
@@ -157,7 +160,7 @@ pub fn build_index<R: tauri::Runtime>(
     let mut all_paths = Vec::new();
     for root_dir in root_dirs {
         for entry in WalkDir::new(root_dir)
-            .max_depth(10)
+            .max_depth(depth)
             .follow_links(false)
             .into_iter()
             .filter_map(|e| e.ok())
@@ -226,13 +229,16 @@ pub fn build_index<R: tauri::Runtime>(
 }
 
 /// 增量更新索引：只处理新增、修改和删除的文件
+/// max_depth: 1=只搜根目录，2=进一层子文件夹，0=不限
 pub fn update_index<R: tauri::Runtime>(
     app_handle: &tauri::AppHandle<R>,
     db_path: &str,
     root_dirs: &[String],
+    max_depth: usize,
 ) -> Result<IndexBuildStats, String> {
     use std::time::UNIX_EPOCH;
     use walkdir::WalkDir;
+    let depth = if max_depth == 0 { usize::MAX } else { max_depth };
 
     let start = std::time::Instant::now();
     let conn = open_index(db_path)?;
@@ -257,7 +263,7 @@ pub fn update_index<R: tauri::Runtime>(
     let mut disk_files: HashMap<String, (u64, std::path::PathBuf)> = HashMap::new();
     for root_dir in root_dirs {
         for entry in WalkDir::new(root_dir)
-            .max_depth(10)
+            .max_depth(depth)
             .follow_links(false)
             .into_iter()
             .filter_map(|e| e.ok())
@@ -449,9 +455,10 @@ fn remove_file_from_index(conn: &rusqlite::Connection, file_path: &str) -> Resul
 // ============================================================
 
 /// 检查索引状态：对比磁盘文件和索引记录
-pub fn check_index_status(db_path: &str, root_dirs: &[String]) -> Result<IndexStatus, String> {
+pub fn check_index_status(db_path: &str, root_dirs: &[String], max_depth: usize) -> Result<IndexStatus, String> {
     use std::time::UNIX_EPOCH;
     use walkdir::WalkDir;
+    let depth = if max_depth == 0 { usize::MAX } else { max_depth };
 
     if !index_exists(db_path) {
         return Ok(IndexStatus {
@@ -489,7 +496,7 @@ pub fn check_index_status(db_path: &str, root_dirs: &[String]) -> Result<IndexSt
     let mut disk_files: HashMap<String, u64> = HashMap::new();
     for root_dir in root_dirs {
         for entry in WalkDir::new(root_dir)
-            .max_depth(10)
+            .max_depth(depth)
             .follow_links(false)
             .into_iter()
             .filter_map(|e| e.ok())
