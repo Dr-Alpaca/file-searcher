@@ -447,3 +447,17 @@ Excel 面板「搜索指定表」左侧新增「⏬ 搜索深度」数字输入�
 ### 新增"清空索引"按钮（2026-07-27）
 
 Excel 面板「添加目录」旁加「🗑 清空索引」按钮，调用 `clear_all_indexes` 命令删除 AppData 下整个 `index` 文件夹（所有索引库 + 元信息），统计释放的 MB 数。带确认框防误操作，不影响 Excel 文件。
+
+### 补全统计模式导出（2026-07-27）
+
+「判断是否出现」模式原先无导出功能，现已补上：
+- 新增 `export_presence` 命令，导出两列 `字段 | 是否出现`，"是"绿色、"否"红色，并在首行汇总 `是 X 个 / 否 Y 个 / 共 N 个`
+- `renderPresenceResults` 加「📥 导出 Excel」按钮调用之
+
+至此各模式导出情况：
+| 模式 | 导出 Excel | 导出 Word |
+|---|---|---|
+| 普通/批量搜索 | ✅ export_excel | ✅ export_word |
+| 统计出现次数 | ✅ export_count | - |
+| 判断是否出现 | ✅ export_presence（新增） | - |
+| 聚合统计 | ✅ export_aggregate | - |

@@ -898,6 +898,46 @@ fn export_count(
     Ok(format!("统计结果已保存到: {}", output_path))
 }
 
+/// 导出"判断是否出现"结果到 Excel
+#[tauri::command]
+fn export_presence(
+    presence: Vec<excel_search::KeywordPresence>,
+    output_path: String,
+) -> Result<String, String> {
+    use rust_xlsxwriter::{Workbook, Format, FormatBorder, Color};
+    let mut workbook = Workbook::new();
+    let sheet = workbook.add_worksheet();
+    sheet.set_name("出现判断").map_err(|e| format!("无法设置工作表名: {}", e))?;
+    let hf = Format::new().set_bold().set_background_color(Color::RGB(0x4472C4))
+        .set_font_color(Color::White).set_border(FormatBorder::Thin);
+    let cf = Format::new().set_border(FormatBorder::Thin);
+    sheet.write_with_format(0, 0, "字段", &hf).map_err(|e| format!("写入失败: {}", e))?;
+    sheet.write_with_format(0, 1, "是否出现", &hf).map_err(|e| format!("写入失败: {}", e))?;
+    // 统计汇总
+    let yes_count = presence.iter().filter(|p| p.present == "是").count();
+    let no_count = presence.iter().filter(|p| p.present == "否").count();
+    sheet.write_with_format(0, 2, "汇总", &hf).map_err(|e| format!("写入失败: {}", e))?;
+    for (i, p) in presence.iter().enumerate() {
+        let r = (i + 1) as u32;
+        sheet.write_with_format(r, 0, p.keyword.as_str(), &cf).map_err(|e| format!("写入失败: {}", e))?;
+        let yes = p.present == "是";
+        let fmt = if yes {
+            Format::new().set_border(FormatBorder::Thin).set_font_color(Color::Green).set_bold()
+        } else {
+            Format::new().set_border(FormatBorder::Thin).set_font_color(Color::RGB(0xC00000))
+        };
+        sheet.write_with_format(r, 1, p.present.as_str(), &fmt).map_err(|e| format!("写入失败: {}", e))?;
+    }
+    // 第一行汇总
+    let summary = format!("是 {} 个 / 否 {} 个 / 共 {} 个", yes_count, no_count, presence.len());
+    sheet.write_with_format(1, 2, summary.as_str(), &cf).map_err(|e| format!("写入失败: {}", e))?;
+    sheet.set_column_width(0, 30).map_err(|e| format!("设置列宽失败: {}", e))?;
+    sheet.set_column_width(1, 12).map_err(|e| format!("设置列宽失败: {}", e))?;
+    sheet.set_column_width(2, 28).map_err(|e| format!("设置列宽失败: {}", e))?;
+    workbook.save(&output_path).map_err(|e| format!("保存失败: {}", e))?;
+    Ok(format!("出现判断结果已保存到: {}", output_path))
+}
+
 /// 导出聚合统计结果到 Excel
 #[tauri::command]
 fn export_aggregate(
@@ -1141,7 +1181,7 @@ pub fn run() {
         // 注册插件：系统对话框（浏览文件夹时使用）
         .plugin(tauri_plugin_dialog::init())
         // 注册命令：把 search_files 函数暴露给前端
-        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_aggregate, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes])
+        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes])
         // 加载配置并运行
         .run(tauri::generate_context!())
         // 如果出错，直接崩溃并显示错误信息

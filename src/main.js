@@ -442,6 +442,23 @@ function renderPresenceResults(data) {
   excelResultsList.innerHTML = '';
   lastExcelResults = data;
 
+  // 导出按钮
+  const exportBar = document.createElement('div');
+  exportBar.className = 'export-bar';
+  exportBar.innerHTML = `<button class="btn btn-small btn-export-excel">📥 导出 Excel</button>`;
+  excelResultsList.appendChild(exportBar);
+  exportBar.querySelector('.btn-export-excel').addEventListener('click', async () => {
+    try {
+      statusText.textContent = '📥 正在导出...';
+      const selected = await invoke('plugin:dialog|save', {
+        options: { title: '保存 Excel 文件', defaultPath: '出现判断.xlsx', filters: [{ name: 'Excel 文件', extensions: ['xlsx'] }] }
+      });
+      if (!selected) { statusText.textContent = '已取消导出'; return; }
+      await invoke('export_presence', { presence: data.presence, outputPath: selected });
+      statusText.textContent = '✅ 出现判断结果已导出';
+    } catch (e) { statusText.textContent = `❌ 导出失败: ${e}`; }
+  });
+
   const summary = document.createElement('div');
   summary.className = 'excel-summary';
   summary.innerHTML = `<div class="summary-item">🔍 判断完成 — <strong>${data.presence.length}</strong> 个字段</div>`;
