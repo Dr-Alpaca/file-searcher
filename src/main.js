@@ -702,6 +702,7 @@ async function startExcelSearch() {
     link_source_col: inputLinkSourceCol.value.trim(),
     link_target_col: inputLinkTargetCol.value.trim(),
     link_threshold: parseFloat(inputLinkThreshold.value) || 0.5,
+    dedup_keywords: document.getElementById('chk-dedup-keywords')?.checked ?? true,
   };
 
   try {
@@ -862,6 +863,7 @@ async function startBatchSearch() {
     link_source_col: inputLinkSourceCol.value.trim(),
     link_target_col: inputLinkTargetCol.value.trim(),
     link_threshold: parseFloat(inputLinkThreshold.value) || 0.5,
+    dedup_keywords: document.getElementById('chk-dedup-keywords')?.checked ?? true,
   };
 
   try {

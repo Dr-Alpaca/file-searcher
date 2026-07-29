@@ -1482,19 +1482,7 @@ pub fn read_keywords_with_link(
         }
     }
 
-    // 组合去重：(keyword, link_value) 相同的只保留一个，避免重复搜索。
-    // 注意：不能只按 keyword 去重，因为同名不同关联值（如同名不同电话号）是不同的人，都要保留。
-    let mut seen_pairs = std::collections::HashSet::new();
-    let mut deduped = Vec::with_capacity(pairs.len());
-    for p in pairs.iter() {
-        if seen_pairs.insert(p.clone()) {
-            deduped.push(p.clone());
-        }
-    }
-    if deduped.len() < pairs.len() {
-        eprintln!("[kw_link] 组合去重: {} -> {} 个 (keyword,link_value)", pairs.len(), deduped.len());
-    }
-    Ok(deduped)
+    Ok(pairs)
 }
 
 /// 列索引(1-based)转列字母（1->A, 27->AA）
@@ -1553,6 +1541,10 @@ pub struct BatchSearchConfig {
     /// 关联校验相似度阈值（0~1，默认 0.8）。精确相等优先，不等再算相似度。
     #[serde(default = "default_link_threshold")]
     pub link_threshold: f64,
+
+    /// 是否去重（默认 true）: true=只保留唯一组合；false=保留源文件每行
+    #[serde(default = "default_true")]
+    pub dedup_keywords: bool,
 
     /// 是否启用统计模式
     #[serde(default)]

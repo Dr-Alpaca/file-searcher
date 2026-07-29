@@ -1029,9 +1029,20 @@ fn batch_search_excel(
         &config.source_file, &config.source_sheet, &config.cell_range,
         &config.link_source_col,
     )?;
-    let keywords: Vec<String> = kw_link.iter().map(|(k, _)| k.clone()).collect();
+    // 构建去重映射：永远只搜去重后的组合，逐行模式通过映射回填
+    let mut dedup_kw_link: Vec<(String, String)> = Vec::new();
+    let mut dedup_seen = std::collections::HashSet::new();
+    for p in &kw_link {
+        if dedup_seen.insert(p.clone()) {
+            dedup_kw_link.push(p.clone());
+        }
+    }
+    let dedup_count = kw_link.len() - dedup_kw_link.len();
+    let keywords: Vec<String> = dedup_kw_link.iter().map(|(k, _)| k.clone()).collect();
     let link_target = config.link_target_col.trim();
     let link_active = !link_target.is_empty() && !config.link_source_col.trim().is_empty();
+    // 逐行模式下，把去重结果映射回完整列表
+    let dedup_map: std::collections::HashMap<&(String, String), bool> = std::collections::HashMap::new();
 
     // 聚合统计模式
     if config.enable_aggregate {
@@ -1112,12 +1123,27 @@ fn batch_search_excel(
                     files_scanned: 0, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
                 });
                 return if is_presence {
-                    let presence: Vec<excel_search::KeywordPresence> = counts.iter().map(|c| excel_search::KeywordPresence {
+                    let mut presence: Vec<excel_search::KeywordPresence> = counts.iter().map(|c| excel_search::KeywordPresence {
                         keyword: c.keyword.clone(),
                         present: if c.count > 0 { "是".to_string() } else { "否".to_string() },
                     }).collect();
+                    if !config.dedup_keywords {
+                        let map: std::collections::HashMap<&str, &str> = presence.iter().map(|p| (p.keyword.as_str(), p.present.as_str())).collect();
+                        presence = kw_link.iter().map(|(kw, _)| {
+                            let present = map.get(kw.as_str()).copied().unwrap_or("否");
+                            excel_search::KeywordPresence { keyword: kw.clone(), present: present.to_string() }
+                        }).collect();
+                    }
                     Ok(serde_json::json!({ "presence_mode": true, "presence": presence, "stats": { "elapsed_ms": elapsed } }))
                 } else {
+                    let mut counts = counts;
+                    if !config.dedup_keywords {
+                        let map: std::collections::HashMap<&str, u64> = counts.iter().map(|c| (c.keyword.as_str(), c.count)).collect();
+                        counts = kw_link.iter().map(|(kw, _)| {
+                            let cnt = map.get(kw.as_str()).copied().unwrap_or(0);
+                            excel_search::KeywordCount { keyword: kw.clone(), count: cnt }
+                        }).collect();
+                    }
                     Ok(serde_json::json!({ "count_mode": true, "counts": counts, "stats": { "elapsed_ms": elapsed } }))
                 };
             }
@@ -1125,25 +1151,11 @@ fn batch_search_excel(
             // ---- 路径 B：有索引 + 关联校验，逐个取行 + link_match ----
             if use_index && link_active {
                 if is_presence {
-                    let presence: Vec<excel_search::KeywordPresence> = kw_link.iter().map(|(kw, link_val)| {
+                    let presence: Vec<excel_search::KeywordPresence> = dedup_kw_link.iter().map(|(kw, link_val)| {
                         let matched = sqlite_index::search_exact_index(
                             &db_path, kw, config.case_sensitive, 0,
                             &config.search_columns, &config.search_sheets,
                         ).unwrap_or_default();
-                        let debug = kw == "张亚仙";
-                        if debug {
-                            eprintln!("[DBG 张亚仙] 源关联值='{}' 命中{}行 link_target='{}' thr={}",
-                                link_val, matched.len(), link_target, config.link_threshold);
-                            for r in matched.iter().take(3) {
-                                let key = excel_search::resolve_link_col_key(link_target, &r.headers);
-                                let tv = key.as_ref().and_then(|k| r.row_data.get(k)).cloned().unwrap_or_default();
-                                eprintln!("[DBG]   命中行 {}:{} headers前3={:?} 解析键={:?} 关联列值='{}' link_match={}",
-                                    r.filename, r.row_number,
-                                    &r.headers.iter().take(3).cloned().collect::<Vec<_>>(),
-                                    key, tv,
-                                    excel_search::link_match(link_val, &tv, config.link_threshold));
-                            }
-                        }
                         let present = matched.iter().any(|r| {
                             let key = excel_search::resolve_link_col_key(link_target, &r.headers);
                             key.as_ref().and_then(|k| r.row_data.get(k))
@@ -1155,13 +1167,22 @@ fn batch_search_excel(
                             present: if present { "是".to_string() } else { "否".to_string() },
                         }
                     }).collect();
+                    // 展开去重结果到完整列表
+                    let presence = if !config.dedup_keywords {
+                        let map: std::collections::HashMap<String, &str> = dedup_kw_link.iter().zip(presence.iter())
+                            .map(|(p, r)| (format!("{}{}", p.0, p.1), r.present.as_str())).collect();
+                        kw_link.iter().map(|(kw, lv)| {
+                            let present = map.get(&format!("{}{}", kw, lv)).copied().unwrap_or("否");
+                            excel_search::KeywordPresence { keyword: kw.clone(), present: present.to_string() }
+                        }).collect()
+                    } else { presence };
                     let elapsed = start.elapsed().as_millis() as u64;
                     let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
                         files_scanned: 0, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
                     });
                     return Ok(serde_json::json!({ "presence_mode": true, "presence": presence, "stats": { "elapsed_ms": elapsed } }));
                 } else {
-                    let counts: Vec<excel_search::KeywordCount> = kw_link.iter().map(|(kw, link_val)| {
+                    let counts: Vec<excel_search::KeywordCount> = dedup_kw_link.iter().map(|(kw, link_val)| {
                         let matched = sqlite_index::search_exact_index(
                             &db_path, kw, config.case_sensitive, 0,
                             &config.search_columns, &config.search_sheets,
@@ -1202,22 +1223,8 @@ fn batch_search_excel(
                     cache.get(kw).unwrap().clone()
                 };
                 if is_presence {
-                    let presence: Vec<excel_search::KeywordPresence> = kw_link.iter().map(|(kw, link_val)| {
+                    let presence: Vec<excel_search::KeywordPresence> = dedup_kw_link.iter().map(|(kw, link_val)| {
                         let matched = get_matched(kw, &mut search_cache);
-                        let debug = kw == "张亚仙";
-                        if debug {
-                            eprintln!("[DBG-C 张亚仙] 源关联值='{}' 命中{}行 link_target='{}' thr={}",
-                                link_val, matched.len(), link_target, config.link_threshold);
-                            for r in matched.iter().take(3) {
-                                let key = excel_search::resolve_link_col_key(link_target, &r.headers);
-                                let tv = key.as_ref().and_then(|k| r.row_data.get(k)).cloned().unwrap_or_default();
-                                eprintln!("[DBG-C]   {}:{} headers前3={:?} 解析键={:?} 关联列值='{}' link_match={}",
-                                    r.filename, r.row_number,
-                                    &r.headers.iter().take(3).cloned().collect::<Vec<_>>(),
-                                    key, tv,
-                                    excel_search::link_match(link_val, &tv, config.link_threshold));
-                            }
-                        }
                         let present = matched.iter().any(|r| {
                             let key = excel_search::resolve_link_col_key(link_target, &r.headers);
                             key.as_ref().and_then(|k| r.row_data.get(k))
@@ -1229,13 +1236,21 @@ fn batch_search_excel(
                             present: if present { "是".to_string() } else { "否".to_string() },
                         }
                     }).collect();
+                    let presence = if !config.dedup_keywords {
+                        let map: std::collections::HashMap<String, &str> = dedup_kw_link.iter().zip(presence.iter())
+                            .map(|(p, r)| (format!("{}{}", p.0, p.1), r.present.as_str())).collect();
+                        kw_link.iter().map(|(kw, lv)| {
+                            let present = map.get(&format!("{}{}", kw, lv)).copied().unwrap_or("否");
+                            excel_search::KeywordPresence { keyword: kw.clone(), present: present.to_string() }
+                        }).collect()
+                    } else { presence };
                     let elapsed = start.elapsed().as_millis() as u64;
                     let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
                         files_scanned: excel_files.len() as u64, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
                     });
                     return Ok(serde_json::json!({ "presence_mode": true, "presence": presence, "stats": { "elapsed_ms": elapsed, "files_scanned": excel_files.len() } }));
                 } else {
-                    let counts: Vec<excel_search::KeywordCount> = kw_link.iter().map(|(kw, link_val)| {
+                    let counts: Vec<excel_search::KeywordCount> = dedup_kw_link.iter().map(|(kw, link_val)| {
                         let matched = get_matched(kw, &mut search_cache);
                         let mut seen = std::collections::HashSet::new();
                         for r in &matched {
