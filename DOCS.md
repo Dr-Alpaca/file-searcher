@@ -12,21 +12,21 @@
 - **构建：** Tauri CLI (`npx tauri dev` / `npx tauri build`)
 - **打包输出：** NSIS 安装包 (`.exe`) + 便携版 (`.exe`)
 
-**代码规模（v1.5，共约 6410 行）：**
+**代码规模（v1.8，共约 7663 行）：**
 
 | 语言 | 文件 | 行数 |
 |---|---|---|
-| Rust | excel_search.rs | 1801 |
-| Rust | duckdb_index.rs | 1317 |
-| Rust | lib.rs | 946 |
-| Rust | lightweight_xlsx.rs | 337 |
+| Rust | excel_search.rs | 2309 |
+| Rust | lib.rs | 1400 |
+| Rust | sqlite_index.rs | 1324 |
+| Rust | lightweight_xlsx.rs | 358 |
 | Rust | main.rs | 22 |
-| JavaScript | main.js | 881 |
-| CSS | styles.css | 918 |
-| HTML | index.html | 188 |
-| **合计** | | **6410** |
+| JavaScript | main.js | 1057 |
+| CSS | styles.css | 965 |
+| HTML | index.html | 228 |
+| **合计** | | **7663** |
 
-（不含 Cargo.lock / package-lock.json 等锁文件，不含 target / node_modules 构建产物。Rust 占 4423 行，前端 1987 行。）
+（不含 Cargo.lock / package-lock.json 等锁文件，不含 target / node_modules 构建产物。Rust 占 5413 行，前端 2250 行。）
 
 ---
 
@@ -513,3 +513,185 @@ Excel 面板「添加目录」旁加「🗑 清空索引」按钮，调用 `clea
 - 有关联校验时：走 `search_exact_index` 获取匹配行，再在 Rust 中做 `link_match` 过滤
 - 无索引时回退 calamine 原逻辑
 - `BatchSearchConfig` 增 `use_index: bool` 字段（默认 true）
+
+---
+
+## 踩坑记录 / 错误经历与修改过程
+
+### 1. "找到11条但下方不显示"（2026-07-24）
+
+**现象**：搜"朱玉梅"+列过滤，状态栏显示找到11条，结果区空白。
+
+**诊断**：`renderMultiKeywordResults` 把结果插入了 `#excel-results-list`，但该容器 `display:none`（HTML初始值）。Excel标签默认激活，用户不会再点它，而"设block"的代码只在点Excel标签时执行。
+
+**根因**：渲染函数没自保可见性，默认激活的标签是陷阱。
+
+**修复**：渲染函数开头强制 `display:block`；后改为CSS `data-mode` 属性统一管理显隐——`#results-panel[data-mode="excel"]` 规则控制 `#excel-results-list` 显示，JS只需切换 `data-mode`，初始HTML设 `data-mode="excel"`。显隐完全由CSS声明式管理，不依赖tab点击。
+
+**教训**：渲染函数不能假设目标容器已可见；默认激活的标签→初始化代码永不执行。
+
+### 2. DuckDB段错误→迁移到SQLite（2026-07-24）
+
+**现象**：首次搜索自动建索引后，程序崩溃 `STATUS_ACCESS_VIOLATION (0xc0000005)`。
+
+**诊断**：崩溃在 `duckdb::Connection::open(file)`，DuckDB bundled库在部分Windows环境打开文件型数据库时触发段错误。内存中打开不崩，文件型才崩。
+
+**修复**：迁移到 `rusqlite`（bundled feature），SQLite stable不崩，测试全部通过。模块名 `duckdb_index.rs` 保留以减小改动面，内部全部替换为 `rusqlite`。WAL模式提升性能，`PRAGMA journal_mode = WAL; synchronous = NORMAL;`。
+
+### 3. 第二次搜索卡232秒（2026-07-24）
+
+**现象**：首次搜索（建索引+搜索）快，第二次搜索卡232秒。
+
+**诊断**：`search_exact_duckdb` 的 SQL JOIN 缺复合索引 `(file_path, sheet_name, row_number)`。只有 `(file_path, sheet_name)` 索引，JOIN时每个匹配行需扫描整个sheet的所有行。代价 ≈ `M × S`（M=匹配行数，S=单表单元格数）。首次快是因 `build_index` 刚写完数据，OS缓存热；第二次缓存淘汰，真做磁盘嵌套扫描。
+
+**修复**：`init_schema` 增 `idx_cells_file_sheet_row` 复合索引；新增 `ensure_indexes` 幂等补建；`build_index`/`update_index` 结束后 `PRAGMA wal_checkpoint(TRUNCATE)` 合并WAL；搜索连接加 `busy_timeout(5s)`。
+
+### 4. 小文件建索引卡死（虚假 used range / XFD，2026-07-24）
+
+**现象**：10万行大文件建索引成功，440KB的 `2026年患者检查.xlsx` 卡死。
+
+**诊断**：该文件某sheet的used range被标记成 `A1:XFD515`（XFD=Excel第16384列），即16384列×515行≈843万空单元格。calamine `range.rows()` 按声明维度全读出，`to_string()` 逐个分配String再写库，内存与时间爆炸。
+
+**诊断方法**：xlsx是zip，解压看 `xl/worksheets/sheetN.xml` 的 `dimension ref`。`sheet2.xml: A1:XFD515` 确诊。
+
+**修复**：`read_excel_file` 读每行时用 `rposition` 找最后一个非空单元格，只取到该位置，砍掉虚假尾部空列；`detect_header_row` 原靠"空单元格占比>0.5"识别合并标题行，裁剪后标题行只剩1个非空改为"非空单元格数量<2"判断。
+
+**效果**：该文件从卡死降到1.09s读取，表头正确识别为16列真实列名。
+
+### 5. 日期显示为序列号46209（2026-07-26）
+
+**现象**：搜"朱玉梅"，"检查日期"列显示46209而非"2026/7/6"。
+
+**诊断**：46209正是 `2026/7/6` 的Excel日期序列号。calamine 把日期单元格读成 `Data::DateTime(ExcelDateTime)`，其 `Display` 实现直接输出 `f64` 序列号（`write!(f,"{}",self.value)`），`to_string()` 后即"46209"。Excel单元格显示成日期是靠"数字格式"，但读出来的是裸序列号。
+
+**修复**：新增 `data_to_string(&calamine::Data)` 函数，对 `Data::DateTime` 调 `dt.as_datetime()` 转 `chrono::NaiveDateTime` 再格式化成 `YYYY/M/D`（带时间则 `YYYY/M/D HH:MM:SS`）；浮点整数去小数尾（`2.0`→`2`）。`read_excel_file` 用它替代 `c.to_string()`。需calamine `dates` feature + `chrono` 依赖。
+
+**注意**：已建好的旧索引里存的还是序列号，需删除 `.file_searcher_index.db` 重建索引才生效。
+
+### 6. "搜索指定列"未生效（列名回退全量，2026-07-26）
+
+**现象**：用户填了"搜索指定列"却像没填一样返回了不该有的行。
+
+**诊断**：DuckDB路径 `search_exact_duckdb` 的列过滤，把用户填的列名查 `col_index`，若列名在索引里没精确匹配上（大小写、空格、全角逗号分隔等），`col_indices` 为空，`has_column_filter=false`，**SQL不加列过滤条件，静默回退成全量搜索**。calamine路径 `resolve_search_columns` 同样问题：解析不到列名时返回 `None`（全量）。
+
+**修复（DuckDB路径）**：改用 `col_index IN (...) OR lower(col_name) IN (...)` 双条件过滤，列名大小写不敏感，参数化绑定 `?3,?4,...` 防注入。用户填了列就强制过滤，列名查不到则匹配0行而非全量。
+
+**修复（calamine路径）**：`resolve_search_columns` 解析不到时返回 `Some(空Vec)` 而非 `None`，`filter.contains(col_name)` 对所有列false匹配0行。
+
+**附加**：两边支持全角逗号`，`、分号`；`/`;` 作为分隔符。回归测试验证。
+
+### 7. 关联校验取不到列值（列字母 vs 表头名，2026-07-28）
+
+**现象**：批量搜索+判断是否出现，张亚仙在源文件G101533和范围文件D351都匹配，K列/G列电话号一致，但判断为"否"。
+
+**诊断**：日志显示 `关联列值='' link_match=false`。用户填的范围关联列是 `G`（列字母），但命中行的 `row_data` 是 `HashMap<表头名, 值>`，键是"联系电话"而非"G"。`r.row_data.get("G")` 永远返回空。
+
+**修复**：新增 `resolve_link_col_key(link_col, headers)` 函数：若填的是列字母→取该表表头的对应位置的名字；若填的是列名→大小写不敏感匹配。再用解析出的表头名查 `row_data`。所有路径（索引/calamine、判断/统计/聚合）的关联校验都修正。
+
+**教训**：`row_data` 的键是表头名（如"联系电话"），不是列字母（如"G"）。列字母和表头名之间的转换需要 `headers` 字段。
+
+### 8. 判断模式性能退化（calamine vs 索引，2026-07-28）
+
+**现象**：批量搜索+判断是否出现，原先几秒，重写后变慢到几分钟。
+
+**诊断**：重写判断/统计模式时，为修复"10万关键字慢"问题，把整个分支强制走calamine `count_keywords`（一次遍历同时检查所有关键字），删掉了SQLite索引路径。对少量关键字+大文件，calamine读文件本身就要十几秒，退化明显。
+
+**修复**：恢复"有索引优先走索引"，按关键字数量自动选择：
+- 有索引 + 关键字 ≤ 5000 + 无关联校验 → SQLite批量JOIN（`count_index`）
+- 有索引 + 有关联校验 → 索引逐个取行 + `link_match`
+- 无索引 / 关键字 > 5000 → calamine `count_keywords` 一次遍历
+
+两个场景都兼顾。关键字数量阈值5000可调。
+
+### 9. 源文件名填错（工作表名"1月份" vs "1月"，2026-07-28）
+
+**现象**：`read_keywords_with_link` 读到0个关键字，用户以为是读取bug。
+
+**诊断**：`workbook.xml` 里sheet名是 `1月`，用户填的是 `1月份`，轻量读取器没匹配到，calamine回退也没匹配到，**静默返回0个**，无任何报错。
+
+**修复**：轻量读取器在sheet名非空但没匹配到任何sheet时，列出可用sheet名报错：
+> 找不到工作表「1月份」。该文件可用的工作表：1月, 2月, 3月, ...
+
+### 10. 大量重复关键字导致重复搜索（2026-07-28）
+
+**现象**：10001个关键字里"张亚仙"出现60次，搜索60次范围文件，刷屏60条日志。
+
+**根因**：`read_keywords_with_link` 没有去重，相同(keyword, link_value)组合重复搜索。
+
+**优化**：去重映射 + 搜索缓存：
+- 构建去重映射：`(keyword, link_value)` 组合只保留一个
+- **永远只搜去重后的组合**，搜索次数从10001降到629
+- 搜索结果缓存：相同关键字（不同关联值）只搜一次范围文件，命中行复用
+- 逐行模式：在去重搜索结果上**查表映射**，不额外搜索
+
+### 11. 电话号码格式差异导致匹配失败（2026-07-28）
+
+**现象**：阈值1.0时电话号一条都没比对上。
+
+**诊断**：电话号纯数字走固定容错逻辑（错 ≤ max(2, 长度10%)位），完全不看threshold参数。实际问题是格式差异：一个存为"138 0013 8000"（带空格），一个存为"13800138000"（无空格），编辑距离超容错。
+
+**修复**：`link_match` 对数字内容先剥离非数字字符（空格、横线、`+86`前缀等），再比较。剥离后精确相等优先，包含关系次之，再编辑距离容错。电话号码格式差异不再导致匹配失败。
+
+### 12. 文件名重复导致 `for attr` 循环重复行（2026-07-27）
+
+**现象**：轻量读取器 `read_range_lightweight` 解析 workbook.xml 的 sheet 属性时，`for attr` 循环写了两遍，属性值被覆盖。
+
+**修复**：删除重复行。
+
+### 13. 时间戳计算错误 `format!("{}|{}|{}|{}", a, b, c)`（2026-07-28）
+
+**现象**：`count_keywords` 函数中 `format!` 有4个占位符但只有3个参数，编译报错。
+
+**修复**：删掉多余的占位符。
+
+### 14. JS文件写入null字节（2026-07-26）
+
+**现象**：Edit工具写入 `main.js` 时，`r.path + ' ' + r.sheet_name` 里的空格变成了null字节，JS语法损坏。
+
+**诊断**：grep报告"binary file matches"，发现唯一的null字节在字符串字面量里。
+
+**修复**：用PowerShell将null字节替换为 `/`（工作表名不能含 `/`，作为分组键分隔符最安全，且 `/` 只占1字节与null同宽无需改文件长度）。
+
+### 15. 定义返回类型忘记更新（2026-07-27）
+
+**现象**：`read_range_lightweight` 内部返回 `Vec<(sheet_name, Vec<String>)>`，但函数签名还是 `Result<Vec<String>, String>`，编译报错"expected Vec<String> found Vec<(String, Vec<String>)>"。
+
+**修复**：更新函数签名为 `Result<Vec<(String, Vec<String>)>, String>`。
+
+### 16. `#[derive(Default)]` 缺失（2026-07-26）
+
+**现象**：给 `ExcelSearchResult` 新增 `headers` 字段后，多个构造点编译报错"missing field `headers`"。
+
+**修复**：给 `ExcelSearchResult` 加 `#[derive(Default)]`，`headers` 用 `#[serde(default)]` 默认空Vec，所有构造点补 `headers: Vec::new()` 或 `headers: sheet.headers.clone()`。
+
+### 17. `count_index` 参数数量不匹配（2026-07-28）
+
+**现象**：批量搜索判断模式走 `count_index` 时，SQL参数 `?1`/`?2` 与 col_name 参数 `?3...` 混用，rusqlite报错"Wrong number of parameters passed to query. Got 3, needed 2"。
+
+**修复**：统一用 `?N` 位置占位符，`?1=keyword, ?2=limit, ?3..?3+M=col_names, ?3+M..=sheet_patterns`，`params_vec` 追加顺序对应。
+
+### 18. `i64::MAX` 作为 `LIMIT` 值（2026-07-24）
+
+**现象**：`max_results=0` 时 `LIMIT i64::MAX`，SQLite 处理 `LIMIT 9223372036854775807` 正常但无实际意义。
+
+**背景**：`max_results=0` 意为"不限"，`search_exact_duckdb` 将其映射为 `i64::MAX`。聚合统计模式需要全部匹配行，传 `max_results=0` 使用此逻辑。
+
+### 19. WAL模式文件未合并（2026-07-24）
+
+**现象**：`build_index` 写入大量数据后，`-wal` 文件可能很大，后续读取需扫描WAL，影响性能。
+
+**修复**：`build_index`/`update_index` 结束后执行 `PRAGMA wal_checkpoint(TRUNCATE)`，将WAL合并到主库。搜索连接不加WAL（只读，继承已持久化的WAL模式）。
+
+### 20. 复合索引缺失导致 `diag_search_columns_duckdb` 测试失败（2026-07-24）
+
+**现象**：诊断测试 `diag_search_columns_duckdb` 手动建索引，缺 `idx_cells_file_sheet_row` 复合索引，搜索慢但不影响测试通过（测试只查少量数据）。
+
+**修复**：`init_schema` 加复合索引后，`ensure_indexes` 在每次搜索连接上幂等补建，自动迁移旧索引库。
+
+### 21. 索引库放在搜索目录下（2026-07-27）
+
+**现象**：索引库 `.file_searcher_index.db` 放在第一个搜索目录下，用户搜 `D:\测试2\测试3` 时库却建在 `D:\测试2`，位置不可预期、污染搜索目录、清理困难。
+
+**修复**：新增 `resolve_index_db_path` 函数，库改放到应用AppData目录：`%LOCALAPPDATA%/<bundle>/index/index-<hash>.db`。`<hash>` 是搜索目录集合（排序后）的哈希，相同目录集合复用，不同集合各自独立。同时写 `index-<hash>.txt` 元信息记录对应的搜索目录，方便排查。
+
+**遗留**：旧散落在搜索目录的索引库需手动清理。

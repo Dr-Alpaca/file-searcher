@@ -9,6 +9,7 @@
 use std::io::{BufReader, Read};
 use quick_xml::events::Event;
 use quick_xml::Reader;
+
 /// 列字母转 0-based 索引（A=0, B=1, ..., Z=25, AA=26）
 fn col_letter_to_idx(letters: &str) -> Option<usize> {
     let mut idx: usize = 0;
@@ -25,6 +26,7 @@ fn col_letter_to_idx(letters: &str) -> Option<usize> {
 }
 
 /// 从单元格引用（如 "G9"、"AA12"）解析出 (row_1based, col_0based)
+/// 用于快速定位 sheet XML 中的单元格位置，不依赖 calamine 的 Range 对象
 fn parse_cell_ref(cell_ref: &str) -> Option<(usize, usize)> {
     let mut col_part = String::new();
     let mut row_part = String::new();

@@ -1628,11 +1628,14 @@ pub struct AggregationResult {
 }
 
 /// 解析字段列表（逗号/分号分隔，支持全角）
+/// 解析用户输入的字段列表（逗号/分号分隔，支持全角），返回去空字符串数组
+/// 用于聚合统计中的求和字段、去重字段、合计字段的输入解析
 pub fn parse_field_list(fields: &str) -> Vec<String> {
     let raw = fields.trim();
     if raw.is_empty() {
         return Vec::new();
     }
+    // 归一化分隔符：全角逗号、全角分号、英文分号 -> 英文逗号
     let normalized = raw.replace('，', ",").replace('；', ",").replace(';', ",");
     normalized.split(',')
         .map(|t| t.trim().to_string())
@@ -1767,7 +1770,11 @@ pub fn parse_number(s: &str) -> Option<f64> {
     cleaned.parse::<f64>().ok()
 }
 
-/// 对一组匹配行执行聚合统计
+/// 对一组匹配行执行聚合统计：求和、去重种类统计、合计。
+/// 这是 calamine 和 SQLite 索引两条路径的公共聚合函数，两者都先获取匹配行再调此函数。
+/// sum_fields：对每个字段累加数值（parse_number 解析非数值则跳过）
+/// distinct_fields：对每个字段统计去重后的种类数
+/// total_fields：选定的求和字段子集，把它们的和再相加
 pub fn aggregate_matched(
     matched: &[ExcelSearchResult],
     keyword: &str,

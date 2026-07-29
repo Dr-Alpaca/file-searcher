@@ -123,6 +123,10 @@ fn init_schema(conn: &rusqlite::Connection) -> Result<(), String> {
 /// 旧版本索引库没有 (file_path, sheet_name, row_number) 复合索引，
 /// 搜索 JOIN 会退化为"每个匹配行扫描整张工作表"的嵌套扫描，极慢（可达数百秒）。
 /// 这里在每次搜索前幂等地补建，对已有该索引的库是空操作。
+/// 确保搜索所需的关键索引存在。
+/// 旧版本（<v1.5）的索引库没有 (file_path, sheet_name, row_number) 复合索引，
+/// 搜索 JOIN 会退化为"每个匹配行扫描整张工作表"的嵌套扫描，极慢（可达数百秒）。
+/// 这里在每次搜索连接上幂等地补建，对已有该索引的库是空操作。
 fn ensure_indexes(conn: &rusqlite::Connection) -> Result<(), String> {
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_cells_file_sheet_row ON cells(file_path, sheet_name, row_number);",
