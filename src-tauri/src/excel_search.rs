@@ -367,16 +367,26 @@ pub fn read_excel_file(path: &std::path::Path) -> Result<ExcelFile, String> {
     })
 }
 
-/// 遍历目录，读取所有 Excel 文件
-/// 从多个目录中读取所有 Excel 文件（串行读取）
+/// 遍历目录或读取指定文件，返回所有 Excel 文件数据
+/// 从多个路径中读取所有 Excel 文件（串行读取）
+/// 路径可以是目录（WalkDir 遍历）或单个文件（直接读）
 /// max_depth: 1=只搜根目录本身，2=进一层子文件夹，0=不限（用 usize::MAX）
 pub fn read_all_excel_files(root_dirs: &[String], max_depth: usize) -> Result<Vec<ExcelFile>, String> {
     use walkdir::WalkDir;
     let depth = if max_depth == 0 { usize::MAX } else { max_depth };
 
-    // 第一步：收集所有目录中的 Excel 文件路径（串行，IO轻）
+    // 第一步：收集所有 Excel 文件路径（串行，IO轻）
     let mut all_paths = Vec::new();
     for root_dir in root_dirs {
+        let p = std::path::Path::new(root_dir);
+        // 如果是文件，直接加入（支持"指定文件"而非目录）
+        if p.is_file() {
+            if is_excel_file(p) {
+                all_paths.push(p.to_path_buf());
+            }
+            continue;
+        }
+        // 是目录，WalkDir 遍历
         for entry in WalkDir::new(root_dir)
             .max_depth(depth)
             .follow_links(false)

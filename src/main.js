@@ -1082,7 +1082,7 @@ setupListeners();
 setTimeout(() => { try { guide.start(); } catch (e) { console.error('引导模式初始化失败:', e); } }, 50);
 
 statusText.textContent = '就绪 - 输入关键字搜索 Excel';
-console.log('Flash Searcher v1.8 已加载');
+console.log('Flash Searcher v2.1 已加载');
 
 // ============================================================
 // 引导式提问界面
@@ -1192,9 +1192,11 @@ var guide = {
 
   runSearch() {
     const a = this.answers;
+    // 搜索路径：填了指定文件就用文件，否则用目录
+    const searchPath = a.searchFile?.trim() || a.searchDir;
     const config = {
       keywords: a.searchType === 'single' ? [a.keyword] : [],
-      root_dirs: [a.searchDir],
+      root_dirs: [searchPath],
       enable_associative: false,
       associative_columns: '',
       case_sensitive: false,
@@ -1224,7 +1226,7 @@ var guide = {
           config.source_file = a.sourceFile;
           config.source_sheet = a.sourceSheet || '';
           config.cell_range = a.sourceRange;
-          config.search_dirs = [a.searchDir];
+          config.search_dirs = [searchPath];
           config.link_source_col = a.linkSourceCol || '';
           config.link_target_col = a.linkTargetCol || '';
           config.link_threshold = parseFloat(a.linkThreshold) || 0.5;
@@ -1295,6 +1297,7 @@ function renderGuide() {
   } else if (s.type === 'scopeInput') {
     html += '<div class="guide-row">';
     html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">📂 搜索目录</label><input type="text" id="guide-input-search-dir" placeholder="选择或输入搜索目录..." value="' + escapeHtml(guide.answers.searchDir || '') + '" /><button class="btn btn-small" id="guide-browse-dir">📁 浏览</button></div>';
+    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">📄 指定文件（可选，填了只搜该文件）</label><input type="text" id="guide-input-search-file" placeholder="指定 Excel 文件路径..." value="' + escapeHtml(guide.answers.searchFile || '') + '" /><button class="btn btn-small" id="guide-browse-file">📁 浏览</button></div>';
     html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">📋 指定表（可选）</label><input type="text" id="guide-input-search-sheets" placeholder="表名: 7月份" value="' + escapeHtml(guide.answers.searchSheets || '') + '" /></div>';
     html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">🎯 指定列（可选）</label><input type="text" id="guide-input-search-cols" placeholder="列名或字母: 姓名,A" value="' + escapeHtml(guide.answers.searchCols || '') + '" /></div>';
     html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">⏬ 搜索深度</label><input type="number" id="guide-input-depth" value="' + (guide.answers.searchDepth || '1') + '" min="0" max="20" style="width:80px;" title="1=只搜根目录，2=进一层子文件夹，0=不限" /></div>';
@@ -1317,7 +1320,11 @@ function renderGuide() {
     } else {
       html += '<div>📋 源文件：<strong>' + escapeHtml(a.sourceFile) + '</strong> · 表 <strong>' + (a.sourceSheet || '全部') + '</strong> · 范围 <strong>' + (a.sourceRange || '') + '</strong></div>';
     }
-    html += '<div>📂 搜索目录：<strong>' + escapeHtml(a.searchDir) + '</strong></div>';
+    if (a.searchFile?.trim()) {
+      html += '<div>📄 指定文件：<strong>' + escapeHtml(a.searchFile) + '</strong></div>';
+    } else {
+      html += '<div>📂 搜索目录：<strong>' + escapeHtml(a.searchDir) + '</strong></div>';
+    }
     if (a.searchSheets) html += '<div>📋 指定表：<strong>' + escapeHtml(a.searchSheets) + '</strong></div>';
     if (a.searchCols) html += '<div>🎯 指定列：<strong>' + escapeHtml(a.searchCols) + '</strong></div>';
     html += '<div>📊 模式：<strong>' + ({ presence:'判断是否出现', count:'统计出现次数', aggregate:'聚合统计', search:'普通搜索' }[a.mode] || '普通搜索') + '</strong></div>';
@@ -1448,7 +1455,7 @@ function renderGuide() {
   }
 
   if (s.type === 'scopeInput') {
-    ['searchDir', 'searchCols', 'searchSheets'].forEach(k => {
+    ['searchDir', 'searchCols', 'searchSheets', 'searchFile'].forEach(k => {
       const el = document.getElementById('guide-input-' + k.replace(/([A-Z])/g, '-$1').toLowerCase());
       if (el) el.addEventListener('input', () => { guide.answers[k] = el.value; });
     });
@@ -1461,6 +1468,16 @@ function renderGuide() {
         if (selected) {
           document.getElementById('guide-input-search-dir').value = selected;
           guide.answers.searchDir = selected;
+        }
+      });
+    }
+    const browseFileBtn = document.getElementById('guide-browse-file');
+    if (browseFileBtn) {
+      browseFileBtn.addEventListener('click', async () => {
+        const selected = await invoke('plugin:dialog|open', { options: { title: '选择 Excel 文件' } });
+        if (selected) {
+          document.getElementById('guide-input-search-file').value = selected;
+          guide.answers.searchFile = selected;
         }
       });
     }

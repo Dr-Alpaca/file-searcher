@@ -235,12 +235,27 @@ pub fn read_range_lightweight(
             Ok(f) => f,
             Err(_) => continue,
         };
-        let mut buf_reader = std::io::BufReader::new(f);
+        // 【优化】整个 sheet XML 读进内存（162MB 可接受），用字符串查找定位 start_row，
+        // 避免 quick_xml 逐 event 扫描前面所有行（G100000 要扫10万行，61秒）
+        let mut xml_str = String::new();
+        use std::io::Read;
+        let mut reader = std::io::BufReader::with_capacity(1024 * 1024, f);
+        reader.read_to_string(&mut xml_str).map_err(|e| format!("读取 sheet XML 失败: {}", e))?;
 
-        let mut xml = Reader::from_reader(buf_reader);
+        // 字符串查找定位到 start_row 附近：找 <row r="start_row"
+        let start_marker = format!("<row r=\"{}\"", start_row);
+        let scan_start = xml_str.find(&start_marker).unwrap_or(0);
+        // 只解析从 start_row 开始的部分（到 end_row + 一点余量）
+        let end_marker = format!("<row r=\"{}\"", end_row + 1);
+        let scan_end = xml_str[scan_start..].find(&end_marker)
+            .map(|pos| scan_start + pos)
+            .unwrap_or(xml_str.len());
+        let xml_slice = &xml_str[scan_start..scan_end];
+
+        let mut xml = Reader::from_str(xml_slice);
         xml.trim_text(true);
 
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(65536);
         let mut values: Vec<String> = Vec::new();
         let mut in_target_row = false;
         let mut current_col: Option<usize> = None;

@@ -141,13 +141,61 @@ fn ensure_indexes(conn: &rusqlite::Connection) -> Result<(), String> {
 
 /// 全量构建索引：扫描所有目录，解析 xlsx 文件，写入 SQLite
 /// max_depth: 1=只搜根目录，2=进一层子文件夹，0=不限
+/// 收集路径下的所有 Excel 文件（路径 + 修改时间）。
+/// 支持：root_dir 是文件 -> 直接返回该文件；是目录 -> WalkDir 遍历。
+/// 跳过 ~ 开头的临时文件和非 Excel 文件。
+fn collect_excel_paths_with_mtime(root_dir: &str, depth: usize) -> Vec<(std::path::PathBuf, u64)> {
+    use std::time::UNIX_EPOCH;
+    use walkdir::WalkDir;
+    let mut result = Vec::new();
+    let p = std::path::Path::new(root_dir);
+    // 文件：直接收集
+    if p.is_file() {
+        if excel_search::is_excel_file(p) {
+            let modified = std::fs::metadata(p)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            result.push((p.to_path_buf(), modified));
+        }
+        return result;
+    }
+    // 目录：WalkDir 遍历
+    for entry in WalkDir::new(root_dir)
+        .max_depth(depth)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.path();
+        if path.file_name().map(|n| n.to_string_lossy().starts_with('~')).unwrap_or(false) {
+            continue;
+        }
+        if !excel_search::is_excel_file(path) {
+            continue;
+        }
+        let modified = entry.metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        result.push((path.to_path_buf(), modified));
+    }
+    result
+}
+
 pub fn build_index<R: tauri::Runtime>(
     app_handle: &tauri::AppHandle<R>,
     db_path: &str,
     root_dirs: &[String],
     max_depth: usize,
 ) -> Result<IndexBuildStats, String> {
-    use walkdir::WalkDir;
     let depth = if max_depth == 0 { usize::MAX } else { max_depth };
 
     let start = std::time::Instant::now();
@@ -160,29 +208,12 @@ pub fn build_index<R: tauri::Runtime>(
     let mut files_indexed: u64 = 0;
     let mut total_cells: u64 = 0;
 
-    // 收集所有目录中的 Excel 文件路径
+    // 收集所有 Excel 文件路径（支持目录或文件路径）
     let mut all_paths = Vec::new();
     for root_dir in root_dirs {
-        for entry in WalkDir::new(root_dir)
-            .max_depth(depth)
-            .follow_links(false)
-            .into_iter()
-            .filter_map(|e| e.ok())
-        {
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            let path = entry.path();
-            if path
-                .file_name()
-                .map(|n| n.to_string_lossy().starts_with('~'))
-                .unwrap_or(false)
-            {
-                continue;
-            }
-            if excel_search::is_excel_file(path) {
-                all_paths.push(path.to_path_buf());
-            }
+        let files = collect_excel_paths_with_mtime(root_dir, depth);
+        for (p, _) in files {
+            all_paths.push(p);
         }
     }
 
@@ -240,8 +271,6 @@ pub fn update_index<R: tauri::Runtime>(
     root_dirs: &[String],
     max_depth: usize,
 ) -> Result<IndexBuildStats, String> {
-    use std::time::UNIX_EPOCH;
-    use walkdir::WalkDir;
     let depth = if max_depth == 0 { usize::MAX } else { max_depth };
 
     let start = std::time::Instant::now();
@@ -263,38 +292,13 @@ pub fn update_index<R: tauri::Runtime>(
         .filter_map(|r| r.ok())
         .collect();
 
-    // 2. 遍历磁盘，收集当前文件
+    // 2. 遍历磁盘，收集当前文件（支持目录或文件路径）
     let mut disk_files: HashMap<String, (u64, std::path::PathBuf)> = HashMap::new();
     for root_dir in root_dirs {
-        for entry in WalkDir::new(root_dir)
-            .max_depth(depth)
-            .follow_links(false)
-            .into_iter()
-            .filter_map(|e| e.ok())
-        {
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            let path = entry.path();
+        let files = collect_excel_paths_with_mtime(root_dir, depth);
+        for (path, modified) in files {
             let path_str = path.to_string_lossy().to_string();
-            if path
-                .file_name()
-                .map(|n| n.to_string_lossy().starts_with('~'))
-                .unwrap_or(false)
-            {
-                continue;
-            }
-            if !excel_search::is_excel_file(path) {
-                continue;
-            }
-            let modified = entry
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            disk_files.insert(path_str, (modified, path.to_path_buf()));
+            disk_files.insert(path_str, (modified, path));
         }
     }
 
@@ -460,8 +464,6 @@ fn remove_file_from_index(conn: &rusqlite::Connection, file_path: &str) -> Resul
 
 /// 检查索引状态：对比磁盘文件和索引记录
 pub fn check_index_status(db_path: &str, root_dirs: &[String], max_depth: usize) -> Result<IndexStatus, String> {
-    use std::time::UNIX_EPOCH;
-    use walkdir::WalkDir;
     let depth = if max_depth == 0 { usize::MAX } else { max_depth };
 
     if !index_exists(db_path) {
@@ -496,30 +498,12 @@ pub fn check_index_status(db_path: &str, root_dirs: &[String], max_depth: usize)
 
     let total_files_indexed = indexed.len() as u64;
 
-    // 2. 遍历磁盘
+    // 2. 遍历磁盘（支持目录或文件路径）
     let mut disk_files: HashMap<String, u64> = HashMap::new();
     for root_dir in root_dirs {
-        for entry in WalkDir::new(root_dir)
-            .max_depth(depth)
-            .follow_links(false)
-            .into_iter()
-            .filter_map(|e| e.ok())
-        {
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            let path = entry.path();
-            if !excel_search::is_excel_file(path) {
-                continue;
-            }
+        let files = collect_excel_paths_with_mtime(root_dir, depth);
+        for (path, modified) in files {
             let path_str = path.to_string_lossy().to_string();
-            let modified = entry
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
             disk_files.insert(path_str, modified);
         }
     }
@@ -1223,7 +1207,9 @@ pub fn count_index(
     Ok(results)
 }
 
-/// 判断每个关键字是否在索引中出现（次数>0为"是"），重用 count_index
+/// 判断每个关键字是否在索引中出现（次数>0为"是"）。
+/// 【优化】判断模式只需"有没有"，不需要计数。用 EXISTS 子查询，找到第一个匹配即停，
+/// 比 count_index 的 COUNT(DISTINCT ...) JOIN 快很多（不用算所有匹配行）。
 pub fn presence_index(
     db_path: &str,
     keywords: &[String],
@@ -1231,11 +1217,105 @@ pub fn presence_index(
     search_columns: &str,
     search_sheets: &str,
 ) -> Result<Vec<crate::excel_search::KeywordPresence>, String> {
-    let counts = count_index(db_path, keywords, case_sensitive, search_columns, search_sheets)?;
-    Ok(counts.into_iter().map(|c| crate::excel_search::KeywordPresence {
-        keyword: c.keyword,
-        present: if c.count > 0 { "是".to_string() } else { "否".to_string() },
-    }).collect())
+    let conn = rusqlite::Connection::open(db_path)
+        .map_err(|e| format!("无法打开数据库: {}", e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let _ = ensure_indexes(&conn);
+
+    // 解析列过滤（同 count_index）
+    let mut col_indices: Vec<i32> = Vec::new();
+    let mut col_names_raw: Vec<String> = Vec::new();
+    let raw = search_columns.trim();
+    if !raw.is_empty() {
+        let normalized = raw.replace('，', ",").replace('；', ",").replace(';', ",");
+        for token in normalized.split(',') {
+            let t = token.trim();
+            if t.is_empty() { continue; }
+            if let Some(idx) = crate::excel_search::column_letter_to_index(t) {
+                col_indices.push(idx as i32);
+            } else {
+                col_names_raw.push(t.to_string());
+            }
+        }
+        if !col_names_raw.is_empty() {
+            for name in &col_names_raw {
+                let mut st = conn.prepare(
+                    "SELECT DISTINCT col_index FROM cells WHERE lower(col_name) = ?1"
+                ).map_err(|e| format!("准备查询失败: {}", e))?;
+                let rows: Vec<i32> = st.query_map(
+                    rusqlite::params![name.to_lowercase()],
+                    |row| row.get::<_, i32>(0),
+                ).map_err(|e| format!("查询失败: {}", e))?
+                .filter_map(|r| r.ok()).collect();
+                col_indices.extend(rows);
+            }
+        }
+    }
+
+    let sheet_patterns: Vec<String> = {
+        let raw = search_sheets.trim();
+        if raw.is_empty() { Vec::new() }
+        else {
+            let n = raw.replace('，', ",").replace('；', ",").replace(';', ",");
+            n.split(',').map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).collect()
+        }
+    };
+
+    let mut extra_where = String::new();
+    let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+    let m = col_names_raw.len();
+    if !raw.is_empty() {
+        let mut col_cond = String::new();
+        if !col_indices.is_empty() {
+            let idxs: Vec<String> = col_indices.iter().map(|i| i.to_string()).collect();
+            col_cond.push_str(&format!("c.col_index IN ({})", idxs.join(",")));
+        }
+        if !col_names_raw.is_empty() {
+            if !col_cond.is_empty() { col_cond.push_str(" OR "); }
+            let ph: Vec<String> = col_names_raw.iter().enumerate()
+                .map(|(i, _)| format!("?{}", i + 1)).collect();
+            col_cond.push_str(&format!("lower(c.col_name) IN ({})", ph.join(",")));
+            for n in &col_names_raw { params_vec.push(Box::new(n.to_lowercase())); }
+        }
+        if !col_cond.is_empty() { extra_where = format!(" AND ({})", col_cond); }
+    }
+    if !sheet_patterns.is_empty() {
+        let ph: Vec<String> = sheet_patterns.iter().enumerate()
+            .map(|(i, _)| format!("?{}", i + 1 + m)).collect();
+        let cond: Vec<String> = ph.iter()
+            .map(|p| format!("lower(c.sheet_name) LIKE '%' || {} || '%'", p)).collect();
+        extra_where.push_str(&format!(" AND ({})", cond.join(" OR ")));
+        for s in &sheet_patterns { params_vec.push(Box::new(s.clone())); }
+    }
+
+    // 诊断：cells 表行数
+    let cell_count: i64 = conn.query_row("SELECT COUNT(*) FROM cells", [], |r| r.get(0)).unwrap_or(0);
+    eprintln!("[presence_index] cells 表 {} 行, 关键字 {} 个", cell_count, keywords.len());
+
+    // 对每个关键字执行 EXISTS 查询。注意：LIKE '%keyword%' 前导通配符不能走索引，
+    // 每次都是全表扫描。对少量关键字（<1000）可接受，大量关键字建议用 FTS5。
+    let mut results = Vec::new();
+    let t_total = std::time::Instant::now();
+    for kw in keywords {
+        // EXISTS 找到第一个匹配即停，比 COUNT 快
+        let match_cond = if case_sensitive {
+            "c.col_value LIKE '%' || ?1 || '%'"
+        } else {
+            "lower(c.col_value) LIKE '%' || lower(?1) || '%'"
+        };
+        let sql = format!("SELECT 1 FROM cells c WHERE {} {} LIMIT 1", match_cond, extra_where);
+        let mut stmt = conn.prepare(&sql).map_err(|e| format!("准备语句失败: {}", e))?;
+        let mut all_params: Vec<&dyn rusqlite::ToSql> = vec![&kw as &dyn rusqlite::ToSql];
+        for p in &params_vec { all_params.push(p.as_ref()); }
+        let exists = stmt.exists(all_params.as_slice()).unwrap_or(false);
+        results.push(crate::excel_search::KeywordPresence {
+            keyword: kw.clone(),
+            present: if exists { "是".to_string() } else { "否".to_string() },
+        });
+    }
+    eprintln!("[presence_index] 总耗时 {}ms (平均每关键字 {}ms)",
+        t_total.elapsed().as_millis(), t_total.elapsed().as_millis() / (keywords.len() as u128).max(1));
+    Ok(results)
 }
 
 /// 清除索引（删除数据库文件）

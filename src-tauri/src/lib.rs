@@ -1032,18 +1032,34 @@ fn batch_search_excel(
 
     // 确定索引数据库路径（按搜索目录哈希定位到 AppData）
     let db_path = resolve_index_db_path(&app_handle, &config.search_dirs);
-    let use_index = config.use_index && !db_path.is_empty() && sqlite_index::index_exists(&db_path);
+    // 索引不存在时自动构建（指定文件/新目录首次搜索都会触发）
+    let mut use_index = config.use_index && !db_path.is_empty();
+    let t_setup = std::time::Instant::now();
+    if use_index && !sqlite_index::index_exists(&db_path) {
+        let _ = app_handle.emit("excel-progress", excel_search::ExcelSearchProgress {
+            current_file: String::new(), files_scanned: 0,
+            stage: "首次搜索，正在构建搜索索引（仅此一次，之后会很快）...".into(),
+        });
+        if sqlite_index::build_index(&app_handle, &db_path, &config.search_dirs, config.search_depth).is_err() {
+            use_index = false; // 构建失败，回退 calamine
+        }
+        eprintln!("[batch] build_index 耗时 {}ms", t_setup.elapsed().as_millis());
+    }
     // 确保索引最新（增量更新，不阻塞返回）
     if use_index {
+        let t_upd = std::time::Instant::now();
         let _ = sqlite_index::update_index(&app_handle, &db_path, &config.search_dirs, config.search_depth);
+        eprintln!("[batch] update_index 耗时 {}ms", t_upd.elapsed().as_millis());
     }
 
     // ---- 读取关键字 + 关联值，构建去重映射 ----
     // kw_link：源文件每行一个 (关键字, 关联值)，完整保留（用于逐行模式展开）
+    let t_kw = std::time::Instant::now();
     let kw_link = excel_search::read_keywords_with_link(
         &config.source_file, &config.source_sheet, &config.cell_range,
         &config.link_source_col,
     )?;
+    eprintln!("[batch] read_keywords 耗时 {}ms (读到 {} 个)", t_kw.elapsed().as_millis(), kw_link.len());
     // dedup_kw_link：去重后的列表，相同 (关键字,关联值) 只留一个。系统永远只搜这个，避免重复搜索
     let mut dedup_kw_link: Vec<(String, String)> = Vec::new();
     let mut dedup_seen = std::collections::HashSet::new();
@@ -1053,6 +1069,7 @@ fn batch_search_excel(
         }
     }
     let dedup_count = kw_link.len() - dedup_kw_link.len();
+    eprintln!("[batch] 源关键字 {} 个, 去重后 {} 个 (重复 {})", kw_link.len(), dedup_kw_link.len(), dedup_count);
     // keywords：去重列表的关键字部分，给 count_index / count_keywords 用
     let keywords: Vec<String> = dedup_kw_link.iter().map(|(k, _)| k.clone()).collect();
     // link_active：源关联列 + 范围关联列都填了才启用关联校验
@@ -1126,48 +1143,60 @@ fn batch_search_excel(
     let is_presence = config.enable_presence;
     let is_count = config.enable_count;
     if is_presence || is_count {
-        const INDEX_KW_THRESHOLD: usize = 5000;  // 超过此数走 calamine（LIKE 全扫退化）
-        let use_index_join = use_index && !link_active && keywords.len() <= INDEX_KW_THRESHOLD;
+        // 阈值放宽：SQLite 的 LIKE 全表扫描（C 实现）比 calamine 的 Rust contains 快，
+    // 10000+ 关键字也走索引 JOIN。仅当无索引或关联校验时才走 calamine。
+    const INDEX_KW_THRESHOLD: usize = 200000;
+    let use_index_join = use_index && !link_active && keywords.len() <= INDEX_KW_THRESHOLD;
         eprintln!("[presence/count] use_index={} link_active={} kw={} -> 路径A={}/B={} C兜底",
             use_index, link_active, keywords.len(),
             use_index_join, use_index && link_active);
 
-        // ---- 路径 A：索引批量 JOIN（无关联校验，关键字适中）----
-        // 一次 SQL 查完所有关键字的计数，最快路径
+        // ---- 路径 A：索引批量查询（无关联校验，关键字适中）----
+        // 判断模式用 presence_index（EXISTS 找到即停，快）；统计模式用 count_index（需计数）
         if use_index_join {
-            let counts = sqlite_index::count_index(
-                &db_path, &keywords, config.case_sensitive,
-                &config.search_columns, &config.search_sheets,
-            ).unwrap_or_default();
+            let t_sql = std::time::Instant::now();
+            if is_presence {
+                // 判断模式：EXISTS 快速判断
+                let mut presence = sqlite_index::presence_index(
+                    &db_path, &keywords, config.case_sensitive,
+                    &config.search_columns, &config.search_sheets,
+                ).unwrap_or_default();
+                eprintln!("[batch] presence_index SQL 耗时 {}ms (关键字 {} 个)", t_sql.elapsed().as_millis(), keywords.len());
+                if !config.dedup_keywords {
+                    let map: std::collections::HashMap<&str, &str> = presence.iter()
+                        .map(|p| (p.keyword.as_str(), p.present.as_str())).collect();
+                    presence = kw_link.iter().map(|(kw, _)| {
+                        let present = map.get(kw.as_str()).copied().unwrap_or("否");
+                        excel_search::KeywordPresence { keyword: kw.clone(), present: present.to_string() }
+                    }).collect();
+                }
                 let elapsed = start.elapsed().as_millis() as u64;
                 let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
                     files_scanned: 0, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
                 });
-                return if is_presence {
-                    let mut presence: Vec<excel_search::KeywordPresence> = counts.iter().map(|c| excel_search::KeywordPresence {
-                        keyword: c.keyword.clone(),
-                        present: if c.count > 0 { "是".to_string() } else { "否".to_string() },
+                return Ok(serde_json::json!({ "presence_mode": true, "presence": presence, "stats": { "elapsed_ms": elapsed } }));
+            } else {
+                // 统计模式：需要计数
+                let mut counts = sqlite_index::count_index(
+                    &db_path, &keywords, config.case_sensitive,
+                    &config.search_columns, &config.search_sheets,
+                ).unwrap_or_default();
+                eprintln!("[batch] count_index SQL 耗时 {}ms (关键字 {} 个)", t_sql.elapsed().as_millis(), keywords.len());
+                if !config.dedup_keywords {
+                    let map: std::collections::HashMap<&str, u64> = counts.iter()
+                        .map(|c| (c.keyword.as_str(), c.count)).collect();
+                    counts = kw_link.iter().map(|(kw, _)| {
+                        let cnt = map.get(kw.as_str()).copied().unwrap_or(0);
+                        excel_search::KeywordCount { keyword: kw.clone(), count: cnt }
                     }).collect();
-                    if !config.dedup_keywords {
-                        let map: std::collections::HashMap<&str, &str> = presence.iter().map(|p| (p.keyword.as_str(), p.present.as_str())).collect();
-                        presence = kw_link.iter().map(|(kw, _)| {
-                            let present = map.get(kw.as_str()).copied().unwrap_or("否");
-                            excel_search::KeywordPresence { keyword: kw.clone(), present: present.to_string() }
-                        }).collect();
-                    }
-                    Ok(serde_json::json!({ "presence_mode": true, "presence": presence, "stats": { "elapsed_ms": elapsed } }))
-                } else {
-                    let mut counts = counts;
-                    if !config.dedup_keywords {
-                        let map: std::collections::HashMap<&str, u64> = counts.iter().map(|c| (c.keyword.as_str(), c.count)).collect();
-                        counts = kw_link.iter().map(|(kw, _)| {
-                            let cnt = map.get(kw.as_str()).copied().unwrap_or(0);
-                            excel_search::KeywordCount { keyword: kw.clone(), count: cnt }
-                        }).collect();
-                    }
-                    Ok(serde_json::json!({ "count_mode": true, "counts": counts, "stats": { "elapsed_ms": elapsed } }))
-                };
+                }
+                let elapsed = start.elapsed().as_millis() as u64;
+                let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
+                    files_scanned: 0, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
+                });
+                return Ok(serde_json::json!({ "count_mode": true, "counts": counts, "stats": { "elapsed_ms": elapsed } }));
             }
+        }
 
             // ---- 路径 B：有索引 + 关联校验，逐个取行 + link_match ----
             // 关联校验需要行数据做 link_match，无法用纯 COUNT JOIN，必须逐个 search_exact_index 取行
