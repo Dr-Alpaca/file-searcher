@@ -43,10 +43,12 @@ const inputTotalFields = document.getElementById('input-total-fields');
 const selSummaryMode = document.getElementById('sel-summary-mode');
 
 // --- 模式切换 ---
+const tabGuide = document.getElementById('tab-guide');
+const tabAdvanced = document.getElementById('tab-advanced');
 const tabText = document.getElementById('tab-text');
-const tabExcel = document.getElementById('tab-excel');
-const panelText = document.getElementById('search-panel-text');
+const guidePanel = document.getElementById('guide-panel');
 const panelExcel = document.getElementById('search-panel-excel');
+const panelText = document.getElementById('search-panel-text');
 
 // --- 批量搜索 ---
 const inputSourceFile = document.getElementById('input-source-file');
@@ -174,18 +176,28 @@ btnClearIndex.addEventListener('click', async () => {
 // 第四部分：模式切换
 // ============================================================
 
-tabExcel.addEventListener('click', () => {
+tabGuide.addEventListener('click', () => {
   currentMode = 'excel';
-  tabExcel.classList.add('active');
+  tabGuide.classList.add('active');
+  tabAdvanced.classList.remove('active');
   tabText.classList.remove('active');
-  // 默认显示引导模式（如果引导面板隐藏则显示高级面板）
-  const guidePanel = document.getElementById('guide-panel');
-  if (guidePanel.style.display !== 'none') {
-    guidePanel.style.display = 'block';
-    panelExcel.style.display = 'none';
-  } else {
-    panelExcel.style.display = 'block';
-  }
+  guidePanel.style.display = 'block';
+  panelExcel.style.display = 'none';
+  panelText.style.display = 'none';
+  document.getElementById('results-panel').dataset.mode = 'excel';
+  statusText.textContent = '引导模式 - 按步骤完成搜索';
+  statusStats.textContent = '';
+  renderGuide();
+  updateGuideNav();
+});
+
+tabAdvanced.addEventListener('click', () => {
+  currentMode = 'excel';
+  tabAdvanced.classList.add('active');
+  tabGuide.classList.remove('active');
+  tabText.classList.remove('active');
+  guidePanel.style.display = 'none';
+  panelExcel.style.display = 'block';
   panelText.style.display = 'none';
   document.getElementById('results-panel').dataset.mode = 'excel';
   statusText.textContent = '就绪 - 输入关键字搜索 Excel';
@@ -195,10 +207,11 @@ tabExcel.addEventListener('click', () => {
 tabText.addEventListener('click', () => {
   currentMode = 'text';
   tabText.classList.add('active');
-  tabExcel.classList.remove('active');
-  panelText.style.display = 'block';
+  tabGuide.classList.remove('active');
+  tabAdvanced.classList.remove('active');
+  guidePanel.style.display = 'none';
   panelExcel.style.display = 'none';
-  document.getElementById('guide-panel').style.display = 'none';
+  panelText.style.display = 'block';
   document.getElementById('results-panel').dataset.mode = 'text';
   statusText.textContent = '就绪 - 输入关键字开始搜索';
   statusStats.textContent = '';
@@ -1062,25 +1075,7 @@ setupListeners();
 // ============================================================
 
 // 默认显示引导模式（延迟一帧确保 DOM 就绪）
-setTimeout(() => {
-  try {
-    const btnGuide = document.getElementById('btn-guide-mode');
-    if (btnGuide) {
-      btnGuide.textContent = '📋 高级模式';
-      guide.start();
-    } else {
-      console.warn('btn-guide-mode 不存在，使用高级模式');
-      document.getElementById('guide-panel').style.display = 'none';
-      document.getElementById('search-panel-excel').style.display = 'block';
-    }
-  } catch (e) {
-    console.error('引导模式初始化失败:', e);
-    const gp = document.getElementById('guide-panel');
-    const ep = document.getElementById('search-panel-excel');
-    if (gp) gp.style.display = 'none';
-    if (ep) ep.style.display = 'block';
-  }
-}, 100);
+setTimeout(() => { try { guide.start(); } catch (e) { console.error('引导模式初始化失败:', e); } }, 50);
 
 statusText.textContent = '就绪 - 输入关键字搜索 Excel';
 console.log('Flash Searcher v1.8 已加载');
@@ -1520,28 +1515,12 @@ function updateGuideNav() {
   resetBtn.style.visibility = (guide.step > 0 && !isResults) ? 'visible' : 'hidden';
   nextBtn.style.display = isResults ? 'none' : '';
   nextBtn.textContent = isConfirm ? '🚀 开始搜索' : '下一步 ➡';
-  skipBtn.style.visibility = (s.type === 'linkInput' || s.type === 'scopeInput') ? 'visible' : 'hidden';
+  skipBtn.style.visibility = 'visible';
   skipBtn.textContent = '跳过';
   skipBtn.onclick = () => guide.skip();
 }
 
 // 引导模式切换
-document.getElementById('btn-guide-mode').addEventListener('click', () => {
-  const guidePanel = document.getElementById('guide-panel');
-  const excelPanel = document.getElementById('search-panel-excel');
-  if (guidePanel.style.display !== 'none') {
-    guidePanel.style.display = 'none';
-    excelPanel.style.display = 'block';
-    document.getElementById('btn-guide-mode').textContent = '🧭 引导模式';
-    return;
-  }
-  guidePanel.style.display = 'block';
-  excelPanel.style.display = 'none';
-  document.getElementById('btn-guide-mode').textContent = '📋 高级模式';
-  // 不重置 step，保留在当前位置
-  renderGuide();
-  updateGuideNav();
-});
 
 // 上一步/下一步/重新开始
 document.getElementById('guide-prev').addEventListener('click', () => guide.prev());
