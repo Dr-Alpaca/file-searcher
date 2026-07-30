@@ -1045,7 +1045,16 @@ pub fn search_associative_index(
     Ok(all_assoc_results)
 }
 
-/// 统计模式：对每个关键字统计它在搜索范围内出现的行数（一行只计1次）
+/// 统计模式：对每个关键字统计它在搜索范围内出现的行数（一行只计1次）。
+///
+/// 【批量 JOIN 优化】把关键字写入临时表 _count_keys，一次 INNER JOIN 查完所有关键字，
+/// 避免 N 次独立查询。COUNT(DISTINCT file_path||sheet||row) GROUP BY keyword 一次出结果。
+/// 临时表用完自动 DROP。
+///
+/// 【性能】对少量关键字（≤5000）+ 已建索引，比 calamine 快一个数量级。
+/// 海量关键字时 LIKE 无法走索引，反而慢，应走 calamine count_keywords。
+///
+/// 【返回】每个关键字一个 KeywordCount。未命中的关键字（JOIN INNER 不返回）补 count=0。
 pub fn count_index(
     db_path: &str,
     keywords: &[String],

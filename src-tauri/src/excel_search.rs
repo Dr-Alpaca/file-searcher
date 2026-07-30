@@ -436,6 +436,15 @@ pub fn column_letter_to_index(letter: &str) -> Option<usize> {
 /// - 若是列字母（如 G），取该表 headers 的第 7 个表头名
 /// - 若是列名，大小写不敏感匹配 headers
 /// 返回 None 表示无法解析（该表无此列）。
+/// 把用户输入的关联列（列字母如"G"或列名如"联系电话"）解析成命中行表头里实际可用的键名。
+///
+/// 【为什么需要这个函数】row_data 是 HashMap<表头名, 值>，键是"联系电话"而非"G"。
+/// 用户填的 link_target_col 可能是列字母，直接 .get("G") 会取不到值（返回空）。
+/// 所以要先转成表头名再查。
+///
+/// - 若是列字母（如 G），取该表 headers 的第 7 个表头名
+/// - 若是列名，大小写不敏感匹配 headers
+/// 返回 None 表示无法解析（该表无此列）。
 pub fn resolve_link_col_key(link_col: &str, headers: &[String]) -> Option<String> {
     let t = link_col.trim();
     if t.is_empty() {
@@ -1400,9 +1409,14 @@ pub fn read_cells_from_range(
 }
 
 /// 读取源文件关键字及其同行的关联值（配对）。
+///
 /// 关键字在 cell_range（如 G9:G11），关联值在 link_col 列、同行。
 /// link_col 为列名（如"住院号"）或列字母（如"D"），按 sheet 的表头解析列位置。
 /// 返回 [(keyword, link_value)]，link_col 为空时 link_value 返回空串。
+///
+/// 【注意】此函数返回完整列表（每行一个），不做去重。
+/// 去重在 lib.rs 的 batch_search_excel 里做（dedup_kw_link），
+/// 这样逐行模式才能用 kw_link 展开回完整列表。
 pub fn read_keywords_with_link(
     file_path: &str,
     sheet_name: &str,
@@ -1650,6 +1664,13 @@ pub fn parse_field_list(fields: &str) -> Vec<String> {
 /// - 其他（含中文地址等）：最长公共子串长度 ≥ 较短串的 threshold（默认0.5）算相似
 /// - 精确相等 / 包含关系 优先通过
 /// 大小写不敏感、去首尾空格。
+/// 判断两个值是否"关联匹配"，按内容自动选策略：
+/// - 纯数字串（电话号、身份证号等）：编辑距离容错，错的位数 ≤ max(2, 长度×10%) 算相似
+///   比对前先剥离非数字字符（空格、横线、+86 前缀等），避免格式差异误判
+/// - 其他（含中文地址等）：最长公共子串长度 ≥ 较短串的 threshold（默认 0.5）算相似
+/// - 精确相等 / 包含关系（短串是长串子串）优先通过，不论上述策略
+/// 大小写不敏感、去首尾空格。
+/// 注意：threshold 只影响地址类（公共子串占比），电话号固定容错不受此值影响。
 pub fn link_match(source_val: &str, target_val: &str, threshold: f64) -> bool {
     let s = source_val.trim().to_lowercase();
     let t = target_val.trim().to_lowercase();

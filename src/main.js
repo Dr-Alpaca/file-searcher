@@ -187,6 +187,10 @@ tabGuide.addEventListener('click', () => {
   document.getElementById('results-panel').dataset.mode = 'excel';
   statusText.textContent = '引导模式 - 按步骤完成搜索';
   statusStats.textContent = '';
+  // 若已有搜索结果，停在结果步骤（结果不消失）
+  if (guide.answers._results && guide.answers._results.data) {
+    guide.step = guide.steps.length - 1; // results 步骤
+  }
   renderGuide();
   updateGuideNav();
 });
@@ -1083,8 +1087,19 @@ console.log('Flash Searcher v1.8 已加载');
 // ============================================================
 // 引导式提问界面
 // ============================================================
-
-// 用 var 提升作用域，确保事件监听器能访问
+// 引导式提问界面
+// ============================================================
+// guide 对象管理 7 步问答流程：
+//   step    - 当前步骤索引
+//   answers - 用户答案（key=步骤key, value=答案）。特殊键：
+//              _results        - 搜索结果 {loading, error, data}
+//              _summaryMode   - 普通搜索的汇总方式 'merged'/'original'
+//              _dedupKeywords - 是否去重（true=只显示去重结果，false=逐行展开）
+//   steps   - 步骤定义，每步有 condition() 控制是否显示（条件分支）
+//
+// 【流程】start()->填步骤->next()->条件跳转->confirm->runSearch()->results步骤显示结果
+// 【条件保留】切换标签页再回来，step 和 answers 都保留，不重置
+// 【搜索】runSearch() 调 search_excel/batch_search_excel，结果存 _results，渲染到 results 步骤
 var guide = {
   step: 0,
   answers: {},
@@ -1213,7 +1228,7 @@ var guide = {
           config.link_source_col = a.linkSourceCol || '';
           config.link_target_col = a.linkTargetCol || '';
           config.link_threshold = parseFloat(a.linkThreshold) || 0.5;
-          config.dedup_keywords = true;
+          config.dedup_keywords = guide.answers._dedupKeywords === true;
           data = await invoke('batch_search_excel', { config });
         } else {
           data = await invoke('search_excel', { config });
@@ -1307,8 +1322,8 @@ function renderGuide() {
     if (a.searchCols) html += '<div>🎯 指定列：<strong>' + escapeHtml(a.searchCols) + '</strong></div>';
     html += '<div>📊 模式：<strong>' + ({ presence:'判断是否出现', count:'统计出现次数', aggregate:'聚合统计', search:'普通搜索' }[a.mode] || '普通搜索') + '</strong></div>';
     html += '<div>⏬ 搜索深度：<strong>' + (a.searchDepth || '1') + '</strong></div>';
-    if (a.linkSourceCol && a.linkTargetCol) {
-      html += '<div>🔗 关联校验：<strong>' + escapeHtml(a.linkSourceCol) + ' → ' + escapeHtml(a.linkTargetCol) + '</strong>，阈值 <strong>' + (a.linkThreshold || '0.5') + '</strong></div>';
+    if (a.linkSourceCol || a.linkTargetCol) {
+      html += '<div>🔗 关联校验：<strong>' + escapeHtml(a.linkSourceCol || '(未填)') + ' → ' + escapeHtml(a.linkTargetCol || '(未填)') + '</strong>，阈值 <strong>' + (a.linkThreshold || '0.5') + '</strong></div>';
     }
     html += '</div>';
   } else if (s.type === 'results') {
@@ -1321,8 +1336,14 @@ function renderGuide() {
       html += '<div style="background:#fef2f2;border:1px solid #fca5a5;border-radius:8px;padding:14px;color:#991b1b;">❌ 搜索出错：' + escapeHtml(r.error) + '</div>';
     } else if (r.data) {
       const d = r.data;
+      // 通用顶部栏：导出 + 去重切换
+      const dedupChecked = guide.answers._dedupKeywords === true;
+      html += '<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;">';
+      html += '<span style="font-size:13px;color:#475569;">共 <strong>' + (d.presence?.length || d.counts?.length || d.aggregations?.length || d.stats?.exact_matches || 0) + '</strong> 条</span>';
+      html += '<button id="guide-export-btn" class="btn btn-small" style="margin-left:auto;">📥 导出 Excel</button>';
+      html += '<label style="font-size:12px;display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="guide-dedup-check" ' + (dedupChecked ? 'checked' : '') + ' />去重</label></div>';
+      html += '<div style="max-height:400px;overflow-y:auto;border:1px solid #e2e8f0;border-radius:8px;padding:8px;">';
       if (d.presence_mode && d.presence) {
-        html += '<div style="margin-bottom:8px;font-size:13px;color:#475569;">共 <strong>' + d.presence.length + '</strong> 个字段</div>';
         html += '<table class="excel-table"><thead><tr><th>字段</th><th>是否出现</th></tr></thead><tbody>';
         for (const p of d.presence) {
           const ok = p.present === '是';
@@ -1359,25 +1380,25 @@ function renderGuide() {
           }
         }
       } else {
-        // 普通搜索：汇总方式切换 + 导出 + 完整表格
-        const mode = guide.answers._summaryMode || 'original';
-        html += '<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">';
-        html += '<span style="font-size:13px;color:#475569;">共 <strong>' + (d.stats?.exact_matches || 0) + '</strong> 条匹配</span>';
-        html += '<button id="guide-export-btn" class="btn btn-small" style="margin-left:auto;">📥 导出 Excel</button>';
-        html += '<select id="guide-summary-mode" style="padding:4px 8px;border:1px solid #d1d5db;border-radius:4px;font-size:12px;">';
-        html += '<option value="merged"' + (mode==='merged'?' selected':'') + '>汇总模式（合并列+附加列）</option>';
-        html += '<option value="original"' + (mode==='original'?' selected':'') + '>原表模式（各表独立不合并）</option>';
-        html += '</select></div>';
-        if (d.multi_results) {
-          for (const mr of d.multi_results) {
-            if (mr.exact_results && mr.exact_results.length > 0) {
-              html += '<div style="margin:6px 0;font-weight:600;font-size:13px;">🔍 关键字：<mark>' + escapeHtml(mr.keyword) + '</mark></div>';
+        // 普通搜索：汇总方式切换 + 完整表格
+        // 【注意】数据源兼容：普通搜索返回 multi_results，批量搜索返回 batch_results
+        const mode = guide.answers._summaryMode || "original";
+        html += '<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;"><span style="font-size:12px;color:#475569;">📋 汇总方式</span>';
+        html += '<select id="guide-summary-mode" style="padding:2px 6px;border:1px solid #d1d5db;border-radius:4px;font-size:12px;">';
+        html += '<option value="merged"' + (mode==='merged'?' selected':'') + '>汇总模式</option>';
+        html += '<option value="original"' + (mode==='original'?' selected':'') + '>原表模式</option></select></div>';
+        const resultsList = d.multi_results || d.batch_results;
+        if (resultsList) {
+          for (const mr of resultsList) {
+            const exact = mr.exact_results || [];
+            if (exact.length > 0) {
+              html += '<div style="margin:6px 0;font-weight:600;font-size:13px;">🔍 关键字：<mark>' + escapeHtml(mr.keyword || '') + '</mark></div>';
               const tempDiv = document.createElement('div');
               let table;
               if (mode === 'original') {
-                table = buildOriginalTables(mr.exact_results);
+                table = buildOriginalTables(exact);
               } else {
-                table = buildExcelTable(mr.exact_results);
+                table = buildExcelTable(exact);
               }
               tempDiv.appendChild(table);
               html += tempDiv.innerHTML;
@@ -1385,6 +1406,7 @@ function renderGuide() {
           }
         }
       }
+      html += '</div>'; // 关闭可滚动区
       html += '<div style="margin-top:12px;font-size:12px;color:#94a3b8;">⏱ 耗时 ' + ((d.stats?.elapsed_ms || 0) / 1000).toFixed(2) + ' 秒</div>';
     }
   }
@@ -1460,13 +1482,21 @@ function renderGuide() {
     if (thresh) thresh.addEventListener('input', () => { guide.answers.linkThreshold = thresh.value; });
   }
 
-  // 搜索结果页的汇总方式切换 + 导出
+  // 搜索结果页的汇总方式切换 + 导出 + 去重
   if (s.type === 'results') {
     const sel = document.getElementById('guide-summary-mode');
     if (sel) {
       sel.addEventListener('change', () => {
         guide.answers._summaryMode = sel.value;
         renderGuide();
+      });
+    }
+    const dedupChk = document.getElementById('guide-dedup-check');
+    if (dedupChk) {
+      dedupChk.addEventListener('change', () => {
+        guide.answers._dedupKeywords = dedupChk.checked;
+        // 重新搜索（用新的去重设置）
+        guide.runSearch();
       });
     }
     const btn = document.getElementById('guide-export-btn');
@@ -1488,8 +1518,9 @@ function renderGuide() {
           } else if (d.aggregate_mode) {
             await invoke('export_aggregate', { aggregations: d.aggregations, outputPath: selected });
           } else {
-            const allExact = d.multi_results ? d.multi_results.flatMap(mr => mr.exact_results) : [];
-            const allAssoc = d.multi_results ? d.multi_results.flatMap(mr => mr.associative_results) : [];
+            const src = d.multi_results || d.batch_results || [];
+            const allExact = src.flatMap ? src.flatMap(mr => mr.exact_results || []) : [];
+            const allAssoc = src.flatMap ? src.flatMap(mr => mr.associative_results || []) : [];
             await invoke('export_excel', {
               exactResults: allExact, associativeResults: allAssoc, outputPath: selected,
               keyword: '搜索', originalMode: (guide.answers._summaryMode || 'merged') === 'original'
