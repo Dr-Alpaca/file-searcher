@@ -178,9 +178,15 @@ tabExcel.addEventListener('click', () => {
   currentMode = 'excel';
   tabExcel.classList.add('active');
   tabText.classList.remove('active');
-  panelExcel.style.display = 'block';
+  // 默认显示引导模式（如果引导面板隐藏则显示高级面板）
+  const guidePanel = document.getElementById('guide-panel');
+  if (guidePanel.style.display !== 'none') {
+    guidePanel.style.display = 'block';
+    panelExcel.style.display = 'none';
+  } else {
+    panelExcel.style.display = 'block';
+  }
   panelText.style.display = 'none';
-  // 用 data-mode 让 CSS 统一控制 results-panel 子元素显隐
   document.getElementById('results-panel').dataset.mode = 'excel';
   statusText.textContent = '就绪 - 输入关键字搜索 Excel';
   statusStats.textContent = '';
@@ -192,6 +198,7 @@ tabText.addEventListener('click', () => {
   tabExcel.classList.remove('active');
   panelText.style.display = 'block';
   panelExcel.style.display = 'none';
+  document.getElementById('guide-panel').style.display = 'none';
   document.getElementById('results-panel').dataset.mode = 'text';
   statusText.textContent = '就绪 - 输入关键字开始搜索';
   statusStats.textContent = '';
@@ -1054,5 +1061,491 @@ setupListeners();
 // 启动提示
 // ============================================================
 
+// 默认显示引导模式（延迟一帧确保 DOM 就绪）
+setTimeout(() => {
+  try {
+    const btnGuide = document.getElementById('btn-guide-mode');
+    if (btnGuide) {
+      btnGuide.textContent = '📋 高级模式';
+      guide.start();
+    } else {
+      console.warn('btn-guide-mode 不存在，使用高级模式');
+      document.getElementById('guide-panel').style.display = 'none';
+      document.getElementById('search-panel-excel').style.display = 'block';
+    }
+  } catch (e) {
+    console.error('引导模式初始化失败:', e);
+    const gp = document.getElementById('guide-panel');
+    const ep = document.getElementById('search-panel-excel');
+    if (gp) gp.style.display = 'none';
+    if (ep) ep.style.display = 'block';
+  }
+}, 100);
+
 statusText.textContent = '就绪 - 输入关键字搜索 Excel';
 console.log('Flash Searcher v1.8 已加载');
+
+// ============================================================
+// 引导式提问界面
+// ============================================================
+
+// 用 var 提升作用域，确保事件监听器能访问
+var guide = {
+  step: 0,
+  answers: {},
+  steps: [
+    // 步骤0: 搜索类型
+    { key: 'searchType', title: '您想搜索什么？', desc: '选择搜索方式后，我会引导您完成后续设置', type: 'choice',
+      options: [
+        { value: 'single', label: '🔍 单个关键字', desc: '手动输入一个关键字进行搜索' },
+        { value: 'range', label: '📋 区域内的所有关键字', desc: '从 Excel 文件指定区域读取多个关键字，逐一搜索' }
+      ] },
+    // 步骤1: 关键字来源（区域模式）
+    { key: 'source', title: '关键字在哪个文件中？', desc: '请指定包含关键字的文件、工作表和单元格范围', type: 'sourceInput',
+      condition: () => guide.answers.searchType === 'range' },
+    // 步骤2: 单个关键字输入
+    { key: 'keyword', title: '请输入关键字', desc: '输入您要搜索的关键字', type: 'keywordInput',
+      condition: () => guide.answers.searchType === 'single' },
+    // 步骤3: 搜索范围
+    { key: 'scope', title: '您想在哪里搜索？', desc: '指定搜索目录，可选限制工作表或列', type: 'scopeInput' },
+    // 步骤4: 搜索模式
+    { key: 'mode', title: '您想做什么？', desc: '选择搜索模式，不同模式输出不同结果', type: 'choice',
+      options: [
+        { value: 'presence', label: '✅ 判断是否出现', desc: '每个关键字标记为"是"或"否"' },
+        { value: 'count', label: '🔢 统计出现次数', desc: '统计每个关键字出现多少行' },
+        { value: 'aggregate', label: '📊 聚合统计', desc: '对匹配行求和、去重统计' },
+        { value: 'search', label: '📄 普通搜索', desc: '显示所有匹配行的详细数据' }
+      ] },
+    // 步骤5: 聚合字段（仅聚合模式）
+    { key: 'aggregate', title: '聚合统计字段设置', desc: '填写求和字段、去重统计字段、合计字段（逗号分隔）', type: 'aggregateInput',
+      condition: () => guide.answers.mode === 'aggregate' },
+    // 步骤6: 关联匹配
+    { key: 'link', title: '是否需要关联列匹配？', desc: '匹配关键字后，额外校验两列值是否一致或高度相似', type: 'linkInput' },
+    // 步骤7: 确认
+    { key: 'confirm', title: '确认并开始搜索', desc: '请确认以下设置无误', type: 'confirm' },
+    { key: 'results', title: '搜索结果', desc: '', type: 'results' }
+  ],
+
+  start() {
+    this.step = 0;
+    // 不重置 answers，保留上次搜索的条件
+    renderGuide();
+    updateGuideNav();
+  },
+
+  reset() {
+    this.step = 0;
+    this.answers = {};
+    renderGuide();
+    updateGuideNav();
+  },
+
+  prev() {
+    if (this.step > 0) {
+      this.step = findPrevStep(this.step);
+      renderGuide();
+      updateGuideNav();
+    }
+  },
+
+  next() {
+    const s = this.steps[this.step];
+    if (s.type === 'choice' && !this.answers[s.key]) return;
+    if (s.type === 'keywordInput' && !this.answers.keyword?.trim()) return;
+    if (s.type === 'sourceInput' && !this.answers.sourceFile?.trim()) return;
+    // 确认页点"下一步"直接开始搜索（不进入结果步骤，由 runSearch 管理）
+    if (s.type === 'confirm') {
+      this.runSearch();
+      return;
+    }
+    const next = findNextStep(this.step);
+    if (next < this.steps.length) {
+      this.step = next;
+      renderGuide();
+      updateGuideNav();
+    } else {
+      this.runSearch();
+    }
+  },
+
+  skip() {
+    this.answers[this.steps[this.step].key] = '';
+    const next = findNextStep(this.step);
+    if (next < this.steps.length) {
+      this.step = next;
+      renderGuide();
+      updateGuideNav();
+    } else {
+      this.runSearch();
+    }
+  },
+
+  runSearch() {
+    const a = this.answers;
+    const config = {
+      keywords: a.searchType === 'single' ? [a.keyword] : [],
+      root_dirs: [a.searchDir],
+      enable_associative: false,
+      associative_columns: '',
+      case_sensitive: false,
+      max_results: 5000,
+      use_index: true,
+      search_columns: a.searchCols || '',
+      search_sheets: a.searchSheets || '',
+      search_depth: parseInt(a.searchDepth) || 1,
+      enable_count: a.mode === 'count',
+      enable_presence: a.mode === 'presence',
+      enable_aggregate: a.mode === 'aggregate',
+      sum_fields: a.sumFields || '',
+      distinct_fields: a.distinctFields || '',
+      total_fields: a.totalFields || '',
+    };
+
+    // 显示"搜索中"步骤
+    this.answers._results = { loading: true, error: null, data: null };
+    this.step = this.steps.length - 1; // 结果步骤
+    renderGuide();
+    updateGuideNav();
+
+    const doSearch = async () => {
+      try {
+        let data;
+        if (a.searchType === 'range') {
+          config.source_file = a.sourceFile;
+          config.source_sheet = a.sourceSheet || '';
+          config.cell_range = a.sourceRange;
+          config.search_dirs = [a.searchDir];
+          config.link_source_col = a.linkSourceCol || '';
+          config.link_target_col = a.linkTargetCol || '';
+          config.link_threshold = parseFloat(a.linkThreshold) || 0.5;
+          config.dedup_keywords = true;
+          data = await invoke('batch_search_excel', { config });
+        } else {
+          data = await invoke('search_excel', { config });
+        }
+        this.answers._results = { loading: false, error: null, data };
+        renderGuide();
+      } catch (e) {
+        this.answers._results = { loading: false, error: String(e), data: null };
+        renderGuide();
+      }
+    };
+    doSearch();
+  }
+};
+
+function findNextStep(current) {
+  for (let i = current + 1; i < guide.steps.length; i++) {
+    if (!guide.steps[i].condition || guide.steps[i].condition()) return i;
+  }
+  return guide.steps.length;
+}
+function findPrevStep(current) {
+  for (let i = current - 1; i >= 0; i--) {
+    if (!guide.steps[i].condition || guide.steps[i].condition()) return i;
+  }
+  return 0;
+}
+
+function renderGuide() {
+  const content = document.getElementById('guide-content');
+  if (!content) { console.error('guide-content 不存在'); return; }
+  const s = guide.steps[guide.step];
+  if (!s) { console.error('guide.step 无效:', guide.step); return; }
+
+  // 进度条
+  const total = guide.steps.filter(s => !s.condition || s.condition()).length;
+  let idx = 0;
+  document.getElementById('guide-progress').innerHTML = guide.steps.map((st, i) => {
+    if (st.condition && !st.condition()) return '';
+    const cur = idx++;
+    const cls = cur < guide.step ? 'done' : cur === guide.step ? 'active' : '';
+    const line = i < guide.steps.length - 1 ? '<div class="guide-step-line' + (cur < guide.step ? ' done' : '') + '"></div>' : '';
+    return '<div class="guide-dot ' + cls + '">' + (cur + 1) + '</div>' + line;
+  }).join('');
+
+  // 问题卡片
+  let html = '<div class="guide-card"><h4>' + s.title + '</h4><p>' + s.desc + '</p>';
+
+  if (s.type === 'choice') {
+    html += '<div class="guide-options">';
+    s.options.forEach(o => {
+      const sel = guide.answers[s.key] === o.value ? ' selected' : '';
+      html += '<div class="guide-option' + sel + '" data-value="' + o.value + '">' + o.label + '<br><small style="font-weight:400;font-size:11px;color:#64748b;">' + o.desc + '</small></div>';
+    });
+    html += '</div>';
+  } else if (s.type === 'keywordInput') {
+    html += '<input type="text" id="guide-input-keyword" placeholder="输入关键字..." value="' + escapeHtml(guide.answers.keyword || '') + '" />';
+  } else if (s.type === 'sourceInput') {
+    html += '<div class="guide-row">';
+    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">文件路径</label><input type="text" id="guide-input-source-file" placeholder="选择或输入 Excel 文件路径..." value="' + escapeHtml(guide.answers.sourceFile || '') + '" /><button class="btn btn-small" id="guide-browse-source">📁 浏览</button></div>';
+    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">工作表名（留空=遍历所有表）</label><input type="text" id="guide-input-source-sheet" placeholder="如: 1月" value="' + escapeHtml(guide.answers.sourceSheet || '') + '" /></div>';
+    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">单元格范围</label><input type="text" id="guide-input-source-range" placeholder="如: G9:G10000" value="' + escapeHtml(guide.answers.sourceRange || '') + '" /></div>';
+    html += '</div>';
+  } else if (s.type === 'scopeInput') {
+    html += '<div class="guide-row">';
+    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">📂 搜索目录</label><input type="text" id="guide-input-search-dir" placeholder="选择或输入搜索目录..." value="' + escapeHtml(guide.answers.searchDir || '') + '" /><button class="btn btn-small" id="guide-browse-dir">📁 浏览</button></div>';
+    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">📋 指定表（可选）</label><input type="text" id="guide-input-search-sheets" placeholder="表名: 7月份" value="' + escapeHtml(guide.answers.searchSheets || '') + '" /></div>';
+    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">🎯 指定列（可选）</label><input type="text" id="guide-input-search-cols" placeholder="列名或字母: 姓名,A" value="' + escapeHtml(guide.answers.searchCols || '') + '" /></div>';
+    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">⏬ 搜索深度</label><input type="number" id="guide-input-depth" value="' + (guide.answers.searchDepth || '1') + '" min="0" max="20" style="width:80px;" title="1=只搜根目录，2=进一层子文件夹，0=不限" /></div>';
+    html += '</div>';
+  } else if (s.type === 'aggregateInput') {
+    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">➕ 求和字段（逗号分隔）</label><input type="text" id="guide-input-sum-fields" placeholder="如: 红会金额,押金" value="' + escapeHtml(guide.answers.sumFields || '') + '" /></div>';
+    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">🔢 去重统计字段（逗号分隔）</label><input type="text" id="guide-input-distinct-fields" placeholder="如: 姓名,身份证号" value="' + escapeHtml(guide.answers.distinctFields || '') + '" /></div>';
+    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">Σ 合计字段（求和字段的子集）</label><input type="text" id="guide-input-total-fields" placeholder="如: 红会金额,押金" value="' + escapeHtml(guide.answers.totalFields || '') + '" /></div>';
+  } else if (s.type === 'linkInput') {
+    html += '<div class="guide-row">';
+    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">🔗 源关联列</label><input type="text" id="guide-input-link-source" placeholder="源文件列: K 或 联系电话" value="' + escapeHtml(guide.answers.linkSourceCol || '') + '" /></div>';
+    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">🔗 范围关联列</label><input type="text" id="guide-input-link-target" placeholder="命中行列: G 或 联系电话" value="' + escapeHtml(guide.answers.linkTargetCol || '') + '" /></div>';
+    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">相似阈值</label><input type="number" id="guide-input-link-threshold" value="' + (guide.answers.linkThreshold || '0.5') + '" min="0" max="1" step="0.1" style="width:70px;" title="电话号自动容错1-2位，不受此值影响" /></div>';
+    html += '</div><p style="font-size:11px;color:#94a3b8;margin:8px 0 0 0;">电话号自动容错1-2位 / 地址类看公共子串占比（填了关联列才生效，留空则跳过）</p>';
+  } else if (s.type === 'confirm') {
+    const a = guide.answers;
+    html += '<div class="guide-summary">';
+    if (a.searchType === 'single') {
+      html += '<div>🔍 关键字：<strong>' + escapeHtml(a.keyword) + '</strong></div>';
+    } else {
+      html += '<div>📋 源文件：<strong>' + escapeHtml(a.sourceFile) + '</strong> · 表 <strong>' + (a.sourceSheet || '全部') + '</strong> · 范围 <strong>' + (a.sourceRange || '') + '</strong></div>';
+    }
+    html += '<div>📂 搜索目录：<strong>' + escapeHtml(a.searchDir) + '</strong></div>';
+    if (a.searchSheets) html += '<div>📋 指定表：<strong>' + escapeHtml(a.searchSheets) + '</strong></div>';
+    if (a.searchCols) html += '<div>🎯 指定列：<strong>' + escapeHtml(a.searchCols) + '</strong></div>';
+    html += '<div>📊 模式：<strong>' + ({ presence:'判断是否出现', count:'统计出现次数', aggregate:'聚合统计', search:'普通搜索' }[a.mode] || '普通搜索') + '</strong></div>';
+    html += '<div>⏬ 搜索深度：<strong>' + (a.searchDepth || '1') + '</strong></div>';
+    if (a.linkSourceCol && a.linkTargetCol) {
+      html += '<div>🔗 关联校验：<strong>' + escapeHtml(a.linkSourceCol) + ' → ' + escapeHtml(a.linkTargetCol) + '</strong>，阈值 <strong>' + (a.linkThreshold || '0.5') + '</strong></div>';
+    }
+    html += '</div>';
+  } else if (s.type === 'results') {
+    const r = guide.answers._results;
+    if (!r) {
+      html += '<p style="color:#94a3b8;text-align:center;padding:30px 0;">尚未搜索</p>';
+    } else if (r.loading) {
+      html += '<div style="text-align:center;padding:20px 0;"><div style="display:inline-block;width:32px;height:32px;border:3px solid #e2e8f0;border-top-color:#0284c7;border-radius:50%;animation:spin 0.8s linear infinite;"></div><p style="color:#64748b;margin-top:12px;">🔍 搜索中，请稍候...</p></div>';
+    } else if (r.error) {
+      html += '<div style="background:#fef2f2;border:1px solid #fca5a5;border-radius:8px;padding:14px;color:#991b1b;">❌ 搜索出错：' + escapeHtml(r.error) + '</div>';
+    } else if (r.data) {
+      const d = r.data;
+      if (d.presence_mode && d.presence) {
+        html += '<div style="margin-bottom:8px;font-size:13px;color:#475569;">共 <strong>' + d.presence.length + '</strong> 个字段</div>';
+        html += '<table class="excel-table"><thead><tr><th>字段</th><th>是否出现</th></tr></thead><tbody>';
+        for (const p of d.presence) {
+          const ok = p.present === '是';
+          html += '<tr><td>' + escapeHtml(p.keyword) + '</td><td style="color:' + (ok?'#059669':'#dc2626') + ';font-weight:bold">' + p.present + '</td></tr>';
+        }
+        html += '</tbody></table>';
+      } else if (d.count_mode && d.counts) {
+        html += '<div style="margin-bottom:8px;font-size:13px;color:#475569;">共 <strong>' + d.counts.length + '</strong> 个字段</div>';
+        html += '<table class="excel-table"><thead><tr><th>字段</th><th>次数</th></tr></thead><tbody>';
+        for (const c of d.counts) {
+          html += '<tr><td>' + escapeHtml(c.keyword) + '</td><td style="font-weight:bold">' + c.count + '</td></tr>';
+        }
+        html += '</tbody></table>';
+      } else if (d.aggregate_mode && d.aggregations) {
+        html += '<div style="margin-bottom:8px;font-size:13px;color:#475569;">共 <strong>' + d.aggregations.length + '</strong> 个关键字</div>';
+        for (const ag of d.aggregations) {
+          html += '<div style="margin:8px 0;font-weight:600;color:#0f172a;">📊 ' + escapeHtml(ag.keyword) + '</div>';
+          if (ag.sums && ag.sums.length > 0) {
+            html += '<table class="excel-table"><thead><tr><th>字段</th><th>求和</th><th>数值个数</th></tr></thead><tbody>';
+            for (const s of ag.sums) {
+              html += '<tr><td>' + escapeHtml(s.field) + '</td><td style="font-weight:bold;color:#0284c7;">' + (typeof s.sum === 'number' ? s.sum.toFixed(2) : s.sum) + '</td><td>' + s.count + '</td></tr>';
+            }
+            html += '</tbody></table>';
+          }
+          if (ag.distinct_counts && ag.distinct_counts.length > 0) {
+            html += '<table class="excel-table" style="margin-top:4px;"><thead><tr><th>字段</th><th>种类数</th><th>非空总数</th></tr></thead><tbody>';
+            for (const d2 of ag.distinct_counts) {
+              html += '<tr><td>' + escapeHtml(d2.field) + '</td><td style="font-weight:bold;color:#059669;">' + d2.distinct_count + '</td><td>' + d2.total_count + '</td></tr>';
+            }
+            html += '</tbody></table>';
+          }
+          if (ag.grand_total) {
+            html += '<div style="margin-top:4px;padding:6px 10px;background:#f0fdf4;border-radius:6px;font-size:13px;font-weight:600;">Σ 合计：<span style="color:#dc2626;">' + (typeof ag.grand_total.total === 'number' ? ag.grand_total.total.toFixed(2) : ag.grand_total.total) + '</span></div>';
+          }
+        }
+      } else {
+        // 普通搜索：汇总方式切换 + 导出 + 完整表格
+        const mode = guide.answers._summaryMode || 'original';
+        html += '<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">';
+        html += '<span style="font-size:13px;color:#475569;">共 <strong>' + (d.stats?.exact_matches || 0) + '</strong> 条匹配</span>';
+        html += '<button id="guide-export-btn" class="btn btn-small" style="margin-left:auto;">📥 导出 Excel</button>';
+        html += '<select id="guide-summary-mode" style="padding:4px 8px;border:1px solid #d1d5db;border-radius:4px;font-size:12px;">';
+        html += '<option value="merged"' + (mode==='merged'?' selected':'') + '>汇总模式（合并列+附加列）</option>';
+        html += '<option value="original"' + (mode==='original'?' selected':'') + '>原表模式（各表独立不合并）</option>';
+        html += '</select></div>';
+        if (d.multi_results) {
+          for (const mr of d.multi_results) {
+            if (mr.exact_results && mr.exact_results.length > 0) {
+              html += '<div style="margin:6px 0;font-weight:600;font-size:13px;">🔍 关键字：<mark>' + escapeHtml(mr.keyword) + '</mark></div>';
+              const tempDiv = document.createElement('div');
+              let table;
+              if (mode === 'original') {
+                table = buildOriginalTables(mr.exact_results);
+              } else {
+                table = buildExcelTable(mr.exact_results);
+              }
+              tempDiv.appendChild(table);
+              html += tempDiv.innerHTML;
+            }
+          }
+        }
+      }
+      html += '<div style="margin-top:12px;font-size:12px;color:#94a3b8;">⏱ 耗时 ' + ((d.stats?.elapsed_ms || 0) / 1000).toFixed(2) + ' 秒</div>';
+    }
+  }
+
+  html += '</div>';
+  content.innerHTML = html;
+
+  // 绑定事件
+  if (s.type === 'choice') {
+    content.querySelectorAll('.guide-option').forEach(el => {
+      el.addEventListener('click', () => {
+        content.querySelectorAll('.guide-option').forEach(opt => opt.classList.remove('selected'));
+        el.classList.add('selected');
+        guide.answers[s.key] = el.dataset.value;
+      });
+    });
+  }
+
+  if (s.type === 'keywordInput') {
+    const inp = document.getElementById('guide-input-keyword');
+    if (inp) inp.addEventListener('input', () => guide.answers.keyword = inp.value);
+  }
+
+  if (s.type === 'sourceInput') {
+    ['sourceFile', 'sourceSheet', 'sourceRange'].forEach(k => {
+      const el = document.getElementById('guide-input-' + k.replace(/([A-Z])/g, '-$1').toLowerCase());
+      if (el) el.addEventListener('input', () => { guide.answers[k] = el.value; });
+    });
+    const browseBtn = document.getElementById('guide-browse-source');
+    if (browseBtn) {
+      browseBtn.addEventListener('click', async () => {
+        const selected = await invoke('plugin:dialog|open', { options: { title: '选择源 Excel 文件' } });
+        if (selected) {
+          document.getElementById('guide-input-source-file').value = selected;
+          guide.answers.sourceFile = selected;
+        }
+      });
+    }
+  }
+
+  if (s.type === 'scopeInput') {
+    ['searchDir', 'searchCols', 'searchSheets'].forEach(k => {
+      const el = document.getElementById('guide-input-' + k.replace(/([A-Z])/g, '-$1').toLowerCase());
+      if (el) el.addEventListener('input', () => { guide.answers[k] = el.value; });
+    });
+    const depthEl = document.getElementById('guide-input-depth');
+    if (depthEl) depthEl.addEventListener('input', () => { guide.answers.searchDepth = depthEl.value; });
+    const browseBtn = document.getElementById('guide-browse-dir');
+    if (browseBtn) {
+      browseBtn.addEventListener('click', async () => {
+        const selected = await invoke('plugin:dialog|open', { options: { directory: true, title: '选择搜索目录' } });
+        if (selected) {
+          document.getElementById('guide-input-search-dir').value = selected;
+          guide.answers.searchDir = selected;
+        }
+      });
+    }
+  }
+
+  if (s.type === 'aggregateInput') {
+    ['sumFields', 'distinctFields', 'totalFields'].forEach(k => {
+      const el = document.getElementById('guide-input-' + k.replace(/([A-Z])/g, '-$1').toLowerCase());
+      if (el) el.addEventListener('input', () => { guide.answers[k] = el.value; });
+    });
+  }
+
+  if (s.type === 'linkInput') {
+    ['linkSourceCol', 'linkTargetCol'].forEach(k => {
+      const el = document.getElementById('guide-input-' + k.replace(/([A-Z])/g, '-$1').toLowerCase());
+      if (el) el.addEventListener('input', () => { guide.answers[k] = el.value; });
+    });
+    const thresh = document.getElementById('guide-input-link-threshold');
+    if (thresh) thresh.addEventListener('input', () => { guide.answers.linkThreshold = thresh.value; });
+  }
+
+  // 搜索结果页的汇总方式切换 + 导出
+  if (s.type === 'results') {
+    const sel = document.getElementById('guide-summary-mode');
+    if (sel) {
+      sel.addEventListener('change', () => {
+        guide.answers._summaryMode = sel.value;
+        renderGuide();
+      });
+    }
+    const btn = document.getElementById('guide-export-btn');
+    if (btn) {
+      btn.addEventListener('click', async () => {
+        const r = guide.answers._results;
+        if (!r || !r.data) return;
+        const d = r.data;
+        try {
+          statusText.textContent = '📥 正在导出...';
+          const selected = await invoke('plugin:dialog|save', {
+            options: { title: '保存 Excel 文件', defaultPath: '搜索结果.xlsx', filters: [{ name: 'Excel 文件', extensions: ['xlsx'] }] }
+          });
+          if (!selected) { statusText.textContent = '已取消导出'; return; }
+          if (d.presence_mode) {
+            await invoke('export_presence', { presence: d.presence, outputPath: selected });
+          } else if (d.count_mode) {
+            await invoke('export_count', { counts: d.counts, outputPath: selected });
+          } else if (d.aggregate_mode) {
+            await invoke('export_aggregate', { aggregations: d.aggregations, outputPath: selected });
+          } else {
+            const allExact = d.multi_results ? d.multi_results.flatMap(mr => mr.exact_results) : [];
+            const allAssoc = d.multi_results ? d.multi_results.flatMap(mr => mr.associative_results) : [];
+            await invoke('export_excel', {
+              exactResults: allExact, associativeResults: allAssoc, outputPath: selected,
+              keyword: '搜索', originalMode: (guide.answers._summaryMode || 'merged') === 'original'
+            });
+          }
+          statusText.textContent = '✅ 已导出';
+        } catch (e) { statusText.textContent = `❌ 导出失败: ${e}`; }
+      });
+    }
+  }
+}
+
+function updateGuideNav() {
+  const s = guide.steps[guide.step];
+  if (!s) return;
+  const prevBtn = document.getElementById('guide-prev');
+  const nextBtn = document.getElementById('guide-next');
+  const skipBtn = document.getElementById('guide-skip');
+  const resetBtn = document.getElementById('guide-reset');
+  const isResults = s.type === 'results';
+  const isConfirm = s.type === 'confirm';
+  prevBtn.style.visibility = (guide.step > 0) ? 'visible' : 'hidden';
+  resetBtn.style.visibility = (guide.step > 0 && !isResults) ? 'visible' : 'hidden';
+  nextBtn.style.display = isResults ? 'none' : '';
+  nextBtn.textContent = isConfirm ? '🚀 开始搜索' : '下一步 ➡';
+  skipBtn.style.visibility = (s.type === 'linkInput' || s.type === 'scopeInput') ? 'visible' : 'hidden';
+  skipBtn.textContent = '跳过';
+  skipBtn.onclick = () => guide.skip();
+}
+
+// 引导模式切换
+document.getElementById('btn-guide-mode').addEventListener('click', () => {
+  const guidePanel = document.getElementById('guide-panel');
+  const excelPanel = document.getElementById('search-panel-excel');
+  if (guidePanel.style.display !== 'none') {
+    guidePanel.style.display = 'none';
+    excelPanel.style.display = 'block';
+    document.getElementById('btn-guide-mode').textContent = '🧭 引导模式';
+    return;
+  }
+  guidePanel.style.display = 'block';
+  excelPanel.style.display = 'none';
+  document.getElementById('btn-guide-mode').textContent = '📋 高级模式';
+  // 不重置 step，保留在当前位置
+  renderGuide();
+  updateGuideNav();
+});
+
+// 上一步/下一步/重新开始
+document.getElementById('guide-prev').addEventListener('click', () => guide.prev());
+document.getElementById('guide-next').addEventListener('click', () => guide.next());
+document.getElementById('guide-reset').addEventListener('click', () => {
+  if (confirm('确定要清空所有已填条件，重新开始吗？')) guide.reset();
+});

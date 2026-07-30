@@ -62,44 +62,37 @@
                'Inter', 'PingFang SC', 'Microsoft YaHei', sans-serif;
 }
 
-/* ============ 彩虹启动动画 ============ */
+/* ============ 启动欢迎 ============ */
 #splash {
   position: fixed;
   top: 0; left: 0; right: 0; bottom: 0;
   z-index: 9999;
   display: flex;
-  flex-direction: column;
   align-items: center;
   justify-content: center;
-  background: #0f172a;
-  animation: splashFade 3.5s ease-in-out forwards;
+  background: linear-gradient(135deg, #0f172a, #1e3a5f, #0f172a);
+  animation: splashFade 2.5s ease-in-out forwards;
   pointer-events: none;
 }
-.splash-rainbow {
-  width: 200px; height: 200px;
-  border-radius: 50%;
-  background: conic-gradient(
-    #ff0000, #ff8800, #ffff00, #00ff00, #0088ff, #8800ff, #ff0088, #ff0000
-  );
-  animation: rainbowSpin 1.5s linear infinite;
-  box-shadow: 0 0 60px rgba(255, 255, 255, 0.3), 0 0 120px rgba(2, 132, 199, 0.3);
-}
 .splash-text {
-  margin-top: 30px;
-  font-size: 22px;
-  font-weight: 700;
-  background: linear-gradient(90deg, #0284c7, #38bdf8, #059669);
+  font-size: 64px;
+  font-weight: 800;
+  background: linear-gradient(135deg, #0284c7, #38bdf8, #059669, #38bdf8, #0284c7);
+  background-size: 200% 200%;
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
-  letter-spacing: 2px;
+  animation: welcomeShine 2s ease-in-out infinite;
+  letter-spacing: 6px;
+  text-shadow: none;
 }
-@keyframes rainbowSpin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
+@keyframes welcomeShine {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
 }
 @keyframes splashFade {
   0% { opacity: 1; }
-  60% { opacity: 1; }
+  70% { opacity: 1; }
   100% { opacity: 0; visibility: hidden; }
 }
 
@@ -962,4 +955,148 @@ footer#footer {
 .btn-export-word:hover {
   background: var(--accent);
   color: white;
+}
+
+/* ============================================================
+   引导式提问界面
+   ============================================================ */
+
+/* 步骤圆点 */
+.guide-dot {
+  width: 28px; height: 28px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 600;
+  background: #e2e8f0;
+  color: #94a3b8;
+  transition: all 0.3s;
+  flex-shrink: 0;
+}
+.guide-dot.active {
+  background: linear-gradient(135deg, #0284c7, #38bdf8);
+  color: #fff;
+  box-shadow: 0 0 0 3px rgba(2, 132, 199, 0.2);
+}
+.guide-dot.done {
+  background: #059669;
+  color: #fff;
+}
+.guide-step-line {
+  flex: 1; height: 2px;
+  background: #e2e8f0;
+  align-self: center;
+  min-width: 20px;
+}
+.guide-step-line.done {
+  background: #059669;
+}
+
+/* 问题卡片 */
+.guide-card {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 20px 24px;
+  margin-bottom: 12px;
+  animation: fadeInUp 0.3s ease;
+}
+.guide-card h4 {
+  font-size: 16px;
+  font-weight: 600;
+  color: #0f172a;
+  margin: 0 0 4px 0;
+}
+.guide-card p {
+  font-size: 13px;
+  color: #64748b;
+  margin: 0 0 16px 0;
+}
+.guide-card input[type="text"],
+.guide-card input[type="number"],
+.guide-card select {
+  width: 100%;
+  padding: 8px 12px;
+  border: 1.5px solid #d1d5db;
+  border-radius: 6px;
+  font-size: 13px;
+  outline: none;
+  box-sizing: border-box;
+  margin-bottom: 10px;
+  transition: border-color 0.2s;
+}
+.guide-card input:focus,
+.guide-card select:focus {
+  border-color: #0284c7;
+  box-shadow: 0 0 0 3px rgba(2, 132, 199, 0.1);
+}
+
+/* 选项按钮组 */
+.guide-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.guide-option {
+  padding: 10px 18px;
+  border: 1.5px solid #d1d5db;
+  border-radius: 8px;
+  background: #fff;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  color: #334155;
+  transition: all 0.2s;
+  text-align: center;
+  flex: 1;
+  min-width: 100px;
+}
+.guide-option:hover {
+  border-color: #0284c7;
+  background: #f0f9ff;
+}
+.guide-option.selected {
+  border-color: #0284c7;
+  background: #e0f2fe;
+  color: #0284c7;
+  box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.2);
+}
+
+/* 输入行（多输入并排） */
+.guide-row {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.guide-row > * {
+  flex: 1;
+}
+
+/* 摘要卡片 */
+.guide-summary {
+  background: #f0fdf4;
+  border: 1px solid #86efac;
+  border-radius: 8px;
+  padding: 14px 18px;
+  font-size: 13px;
+  line-height: 1.8;
+  color: #166534;
+}
+.guide-summary strong {
+  color: #0284c7;
+}
+
+/* 动画 */
+@keyframes fadeInUp {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* 旋转动画 */
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
