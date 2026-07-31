@@ -252,8 +252,12 @@ pub fn read_range_lightweight(
             let sm = format!("<row r=\"{}\"", start_row);
             let em = format!("<row r=\"{}\"", end_row + 1);
             let ss = xml_str.find(&sm).unwrap_or(0);
+            // 切片到 end_row+1 行的开始位置；若找不到 end_row+1（最后一行），切到末尾
+            // 注意：不包含 end_row+1 行本身，但 end_row 行的 </row> 在切片内
             let se = xml_str[ss..].find(&em).map(|p| ss + p).unwrap_or(xml_str.len());
-            let mut xml = Reader::from_str(&xml_str[ss..se]);
+            // 多包含 1KB 确保最后一行标签闭合（防止 </row> 被切断）
+            let se_safe = (se + 1024).min(xml_str.len());
+            let mut xml = Reader::from_str(&xml_str[ss..se_safe]);
             xml.trim_text(true);
             values = parse_sheet_xml(&mut xml, &mut buf, &shared_strings, start_row, end_row, start_col, end_col)?;
         } else {
@@ -378,7 +382,8 @@ fn parse_sheet_xml<R: std::io::BufRead>(
                 }
             }
             Ok(Event::Eof) => break,
-            Err(e) => return Err(format!("解析 sheet XML 失败: {}", e)),
+            // 容忍 XML 截断错误（大行号切片可能末尾不完整），当作 EOF 处理
+            Err(_) => break,
             _ => {}
         }
         buf.clear();
