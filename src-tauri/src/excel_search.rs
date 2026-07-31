@@ -1359,6 +1359,13 @@ pub fn read_cells_from_range(
 
 /// 同 read_cells_from_range，但保留每个值来源的 sheet 名。
 /// 返回 Vec<(value, sheet_name)>，用于按来源表分 sheet 导出。
+///
+/// 【为什么需要这个函数】判断模式导出 Excel 时，如果关键字来自多个表，
+/// 需要知道每个关键字来自哪个表，才能按表分 sheet 导出。
+/// read_cells_from_range 把多表结果拼平，丢失了 sheet 名。
+///
+/// sheet_name 为空时遍历所有表，每个值带其来源 sheet 名；
+/// sheet_name 非空时只读指定表，sheet 名统一。
 pub fn read_cells_from_range_with_sheets(
     file_path: &str,
     sheet_name: &str,

@@ -1082,7 +1082,7 @@ setupListeners();
 setTimeout(() => { try { guide.start(); } catch (e) { console.error('引导模式初始化失败:', e); } }, 50);
 
 statusText.textContent = '就绪 - 输入关键字搜索 Excel';
-console.log('Flash Searcher v2.1 已加载');
+console.log('Flash Searcher v2.2 已加载');
 
 // ============================================================
 // 引导式提问界面

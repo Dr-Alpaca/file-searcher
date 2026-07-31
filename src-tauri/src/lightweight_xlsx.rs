@@ -238,13 +238,19 @@ pub fn read_range_lightweight(
         // 【策略选择】根据 start_row 大小自动选最优方式：
         //   - 小行号（≤1000）：流式解析（quick_xml event），找到目标行即停，不读完整文件
         //   - 大行号（>1000）：字符串查找（read_to_string + str::find），直接定位，不逐 event 扫描
-        // 实测：G1:G10000 用流式 11 秒，用字符串查找 94 秒（7 表 × 180MB 全读）
-        //       G100000:G110000 用字符串查找 2 秒，用流式 61 秒（扫 10 万行）
+        //
+        // 实测数据（源文件 7 个表 × 180MB）：
+        //   G1:G10000 用流式 11 秒，用字符串查找 94 秒（7 表 × 180MB 全读进内存）
+        //   G100000:G110000 用字符串查找 2 秒，用流式 61 秒（扫 10 万行才 break）
+        //
+        // 阈值 1000 是实测经验值：≤1000 时流式扫的行数少，字符串查找的全读开销不划算
         let mut buf = Vec::with_capacity(65536);
         let mut values: Vec<String> = Vec::new();
 
         if start_row > 1000 {
             // 大行号：字符串查找，直接定位到目标行，不逐 event 扫描
+            // 把整个 sheet XML 读进内存（180MB 可接受），用 str::find 直接定位 <row r="start_row"
+            // 然后只对目标范围的切片做 XML 解析，避免逐 event 扫描前面所有行
             use std::io::Read;
             let mut xml_str = String::new();
             let mut reader = std::io::BufReader::with_capacity(1024 * 1024, f);
@@ -294,6 +300,14 @@ fn resolve_value(cell_type: &Option<String>, raw: &str, shared_strings: &[String
 }
 
 /// 解析 sheet XML 中目标行范围内的单元格值（两种路径共用）
+/// 解析 sheet XML 中 start_row..=end_row 行范围内、start_col..=end_col 列范围内的单元格值。
+///
+/// 【共用函数】流式（小行号）和字符串查找（大行号）两条路径共用此函数。
+/// 通过 quick_xml 逐 event 解析 XML，只处理目标行范围内的单元格。
+///
+/// 【状态机】in_target_row 标记当前行是否在目标范围；
+/// 遇到 r > end_row 的行直接 break（流式路径的提前终止优化）。
+/// cell_type 标记单元格类型（s=共享字符串, str=内联, 空=数字），影响值解析。
 fn parse_sheet_xml<R: std::io::BufRead>(
     xml: &mut quick_xml::Reader<R>,
     buf: &mut Vec<u8>,

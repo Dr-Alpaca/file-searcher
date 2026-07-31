@@ -144,6 +144,14 @@ fn ensure_indexes(conn: &rusqlite::Connection) -> Result<(), String> {
 /// 收集路径下的所有 Excel 文件（路径 + 修改时间）。
 /// 支持：root_dir 是文件 -> 直接返回该文件；是目录 -> WalkDir 遍历。
 /// 跳过 ~ 开头的临时文件和非 Excel 文件。
+/// 收集路径下的所有 Excel 文件（路径 + 修改时间）。
+///
+/// 【支持两种路径】
+/// - root_dir 是文件 -> 直接返回该文件（支持"指定文件"搜索，非目录遍历）
+/// - root_dir 是目录 -> WalkDir 遍历（max_depth 控制深度）
+///
+/// 跳过 ~ 开头的临时文件（Excel 打开时产生的临时文件）和非 Excel 文件。
+/// build_index / update_index / check_index_status 三处复用此函数。
 fn collect_excel_paths_with_mtime(root_dir: &str, depth: usize) -> Vec<(std::path::PathBuf, u64)> {
     use std::time::UNIX_EPOCH;
     use walkdir::WalkDir;

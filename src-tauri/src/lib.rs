@@ -899,7 +899,13 @@ fn export_count(
 }
 
 /// 导出"判断是否出现"结果到 Excel
-/// 若关键字来自多个表（source_sheet 非空），按来源表分多个工作表，一一对应
+///
+/// 【分表导出】若关键字来自多个表（source_sheet 非空），按来源表分多个工作表，一一对应。
+/// 例如：关键字来自 1月~7月 共 7 个表，导出的 Excel 有 7 个工作表，
+/// 每个工作表名 = 来源表名，内容 = 该表来源的关键字的"是/否"结果。
+/// 单表搜索时 source_sheet 为空，导出单个"出现判断"工作表。
+///
+/// 【Excel 限制】工作表名最多 31 字符，超长自动截断。
 #[tauri::command]
 fn export_presence(
     presence: Vec<excel_search::KeywordPresence>,
