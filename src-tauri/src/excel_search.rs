@@ -1353,24 +1353,35 @@ pub fn read_cells_from_range(
     sheet_name: &str,
     range: &str,
 ) -> Result<Vec<String>, String> {
+    Ok(read_cells_from_range_with_sheets(file_path, sheet_name, range)?
+        .into_iter().map(|(v, _)| v).collect())
+}
+
+/// 同 read_cells_from_range，但保留每个值来源的 sheet 名。
+/// 返回 Vec<(value, sheet_name)>，用于按来源表分 sheet 导出。
+pub fn read_cells_from_range_with_sheets(
+    file_path: &str,
+    sheet_name: &str,
+    range: &str,
+) -> Result<Vec<(String, String)>, String> {
     let (start_row, start_col, end_row, end_col) = parse_cell_range(range)?;
 
     // 优先用轻量读取器：只解析目标行，不全量解析整个 sheet。
-    // calamine 的 worksheet_range 必须全量解析（如 393 万单元格需 100 秒），
-    // 而批量搜索的源关键字范围通常很小（如 G9:G11），轻量读取器秒级完成。
-    // sheet_name 为空时遍历所有 sheet，各 sheet 的值按顺序拼接。
+    // sheet_name 为空时遍历所有 sheet，各 sheet 的值带 sheet 名保留。
     match crate::lightweight_xlsx::read_range_lightweight(
         file_path, sheet_name, start_row, end_row, start_col, end_col,
     ) {
         Ok(sheet_results) => {
-            // 多 sheet 结果拼平成单个关键字列表
-            let values: Vec<String> = sheet_results.into_iter()
-                .flat_map(|(_, vs)| vs)
-                .collect();
+            let mut values: Vec<(String, String)> = Vec::new();
+            for (sn, vs) in sheet_results {
+                for v in vs {
+                    values.push((v, sn.clone()));
+                }
+            }
             if !values.is_empty() || !sheet_name.is_empty() {
                 return Ok(values);
             }
-            // sheet_name 为空且没读到值，回退 calamine（可能文件格式特殊）
+            // sheet_name 为空且没读到值，回退 calamine
         }
         Err(e) => {
             eprintln!("[read_cells] 轻量读取器失败，回退 calamine: {}", e);
@@ -1384,14 +1395,10 @@ pub fn read_cells_from_range(
         .map_err(|e| format!("无法打开 Excel 文件: {}", e))?;
 
     let sheet_names = workbook.sheet_names().to_vec();
-    // sheet_name 为空 -> 遍历所有 sheet；否则只读指定 sheet
     let targets: Vec<String> = if sheet_name.is_empty() {
         sheet_names.clone()
     } else {
-        sheet_names.iter()
-            .filter(|n| n.as_str() == sheet_name)
-            .cloned()
-            .collect()
+        sheet_names.iter().filter(|n| n.as_str() == sheet_name).cloned().collect()
     };
 
     let mut values = Vec::new();
@@ -1408,7 +1415,7 @@ pub fn read_cells_from_range(
                 if let Some(cell) = range_data.get((row_0based, col_0based)) {
                     let s = data_to_string(cell);
                     if !s.is_empty() {
-                        values.push(s);
+                        values.push((s, target.clone()));
                     }
                 }
             }
@@ -1418,11 +1425,11 @@ pub fn read_cells_from_range(
     Ok(values)
 }
 
-/// 读取源文件关键字及其同行的关联值（配对）。
+/// 读取源文件关键字及其同行的关联值（配对），保留来源 sheet 名。
 ///
 /// 关键字在 cell_range（如 G9:G11），关联值在 link_col 列、同行。
 /// link_col 为列名（如"住院号"）或列字母（如"D"），按 sheet 的表头解析列位置。
-/// 返回 [(keyword, link_value)]，link_col 为空时 link_value 返回空串。
+/// 返回 [(keyword, link_value, sheet_name)]，link_col 为空时 link_value 返回空串。
 ///
 /// 【注意】此函数返回完整列表（每行一个），不做去重。
 /// 去重在 lib.rs 的 batch_search_excel 里做（dedup_kw_link），
@@ -1432,14 +1439,15 @@ pub fn read_keywords_with_link(
     sheet_name: &str,
     range: &str,
     link_col: &str,
-) -> Result<Vec<(String, String)>, String> {
-    // 1. 先读关键字范围，拿到行号
+) -> Result<Vec<(String, String, String)>, String> {
+    // 1. 先读关键字范围（带 sheet 名）
     let (start_row, start_col, end_row, end_col) = parse_cell_range(range)?;
-    let keywords = read_cells_from_range(file_path, sheet_name, range)?;
+    let keywords_with_sheet = read_cells_from_range_with_sheets(file_path, sheet_name, range)?;
+    let keywords: Vec<String> = keywords_with_sheet.iter().map(|(k, _)| k.clone()).collect();
     eprintln!("[kw_link] 读到关键字 {} 个 (范围 {}, sheet '{}')", keywords.len(), range, sheet_name);
 
     if link_col.trim().is_empty() {
-        return Ok(keywords.into_iter().map(|k| (k, String::new())).collect());
+        return Ok(keywords_with_sheet.into_iter().map(|(k, sn)| (k, String::new(), sn)).collect());
     }
 
     // 2. 解析关联列：列字母 -> 0-based 索引；列名需读表头查找
@@ -1451,20 +1459,16 @@ pub fn read_keywords_with_link(
     eprintln!("[kw_link] 关联列 '{}' 解析为列字母索引: {:?}", link_col, link_col_idx);
 
     // 3. 用轻量读取器读关联列（关键字所在行）
-    // 若已知列字母，直接读 (start_row, link_col_1based) 单点
-    let mut pairs = Vec::new();
+    let mut pairs: Vec<(String, String, String)> = Vec::new();
     if let Some(link_1based) = link_col_idx {
-        // 读 link 列的同行单元格
-        let link_vals = read_cells_from_range(file_path, sheet_name,
+        // 读 link 列的同行单元格（带 sheet 名）
+        let link_vals_with_sheet = read_cells_from_range_with_sheets(file_path, sheet_name,
             &format!("{}{}:{}{}", col_idx_to_letter(link_1based), start_row,
                      col_idx_to_letter(link_1based), end_row))?;
         // 配对（按顺序；若行数不一致取短的）
-        for (k, v) in keywords.iter().zip(link_vals.iter()) {
-            pairs.push((k.clone(), v.clone()));
-        }
-        // 关键字多于关联值（某些行关联列空），补空
-        while pairs.len() < keywords.len() {
-            pairs.push((keywords[pairs.len()].clone(), String::new()));
+        for (i, (k, sn)) in keywords_with_sheet.iter().enumerate() {
+            let v = link_vals_with_sheet.get(i).map(|(lv, _)| lv.clone()).unwrap_or_default();
+            pairs.push((k.clone(), v, sn.clone()));
         }
     } else {
         // 列名解析：回退用 calamine 读表头确定列字母（开销小，只读表头行）
@@ -1496,13 +1500,11 @@ pub fn read_keywords_with_link(
             if found_col_letter.is_some() { break; }
         }
         let letter = found_col_letter.ok_or_else(|| format!("找不到关联列: {}", link_col))?;
-        let link_vals = read_cells_from_range(file_path, sheet_name,
+        let link_vals_with_sheet = read_cells_from_range_with_sheets(file_path, sheet_name,
             &format!("{}{}:{}{}", letter, start_row, letter, end_row))?;
-        for (k, v) in keywords.iter().zip(link_vals.iter()) {
-            pairs.push((k.clone(), v.clone()));
-        }
-        while pairs.len() < keywords.len() {
-            pairs.push((keywords[pairs.len()].clone(), String::new()));
+        for (i, (k, sn)) in keywords_with_sheet.iter().enumerate() {
+            let v = link_vals_with_sheet.get(i).map(|(lv, _)| lv.clone()).unwrap_or_default();
+            pairs.push((k.clone(), v, sn.clone()));
         }
     }
 
@@ -1612,6 +1614,9 @@ pub struct KeywordCount {
 pub struct KeywordPresence {
     pub keyword: String,
     pub present: String, // "是" 或 "否"
+    /// 关键字来源的工作表名（用于按表分sheet导出）。单表时为空。
+    #[serde(default)]
+    pub source_sheet: String,
 }
 
 // ============================================================
@@ -1919,6 +1924,7 @@ pub fn check_presence(
     counts.into_iter().map(|c| KeywordPresence {
         keyword: c.keyword,
         present: if c.count > 0 { "是".to_string() } else { "否".to_string() },
+        source_sheet: String::new(),
     }).collect()
 }
 

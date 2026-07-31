@@ -1311,6 +1311,7 @@ pub fn presence_index(
         results.push(crate::excel_search::KeywordPresence {
             keyword: kw.clone(),
             present: if exists { "是".to_string() } else { "否".to_string() },
+            source_sheet: String::new(),
         });
     }
     eprintln!("[presence_index] 总耗时 {}ms (平均每关键字 {}ms)",

@@ -899,6 +899,7 @@ fn export_count(
 }
 
 /// 导出"判断是否出现"结果到 Excel
+/// 若关键字来自多个表（source_sheet 非空），按来源表分多个工作表，一一对应
 #[tauri::command]
 fn export_presence(
     presence: Vec<excel_search::KeywordPresence>,
@@ -906,34 +907,53 @@ fn export_presence(
 ) -> Result<String, String> {
     use rust_xlsxwriter::{Workbook, Format, FormatBorder, Color};
     let mut workbook = Workbook::new();
-    let sheet = workbook.add_worksheet();
-    sheet.set_name("出现判断").map_err(|e| format!("无法设置工作表名: {}", e))?;
     let hf = Format::new().set_bold().set_background_color(Color::RGB(0x4472C4))
         .set_font_color(Color::White).set_border(FormatBorder::Thin);
     let cf = Format::new().set_border(FormatBorder::Thin);
-    sheet.write_with_format(0, 0, "字段", &hf).map_err(|e| format!("写入失败: {}", e))?;
-    sheet.write_with_format(0, 1, "是否出现", &hf).map_err(|e| format!("写入失败: {}", e))?;
-    // 统计汇总
-    let yes_count = presence.iter().filter(|p| p.present == "是").count();
-    let no_count = presence.iter().filter(|p| p.present == "否").count();
-    sheet.write_with_format(0, 2, "汇总", &hf).map_err(|e| format!("写入失败: {}", e))?;
-    for (i, p) in presence.iter().enumerate() {
-        let r = (i + 1) as u32;
-        sheet.write_with_format(r, 0, p.keyword.as_str(), &cf).map_err(|e| format!("写入失败: {}", e))?;
-        let yes = p.present == "是";
-        let fmt = if yes {
-            Format::new().set_border(FormatBorder::Thin).set_font_color(Color::Green).set_bold()
+
+    // 按 source_sheet 分组（保留出现顺序）
+    let mut groups: Vec<(String, Vec<&excel_search::KeywordPresence>)> = Vec::new();
+    let mut group_idx: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for p in &presence {
+        let key = if p.source_sheet.is_empty() { "出现判断".to_string() } else { p.source_sheet.clone() };
+        if let Some(&idx) = group_idx.get(&key) {
+            groups[idx].1.push(p);
         } else {
-            Format::new().set_border(FormatBorder::Thin).set_font_color(Color::RGB(0xC00000))
-        };
-        sheet.write_with_format(r, 1, p.present.as_str(), &fmt).map_err(|e| format!("写入失败: {}", e))?;
+            let idx = groups.len();
+            group_idx.insert(key.clone(), idx);
+            groups.push((key, vec![p]));
+        }
     }
-    // 第一行汇总
-    let summary = format!("是 {} 个 / 否 {} 个 / 共 {} 个", yes_count, no_count, presence.len());
-    sheet.write_with_format(1, 2, summary.as_str(), &cf).map_err(|e| format!("写入失败: {}", e))?;
-    sheet.set_column_width(0, 30).map_err(|e| format!("设置列宽失败: {}", e))?;
-    sheet.set_column_width(1, 12).map_err(|e| format!("设置列宽失败: {}", e))?;
-    sheet.set_column_width(2, 28).map_err(|e| format!("设置列宽失败: {}", e))?;
+
+    // 单组时只建一个 sheet；多组时每组一个 sheet（按来源表一一对应）
+    for (sheet_name, items) in &groups {
+        let sheet = workbook.add_worksheet();
+        // sheet 名最多 31 字符（Excel 限制）
+        let sn = if sheet_name.len() > 31 { &sheet_name[..31] } else { sheet_name.as_str() };
+        sheet.set_name(sn).map_err(|e| format!("无法设置工作表名: {}", e))?;
+        sheet.write_with_format(0, 0, "字段", &hf).map_err(|e| format!("写入失败: {}", e))?;
+        sheet.write_with_format(0, 1, "是否出现", &hf).map_err(|e| format!("写入失败: {}", e))?;
+        let yes_count = items.iter().filter(|p| p.present == "是").count();
+        let no_count = items.iter().filter(|p| p.present == "否").count();
+        sheet.write_with_format(0, 2, "汇总", &hf).map_err(|e| format!("写入失败: {}", e))?;
+        for (i, p) in items.iter().enumerate() {
+            let r = (i + 1) as u32;
+            sheet.write_with_format(r, 0, p.keyword.as_str(), &cf).map_err(|e| format!("写入失败: {}", e))?;
+            let yes = p.present == "是";
+            let fmt = if yes {
+                Format::new().set_border(FormatBorder::Thin).set_font_color(Color::Green).set_bold()
+            } else {
+                Format::new().set_border(FormatBorder::Thin).set_font_color(Color::RGB(0xC00000))
+            };
+            sheet.write_with_format(r, 1, p.present.as_str(), &fmt).map_err(|e| format!("写入失败: {}", e))?;
+        }
+        let summary = format!("是 {} 个 / 否 {} 个 / 共 {} 个", yes_count, no_count, items.len());
+        sheet.write_with_format(1, 2, summary.as_str(), &cf).map_err(|e| format!("写入失败: {}", e))?;
+        sheet.set_column_width(0, 30).map_err(|e| format!("设置列宽失败: {}", e))?;
+        sheet.set_column_width(1, 12).map_err(|e| format!("设置列宽失败: {}", e))?;
+        sheet.set_column_width(2, 28).map_err(|e| format!("设置列宽失败: {}", e))?;
+    }
+
     workbook.save(&output_path).map_err(|e| format!("保存失败: {}", e))?;
     Ok(format!("出现判断结果已保存到: {}", output_path))
 }
@@ -1066,17 +1086,17 @@ fn batch_search_excel(
     )?;
     eprintln!("[batch] read_keywords 耗时 {}ms (读到 {} 个)", t_kw.elapsed().as_millis(), kw_link.len());
     // dedup_kw_link：去重后的列表，相同 (关键字,关联值) 只留一个。系统永远只搜这个，避免重复搜索
-    let mut dedup_kw_link: Vec<(String, String)> = Vec::new();
+    let mut dedup_kw_link: Vec<(String, String, String)> = Vec::new();
     let mut dedup_seen = std::collections::HashSet::new();
     for p in &kw_link {
-        if dedup_seen.insert(p.clone()) {
+        if dedup_seen.insert((p.0.clone(), p.1.clone())) {
             dedup_kw_link.push(p.clone());
         }
     }
     let dedup_count = kw_link.len() - dedup_kw_link.len();
     eprintln!("[batch] 源关键字 {} 个, 去重后 {} 个 (重复 {})", kw_link.len(), dedup_kw_link.len(), dedup_count);
     // keywords：去重列表的关键字部分，给 count_index / count_keywords 用
-    let keywords: Vec<String> = dedup_kw_link.iter().map(|(k, _)| k.clone()).collect();
+    let keywords: Vec<String> = dedup_kw_link.iter().map(|(k, _, _)| k.clone()).collect();
     let _ = app_handle.emit("excel-progress", excel_search::ExcelSearchProgress {
         current_file: config.source_file.clone(), files_scanned: keywords.len() as u64,
         stage: format!("正在搜索（去重后 {} 个关键字）...", keywords.len()),
@@ -1092,7 +1112,7 @@ fn batch_search_excel(
         let total_list = excel_search::parse_field_list(&config.total_fields);
 
         let aggregations: Vec<excel_search::AggregationResult> = if use_index {
-            kw_link.iter().map(|(kw, link_val)| {
+            kw_link.iter().map(|(kw, link_val, sn)| {
                 let mut matched = sqlite_index::search_exact_index(
                     &db_path, kw, config.case_sensitive, 0,
                     &config.search_columns, &config.search_sheets,
@@ -1109,7 +1129,7 @@ fn batch_search_excel(
             }).collect()
         } else {
             let excel_files = excel_search::read_all_excel_files(&config.search_dirs, config.search_depth)?;
-            kw_link.iter().map(|(kw, link_val)| {
+            kw_link.iter().map(|(kw, link_val, sn)| {
                 let mut matched = excel_search::search_exact(
                     &excel_files, kw, config.case_sensitive, 0,
                     &config.search_columns, &config.search_sheets,
@@ -1178,9 +1198,9 @@ fn batch_search_excel(
                 if !config.dedup_keywords {
                     let map: std::collections::HashMap<&str, &str> = presence.iter()
                         .map(|p| (p.keyword.as_str(), p.present.as_str())).collect();
-                    presence = kw_link.iter().map(|(kw, _)| {
+                    presence = kw_link.iter().map(|(kw, _, sn)| {
                         let present = map.get(kw.as_str()).copied().unwrap_or("否");
-                        excel_search::KeywordPresence { keyword: kw.clone(), present: present.to_string() }
+                        excel_search::KeywordPresence { keyword: kw.clone(), present: present.to_string(), source_sheet: sn.clone() }
                     }).collect();
                 }
                 let elapsed = start.elapsed().as_millis() as u64;
@@ -1198,7 +1218,7 @@ fn batch_search_excel(
                 if !config.dedup_keywords {
                     let map: std::collections::HashMap<&str, u64> = counts.iter()
                         .map(|c| (c.keyword.as_str(), c.count)).collect();
-                    counts = kw_link.iter().map(|(kw, _)| {
+                    counts = kw_link.iter().map(|(kw, _, sn)| {
                         let cnt = map.get(kw.as_str()).copied().unwrap_or(0);
                         excel_search::KeywordCount { keyword: kw.clone(), count: cnt }
                     }).collect();
@@ -1216,7 +1236,7 @@ fn batch_search_excel(
             // 优化：按 dedup_kw_link 搜索（去重后），结果再展开到 kw_link
             if use_index && link_active {
                 if is_presence {
-                    let presence: Vec<excel_search::KeywordPresence> = dedup_kw_link.iter().map(|(kw, link_val)| {
+                    let presence: Vec<excel_search::KeywordPresence> = dedup_kw_link.iter().map(|(kw, link_val, sn)| {
                         let matched = sqlite_index::search_exact_index(
                             &db_path, kw, config.case_sensitive, 0,
                             &config.search_columns, &config.search_sheets,
@@ -1230,15 +1250,16 @@ fn batch_search_excel(
                         excel_search::KeywordPresence {
                             keyword: kw.clone(),
                             present: if present { "是".to_string() } else { "否".to_string() },
+                            source_sheet: sn.clone(),
                         }
                     }).collect();
                     // 展开去重结果到完整列表
                     let presence = if !config.dedup_keywords {
                         let map: std::collections::HashMap<String, &str> = dedup_kw_link.iter().zip(presence.iter())
                             .map(|(p, r)| (format!("{}{}", p.0, p.1), r.present.as_str())).collect();
-                        kw_link.iter().map(|(kw, lv)| {
+                        kw_link.iter().map(|(kw, lv, sn)| {
                             let present = map.get(&format!("{}{}", kw, lv)).copied().unwrap_or("否");
-                            excel_search::KeywordPresence { keyword: kw.clone(), present: present.to_string() }
+                            excel_search::KeywordPresence { keyword: kw.clone(), present: present.to_string(), source_sheet: sn.clone() }
                         }).collect()
                     } else { presence };
                     let elapsed = start.elapsed().as_millis() as u64;
@@ -1247,7 +1268,7 @@ fn batch_search_excel(
                     });
                     return Ok(serde_json::json!({ "presence_mode": true, "presence": presence, "stats": { "elapsed_ms": elapsed } }));
                 } else {
-                    let counts: Vec<excel_search::KeywordCount> = dedup_kw_link.iter().map(|(kw, link_val)| {
+                    let counts: Vec<excel_search::KeywordCount> = dedup_kw_link.iter().map(|(kw, link_val, sn)| {
                         let matched = sqlite_index::search_exact_index(
                             &db_path, kw, config.case_sensitive, 0,
                             &config.search_columns, &config.search_sheets,
@@ -1289,7 +1310,7 @@ fn batch_search_excel(
                     cache.get(kw).unwrap().clone()
                 };
                 if is_presence {
-                    let presence: Vec<excel_search::KeywordPresence> = dedup_kw_link.iter().map(|(kw, link_val)| {
+                    let presence: Vec<excel_search::KeywordPresence> = dedup_kw_link.iter().map(|(kw, link_val, sn)| {
                         let matched = get_matched(kw, &mut search_cache);
                         let present = matched.iter().any(|r| {
                             let key = excel_search::resolve_link_col_key(link_target, &r.headers);
@@ -1300,14 +1321,15 @@ fn batch_search_excel(
                         excel_search::KeywordPresence {
                             keyword: kw.clone(),
                             present: if present { "是".to_string() } else { "否".to_string() },
+                            source_sheet: sn.clone(),
                         }
                     }).collect();
                     let presence = if !config.dedup_keywords {
                         let map: std::collections::HashMap<String, &str> = dedup_kw_link.iter().zip(presence.iter())
                             .map(|(p, r)| (format!("{}{}", p.0, p.1), r.present.as_str())).collect();
-                        kw_link.iter().map(|(kw, lv)| {
+                        kw_link.iter().map(|(kw, lv, sn)| {
                             let present = map.get(&format!("{}{}", kw, lv)).copied().unwrap_or("否");
-                            excel_search::KeywordPresence { keyword: kw.clone(), present: present.to_string() }
+                            excel_search::KeywordPresence { keyword: kw.clone(), present: present.to_string(), source_sheet: sn.clone() }
                         }).collect()
                     } else { presence };
                     let elapsed = start.elapsed().as_millis() as u64;
@@ -1316,7 +1338,7 @@ fn batch_search_excel(
                     });
                     return Ok(serde_json::json!({ "presence_mode": true, "presence": presence, "stats": { "elapsed_ms": elapsed, "files_scanned": excel_files.len() } }));
                 } else {
-                    let counts: Vec<excel_search::KeywordCount> = dedup_kw_link.iter().map(|(kw, link_val)| {
+                    let counts: Vec<excel_search::KeywordCount> = dedup_kw_link.iter().map(|(kw, link_val, sn)| {
                         let matched = get_matched(kw, &mut search_cache);
                         let mut seen = std::collections::HashSet::new();
                         for r in &matched {
@@ -1349,14 +1371,15 @@ fn batch_search_excel(
                 let mut presence: Vec<excel_search::KeywordPresence> = counts.iter().map(|c| excel_search::KeywordPresence {
                     keyword: c.keyword.clone(),
                     present: if c.count > 0 { "是".to_string() } else { "否".to_string() },
+                    source_sheet: String::new(),
                 }).collect();
                 // 不去重时：展开为完整列表（每行一个"是/否"）
                 if !config.dedup_keywords {
                     let map: std::collections::HashMap<&str, &str> = presence.iter()
                         .map(|p| (p.keyword.as_str(), p.present.as_str())).collect();
-                    presence = kw_link.iter().map(|(kw, _)| {
+                    presence = kw_link.iter().map(|(kw, _, sn)| {
                         let present = map.get(kw.as_str()).copied().unwrap_or("否");
-                        excel_search::KeywordPresence { keyword: kw.clone(), present: present.to_string() }
+                        excel_search::KeywordPresence { keyword: kw.clone(), present: present.to_string(), source_sheet: sn.clone() }
                     }).collect();
                 }
                 Ok(serde_json::json!({ "presence_mode": true, "presence": presence, "stats": { "elapsed_ms": elapsed, "files_scanned": excel_files.len() } }))
@@ -1365,7 +1388,7 @@ fn batch_search_excel(
                 if !config.dedup_keywords {
                     let map: std::collections::HashMap<&str, u64> = counts.iter()
                         .map(|c| (c.keyword.as_str(), c.count)).collect();
-                    counts = kw_link.iter().map(|(kw, _)| {
+                    counts = kw_link.iter().map(|(kw, _, sn)| {
                         let cnt = map.get(kw.as_str()).copied().unwrap_or(0);
                         excel_search::KeywordCount { keyword: kw.clone(), count: cnt }
                     }).collect();
