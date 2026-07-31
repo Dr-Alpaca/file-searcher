@@ -235,118 +235,33 @@ pub fn read_range_lightweight(
             Ok(f) => f,
             Err(_) => continue,
         };
-        // 【优化】整个 sheet XML 读进内存（162MB 可接受），用字符串查找定位 start_row，
-        // 避免 quick_xml 逐 event 扫描前面所有行（G100000 要扫10万行，61秒）
-        let mut xml_str = String::new();
-        use std::io::Read;
-        let mut reader = std::io::BufReader::with_capacity(1024 * 1024, f);
-        reader.read_to_string(&mut xml_str).map_err(|e| format!("读取 sheet XML 失败: {}", e))?;
-
-        // 字符串查找定位到 start_row 附近：找 <row r="start_row"
-        let start_marker = format!("<row r=\"{}\"", start_row);
-        let scan_start = xml_str.find(&start_marker).unwrap_or(0);
-        // 只解析从 start_row 开始的部分（到 end_row + 一点余量）
-        let end_marker = format!("<row r=\"{}\"", end_row + 1);
-        let scan_end = xml_str[scan_start..].find(&end_marker)
-            .map(|pos| scan_start + pos)
-            .unwrap_or(xml_str.len());
-        let xml_slice = &xml_str[scan_start..scan_end];
-
-        let mut xml = Reader::from_str(xml_slice);
-        xml.trim_text(true);
-
+        // 【策略选择】根据 start_row 大小自动选最优方式：
+        //   - 小行号（≤1000）：流式解析（quick_xml event），找到目标行即停，不读完整文件
+        //   - 大行号（>1000）：字符串查找（read_to_string + str::find），直接定位，不逐 event 扫描
+        // 实测：G1:G10000 用流式 11 秒，用字符串查找 94 秒（7 表 × 180MB 全读）
+        //       G100000:G110000 用字符串查找 2 秒，用流式 61 秒（扫 10 万行）
         let mut buf = Vec::with_capacity(65536);
         let mut values: Vec<String> = Vec::new();
-        let mut in_target_row = false;
-        let mut current_col: Option<usize> = None;
-        let mut current_t: String = String::new();
-        let mut cell_type: Option<String> = None;
-        let mut in_v = false;
-        let mut in_is = false;
 
-        loop {
-            match xml.read_event_into(&mut buf) {
-                Ok(Event::Start(e)) => {
-                    match e.name().as_ref() {
-                        b"row" => {
-                            let mut row_num: Option<usize> = None;
-                            for attr in e.attributes().flatten() {
-                                if attr.key.as_ref() == b"r" {
-                                    row_num = cow_str(attr.value.as_ref()).parse().ok();
-                                }
-                            }
-                            match row_num {
-                                Some(r) if r >= start_row && r <= end_row => in_target_row = true,
-                                Some(r) if r > end_row => {
-                                    break;
-                                }
-                                _ => in_target_row = false,
-                            }
-                        }
-                        b"c" if in_target_row => {
-                            let mut col_idx: Option<usize> = None;
-                            let mut t_attr: Option<String> = None;
-                            for attr in e.attributes().flatten() {
-                                match attr.key.as_ref() {
-                                    b"r" => {
-                                        let r = cow_str(attr.value.as_ref());
-                                        if let Some((_, c)) = parse_cell_ref(&r) {
-                                            col_idx = Some(c);
-                                        }
-                                    }
-                                    b"t" => {
-                                        t_attr = Some(cow_str(attr.value.as_ref()));
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            current_col = col_idx;
-                            cell_type = t_attr;
-                            current_t.clear();
-                        }
-                        b"v" => { in_v = true; }
-                        b"is" => { in_is = true; }
-                        b"t" if in_is => { in_v = true; }
-                        _ => {}
-                    }
-                }
-                Ok(Event::End(e)) => {
-                    match e.name().as_ref() {
-                        b"row" => { in_target_row = false; }
-                        b"c" if in_target_row => {
-                            if let Some(col) = current_col {
-                                if col + 1 >= start_col && col + 1 <= end_col {
-                                    let val = resolve_value(&cell_type, &current_t, &shared_strings);
-                                    if !val.is_empty() {
-                                        values.push(val);
-                                    }
-                                }
-                            }
-                            current_col = None;
-                            cell_type = None;
-                            current_t.clear();
-                        }
-                        b"v" => { in_v = false; }
-                        b"is" => { in_is = false; in_v = false; }
-                        b"t" if in_is => { in_v = false; }
-                        _ => {}
-                    }
-                }
-                Ok(Event::Text(e)) => {
-                    if in_v && in_target_row {
-                        current_t.push_str(&e.unescape().map_err(|er| format!("XML 转义失败: {}", er))?);
-                    }
-                }
-                Ok(Event::CData(e)) => {
-                    if in_v && in_target_row {
-                        current_t.push_str(&String::from_utf8_lossy(e.as_ref()));
-                    }
-                }
-                Ok(Event::Eof) => break,
-                Err(e) => return Err(format!("解析 sheet XML 失败: {}", e)),
-                _ => {}
-            }
-            buf.clear();
+        if start_row > 1000 {
+            // 大行号：字符串查找，直接定位到目标行，不逐 event 扫描
+            use std::io::Read;
+            let mut xml_str = String::new();
+            let mut reader = std::io::BufReader::with_capacity(1024 * 1024, f);
+            reader.read_to_string(&mut xml_str).map_err(|e| format!("读取 sheet XML 失败: {}", e))?;
+            let sm = format!("<row r=\"{}\"", start_row);
+            let em = format!("<row r=\"{}\"", end_row + 1);
+            let ss = xml_str.find(&sm).unwrap_or(0);
+            let se = xml_str[ss..].find(&em).map(|p| ss + p).unwrap_or(xml_str.len());
+            let mut xml = Reader::from_str(&xml_str[ss..se]);
+            xml.trim_text(true);
+            values = parse_sheet_xml(&mut xml, &mut buf, &shared_strings, start_row, end_row, start_col, end_col)?;
+        } else {
+            // 小行号：流式解析，找到目标行即停，不读完整文件
+            let mut buf_reader = std::io::BufReader::with_capacity(1024 * 1024, f);
+            let mut xml = Reader::from_reader(buf_reader);
+            xml.trim_text(true);
+            values = parse_sheet_xml(&mut xml, &mut buf, &shared_strings, start_row, end_row, start_col, end_col)?;
         }
 
         if !values.is_empty() {
@@ -372,4 +287,101 @@ fn resolve_value(cell_type: &Option<String>, raw: &str, shared_strings: &[String
         // 数字、布尔等：直接返回原始值
         _ => raw.to_string(),
     }
+}
+
+/// 解析 sheet XML 中目标行范围内的单元格值（两种路径共用）
+fn parse_sheet_xml<R: std::io::BufRead>(
+    xml: &mut quick_xml::Reader<R>,
+    buf: &mut Vec<u8>,
+    shared_strings: &[String],
+    start_row: usize,
+    end_row: usize,
+    start_col: usize,
+    end_col: usize,
+) -> Result<Vec<String>, String> {
+    let mut values = Vec::new();
+    let mut in_target_row = false;
+    let mut current_col: Option<usize> = None;
+    let mut current_t: String = String::new();
+    let mut cell_type: Option<String> = None;
+    let mut in_v = false;
+    let mut in_is = false;
+
+    loop {
+        match xml.read_event_into(buf) {
+            Ok(Event::Start(e)) => {
+                match e.name().as_ref() {
+                    b"row" => {
+                        let mut row_num: Option<usize> = None;
+                        for attr in e.attributes().flatten() {
+                            if attr.key.as_ref() == b"r" {
+                                row_num = cow_str(attr.value.as_ref()).parse().ok();
+                            }
+                        }
+                        match row_num {
+                            Some(r) if r >= start_row && r <= end_row => in_target_row = true,
+                            Some(r) if r > end_row => { break; }
+                            _ => in_target_row = false,
+                        }
+                    }
+                    b"c" if in_target_row => {
+                        let mut col_idx: Option<usize> = None;
+                        let mut t_attr: Option<String> = None;
+                        for attr in e.attributes().flatten() {
+                            match attr.key.as_ref() {
+                                b"r" => {
+                                    let r = cow_str(attr.value.as_ref());
+                                    if let Some((_, c)) = parse_cell_ref(&r) { col_idx = Some(c); }
+                                }
+                                b"t" => { t_attr = Some(cow_str(attr.value.as_ref())); }
+                                _ => {}
+                            }
+                        }
+                        current_col = col_idx;
+                        cell_type = t_attr;
+                        current_t.clear();
+                    }
+                    b"v" => { in_v = true; }
+                    b"is" => { in_is = true; }
+                    b"t" if in_is => { in_v = true; }
+                    _ => {}
+                }
+            }
+            Ok(Event::End(e)) => {
+                match e.name().as_ref() {
+                    b"row" => { in_target_row = false; }
+                    b"c" if in_target_row => {
+                        if let Some(col) = current_col {
+                            if col + 1 >= start_col && col + 1 <= end_col {
+                                let val = resolve_value(&cell_type, &current_t, &shared_strings);
+                                if !val.is_empty() { values.push(val); }
+                            }
+                        }
+                        current_col = None;
+                        cell_type = None;
+                        current_t.clear();
+                    }
+                    b"v" => { in_v = false; }
+                    b"is" => { in_is = false; in_v = false; }
+                    b"t" if in_is => { in_v = false; }
+                    _ => {}
+                }
+            }
+            Ok(Event::Text(e)) => {
+                if in_v && in_target_row {
+                    current_t.push_str(&e.unescape().map_err(|er| format!("XML 转义失败: {}", er))?);
+                }
+            }
+            Ok(Event::CData(e)) => {
+                if in_v && in_target_row {
+                    current_t.push_str(&String::from_utf8_lossy(e.as_ref()));
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(format!("解析 sheet XML 失败: {}", e)),
+            _ => {}
+        }
+        buf.clear();
+    }
+    Ok(values)
 }

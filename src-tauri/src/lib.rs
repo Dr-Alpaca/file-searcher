@@ -1054,6 +1054,11 @@ fn batch_search_excel(
 
     // ---- 读取关键字 + 关联值，构建去重映射 ----
     // kw_link：源文件每行一个 (关键字, 关联值)，完整保留（用于逐行模式展开）
+    let _ = app_handle.emit("excel-progress", excel_search::ExcelSearchProgress {
+        current_file: config.source_file.clone(), files_scanned: 0,
+        stage: format!("正在读取源文件关键字（范围 {}, 工作表 {}）...", config.cell_range,
+            if config.source_sheet.is_empty() { "全部".to_string() } else { config.source_sheet.clone() }),
+    });
     let t_kw = std::time::Instant::now();
     let kw_link = excel_search::read_keywords_with_link(
         &config.source_file, &config.source_sheet, &config.cell_range,
@@ -1072,6 +1077,10 @@ fn batch_search_excel(
     eprintln!("[batch] 源关键字 {} 个, 去重后 {} 个 (重复 {})", kw_link.len(), dedup_kw_link.len(), dedup_count);
     // keywords：去重列表的关键字部分，给 count_index / count_keywords 用
     let keywords: Vec<String> = dedup_kw_link.iter().map(|(k, _)| k.clone()).collect();
+    let _ = app_handle.emit("excel-progress", excel_search::ExcelSearchProgress {
+        current_file: config.source_file.clone(), files_scanned: keywords.len() as u64,
+        stage: format!("正在搜索（去重后 {} 个关键字）...", keywords.len()),
+    });
     // link_active：源关联列 + 范围关联列都填了才启用关联校验
     let link_target = config.link_target_col.trim();
     let link_active = !link_target.is_empty() && !config.link_source_col.trim().is_empty();
@@ -1154,6 +1163,10 @@ fn batch_search_excel(
         // ---- 路径 A：索引批量查询（无关联校验，关键字适中）----
         // 判断模式用 presence_index（EXISTS 找到即停，快）；统计模式用 count_index（需计数）
         if use_index_join {
+            let _ = app_handle.emit("excel-progress", excel_search::ExcelSearchProgress {
+                current_file: String::new(), files_scanned: keywords.len() as u64,
+                stage: format!("正在通过 SQLite 索引搜索 {} 个关键字...", keywords.len()),
+            });
             let t_sql = std::time::Instant::now();
             if is_presence {
                 // 判断模式：EXISTS 快速判断
