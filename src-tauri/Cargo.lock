@@ -947,6 +947,7 @@ dependencies = [
 name = "file-searcher"
 version = "2.2.0"
 dependencies = [
+ "aho-corasick",
  "calamine",
  "chrono",
  "docx-rs",

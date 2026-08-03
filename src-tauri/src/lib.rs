@@ -1165,11 +1165,10 @@ fn batch_search_excel(
 // ============================================================
 // 判断是否出现模式 / 统计模式（共用三条路径）
 // ============================================================
-// 策略选择（自动选最快路径）：
-//   路径A：有索引 + 无关联校验 + 关键字≤5000 -> SQLite 批量 JOIN（count_index），一次 SQL 最快
-//   路径B：有索引 + 有关联校验              -> 索引逐个取行 + link_match 过滤（需行数据）
-//   路径C：无索引 / 关键字>5000              -> calamine count_keywords 一次遍历同时检查所有关键字
-//          （LIKE 无法走索引，海量关键字时 JOIN 的 N 次全扫比单次遍历慢）
+// 策略选择（方案 B：Aho-Corasick 单遍匹配，与关键字数量无关）：
+//   路径A：有索引 + 无关联校验 -> 从 SQLite 流式读单元格 + AC 单遍匹配（presence_index / count_index）
+//   路径B：有索引 + 有关联校验 -> 索引逐个取行 + link_match 过滤（需行数据做关联校验）
+//   路径C：无索引               -> calamine count_keywords 读文件到内存 + AC 单遍匹配
 //
 // 【展开逻辑】dedup_keywords=false 时，所有路径都把去重结果映射回 kw_link 完整列表：
 //   先搜 dedup_kw_link 得到 关键字->结果 映射，再按 kw_link 顺序查表回填，每行一个结果。
@@ -1178,16 +1177,13 @@ fn batch_search_excel(
     let is_presence = config.enable_presence;
     let is_count = config.enable_count;
     if is_presence || is_count {
-        // 阈值放宽：SQLite 的 LIKE 全表扫描（C 实现）比 calamine 的 Rust contains 快，
-    // 10000+ 关键字也走索引 JOIN。仅当无索引或关联校验时才走 calamine。
-    const INDEX_KW_THRESHOLD: usize = 200000;
-    let use_index_join = use_index && !link_active && keywords.len() <= INDEX_KW_THRESHOLD;
+        // 有索引且无关联校验 → 路径 A（AC 单遍匹配，无需按关键字数量分流）
+        let use_index_join = use_index && !link_active;
         eprintln!("[presence/count] use_index={} link_active={} kw={} -> 路径A={}/B={} C兜底",
             use_index, link_active, keywords.len(),
             use_index_join, use_index && link_active);
 
-        // ---- 路径 A：索引批量查询（无关联校验，关键字适中）----
-        // 判断模式用 presence_index（EXISTS 找到即停，快）；统计模式用 count_index（需计数）
+        // ---- 路径 A：索引 + 无关联校验 → AC 单遍匹配（presence_index / count_index）----
         if use_index_join {
             let _ = app_handle.emit("excel-progress", excel_search::ExcelSearchProgress {
                 current_file: String::new(), files_scanned: keywords.len() as u64,
@@ -1195,7 +1191,7 @@ fn batch_search_excel(
             });
             let t_sql = std::time::Instant::now();
             if is_presence {
-                // 判断模式：EXISTS 快速判断
+                // 判断模式：AC 单遍匹配（一次扫描标记所有关键字）
                 let mut presence = sqlite_index::presence_index(
                     &db_path, &keywords, config.case_sensitive,
                     &config.search_columns, &config.search_sheets,
@@ -1298,8 +1294,8 @@ fn batch_search_excel(
                 }
             }
 
-            // ---- 路径 C：calamine（无索引 / 海量关键字）----
-            // 无索引或关键字超5000时走这条。读文件进内存，count_keywords 一次遍历同时检查所有关键字
+            // ---- 路径 C：calamine（无索引）----
+            // 无索引时读文件进内存，count_keywords（方案 B：AC 单遍匹配）一次遍历同时检查所有关键字
             let excel_files = excel_search::read_all_excel_files(&config.search_dirs, config.search_depth)?;
             if link_active {
                 // 有关联校验：逐个 search_exact + link_match

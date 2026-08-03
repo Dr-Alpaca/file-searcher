@@ -27,3 +27,7 @@ rayon = "1"
 rusqlite = { version = "0.31", features = ["bundled"] }
 quick-xml = "0.31"
 zip = "0.6"
+aho-corasick = "1"
+
+[profile.release]
+incremental = true

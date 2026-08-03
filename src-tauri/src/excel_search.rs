@@ -1938,6 +1938,52 @@ pub fn check_presence(
 /// 统计模式：对每个关键字统计它在搜索范围内出现的行数（同一行多次命中只算1次）
 /// 受 search_columns、search_sheets 过滤（同搜索语义）
 /// 批量优化：一次遍历每个 sheet 的每行，同时检查所有关键字，避免 N 次全表扫描
+// ============================================================
+// Aho-Corasick 多模式匹配辅助（方案 B：单遍扫描所有关键字）
+// ============================================================
+
+/// 构建关键字匹配器。case_insensitive 时模式统一做 Unicode 小写折叠。
+/// 空关键字不进入匹配器（aho-corasick 不允许空模式），由调用方单独处理。
+pub(crate) fn ac_build(keywords: &[String], case_sensitive: bool) -> aho_corasick::AhoCorasick {
+    let pats: Vec<String> = keywords
+        .iter()
+        .filter(|k| !k.is_empty())
+        .map(|k| if case_sensitive { k.clone() } else { k.to_lowercase() })
+        .collect();
+    aho_corasick::AhoCorasickBuilder::new()
+        .build(&pats)
+        .expect("构建关键字匹配器失败")
+}
+
+/// 扫描单个单元格文本，把命中的关键字索引置 true。
+/// case_insensitive 时按 Unicode 小写折叠（与 to_lowercase 语义一致）；
+/// 值不含 ASCII 大写字母时零分配（中文/数字场景无开销）。
+pub(crate) fn ac_scan_bool(
+    hits: &mut [bool],
+    matcher: &aho_corasick::AhoCorasick,
+    value: &str,
+    case_sensitive: bool,
+) {
+    if case_sensitive {
+        for m in matcher.find_overlapping_iter(value.as_bytes()) {
+            hits[m.pattern().as_usize()] = true;
+        }
+    } else {
+        let lv = if value.chars().any(|c| c.is_uppercase()) {
+            std::borrow::Cow::Owned(value.to_lowercase())
+        } else {
+            std::borrow::Cow::Borrowed(value)
+        };
+        for m in matcher.find_overlapping_iter(lv.as_bytes()) {
+            hits[m.pattern().as_usize()] = true;
+        }
+    }
+}
+
+/// 统计模式：对每个关键字统计它在搜索范围内出现的行数（同一行多次命中只算1次）
+/// 受 search_columns、search_sheets 过滤（同搜索语义）
+/// 【方案 B】Aho-Corasick 单遍匹配：一次扫描同时检查所有关键字，
+/// 复杂度 O(单元格文本总长度)，与关键字数量无关（原实现为 O(单元格数 × 关键字数)）。
 pub fn count_keywords(
     excel_files: &[ExcelFile],
     keywords: &[String],
@@ -1949,17 +1995,15 @@ pub fn count_keywords(
         return Vec::new();
     }
 
-    // 预计算每个关键字的低效版本（仅 case_insensitive 时需要）
-    let kw_lowers: Vec<String> = if case_sensitive {
-        Vec::new()
-    } else {
-        keywords.iter().map(|k| k.to_lowercase()).collect()
-    };
-
+    let matcher = ac_build(keywords, case_sensitive);
+    let empty_ids: Vec<usize> = keywords.iter().enumerate()
+        .filter(|(_, k)| k.is_empty())
+        .map(|(i, _)| i)
+        .collect();
     let sheet_filter = parse_sheet_filter(search_sheets);
-    // 用单一 HashMap 去重：key=(keyword_idx, file, sheet, row_idx)
-    let mut row_set: std::collections::HashSet<(usize, String, String, usize)> =
-        std::collections::HashSet::new();
+
+    let mut counts: Vec<u64> = vec![0; keywords.len()];
+    let mut hits: Vec<bool> = vec![false; keywords.len()];
 
     for file in excel_files.iter() {
         for sheet in &file.sheets {
@@ -1968,45 +2012,29 @@ pub fn count_keywords(
             }
             let col_filter = resolve_search_columns(search_columns, &sheet.headers);
 
-            for (row_idx, row) in sheet.rows.iter().enumerate() {
-                // 对每一行，同时检查所有关键字
-                let mut row_matched = vec![false; keywords.len()];
-
+            for row in sheet.rows.iter() {
+                hits.fill(false);
+                let mut any_cell = false;
                 for (col_name, col_value) in row.iter() {
                     if let Some(ref filter) = col_filter {
                         if !filter.contains(col_name) { continue; }
                     }
-
-                    if case_sensitive {
-                        for (i, kw) in keywords.iter().enumerate() {
-                            if !row_matched[i] && col_value.contains(kw) {
-                                row_matched[i] = true;
-                            }
-                        }
-                    } else {
-                        let lv = col_value.to_lowercase();
-                        for (i, kw) in kw_lowers.iter().enumerate() {
-                            if !row_matched[i] && lv.contains(kw) {
-                                row_matched[i] = true;
-                            }
-                        }
-                    }
+                    any_cell = true;
+                    ac_scan_bool(&mut hits, &matcher, col_value, case_sensitive);
                 }
-
-                // 汇总匹配结果（一行最多计1次）
-                for i in 0..keywords.len() {
-                    if row_matched[i] {
-                        row_set.insert((i, file.path.clone(), sheet.sheet_name.clone(), row_idx));
+                // 空关键字：只要该行有过滤范围内的单元格即视为命中（contains("") 语义）
+                if any_cell {
+                    for &e in &empty_ids {
+                        hits[e] = true;
+                    }
+                    for (i, &h) in hits.iter().enumerate() {
+                        if h {
+                            counts[i] += 1;
+                        }
                     }
                 }
             }
         }
-    }
-
-    // 从 row_set 统计每个关键字的行数
-    let mut counts: Vec<u64> = vec![0; keywords.len()];
-    for entry in &row_set {
-        counts[entry.0] += 1;
     }
 
     keywords.iter().enumerate().map(|(i, kw)| KeywordCount {
@@ -2014,7 +2042,6 @@ pub fn count_keywords(
         count: counts[i],
     }).collect()
 }
-
 /// 从指定范围读取所有值，然后对每个值执行搜索（串行）
 pub fn batch_search_from_range(
     config: &BatchSearchConfig,

@@ -1047,19 +1047,13 @@ pub fn search_associative_index(
 /// 海量关键字时 LIKE 无法走索引，反而慢，应走 calamine count_keywords。
 ///
 /// 【返回】每个关键字一个 KeywordCount。未命中的关键字（JOIN INNER 不返回）补 count=0。
-pub fn count_index(
-    db_path: &str,
-    keywords: &[String],
-    case_sensitive: bool,
+/// 构建列/表过滤条件（列过滤、工作表过滤），返回 WHERE 附加条件与绑定参数。
+/// 关键字匹配已移到 Rust 端（方案 B），SQL 只负责按列/表缩小读取范围。
+fn build_cell_filter(
+    conn: &rusqlite::Connection,
     search_columns: &str,
     search_sheets: &str,
-) -> Result<Vec<crate::excel_search::KeywordCount>, String> {
-    let conn = rusqlite::Connection::open(db_path)
-        .map_err(|e| format!("无法打开数据库: {}", e))?;
-    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
-    let _ = ensure_indexes(&conn);
-
-    // 解析列过滤（同 search_exact_index 逻辑）
+) -> Result<(String, Vec<Box<dyn rusqlite::ToSql>>), String> {
     let mut col_indices: Vec<i32> = Vec::new();
     let mut col_names_raw: Vec<String> = Vec::new();
     let raw = search_columns.trim();
@@ -1078,182 +1072,11 @@ pub fn count_index(
             for name in &col_names_raw {
                 let mut st = conn.prepare(
                     "SELECT DISTINCT col_index FROM cells WHERE lower(col_name) = ?1"
-                ).map_err(|e| format!("准备查询失败: {}", e))?;
+                ).map_err(|e| format!("准备列索引查询失败: {}", e))?;
                 let rows: Vec<i32> = st.query_map(
                     rusqlite::params![name.to_lowercase()],
                     |row| row.get::<_, i32>(0),
-                ).map_err(|e| format!("查询失败: {}", e))?
-                .filter_map(|r| r.ok()).collect();
-                col_indices.extend(rows);
-            }
-        }
-    }
-
-    // 解析工作表过滤
-    let sheet_patterns: Vec<String> = {
-        let raw = search_sheets.trim();
-        if raw.is_empty() {
-            Vec::new()
-        } else {
-            let n = raw.replace('，', ",").replace('；', ",").replace(';', ",");
-            n.split(',').map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).collect()
-        }
-    };
-
-    // ---- 批量 JOIN 方案 ----
-    // 把关键字写入临时表 search_keys，然后一次 JOIN 查出所有匹配的 (keyword, row)，
-    // GROUP BY keyword 去重计数，避免 N 次查询。
-    conn.execute_batch(
-        "CREATE TEMP TABLE IF NOT EXISTS _count_keys (id INTEGER PRIMARY KEY, keyword TEXT NOT NULL); DELETE FROM _count_keys;"
-    ).map_err(|e| format!("创建临时表失败: {}", e))?;
-
-    // 事务批量插入关键字
-    conn.execute_batch("BEGIN TRANSACTION;").map_err(|e| format!("开始事务失败: {}", e))?;
-    {
-        let mut stmt = conn.prepare("INSERT INTO _count_keys (keyword) VALUES (?1)")
-            .map_err(|e| format!("准备插入语句失败: {}", e))?;
-        for kw in keywords {
-            stmt.execute(rusqlite::params![kw]).map_err(|e| format!("插入关键字失败: {}", e))?;
-        }
-    }
-    conn.execute_batch("COMMIT;").map_err(|e| format!("提交事务失败: {}", e))?;
-
-    // 构建匹配条件：col_value LIKE '%' || keyword || '%'
-    // 用 EXISTS 子查询关联，按 (keyword, file_path, sheet_name, row_number) 去重
-    let match_cond = if case_sensitive {
-        "c.col_value LIKE '%' || k.keyword || '%'"
-    } else {
-        "lower(c.col_value) LIKE '%' || lower(k.keyword) || '%'"
-    };
-
-    let mut extra_where = String::new();
-    let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-
-    if !raw.is_empty() {
-        let mut col_cond = String::new();
-        if !col_indices.is_empty() {
-            let idxs: Vec<String> = col_indices.iter().map(|i| i.to_string()).collect();
-            col_cond.push_str(&format!("c.col_index IN ({})", idxs.join(",")));
-        }
-        if !col_names_raw.is_empty() {
-            if !col_cond.is_empty() { col_cond.push_str(" OR "); }
-            let ph: Vec<String> = col_names_raw.iter().enumerate()
-                .map(|(i, _)| format!("?{}", i + 1))
-                .collect();
-            col_cond.push_str(&format!("lower(c.col_name) IN ({})", ph.join(",")));
-            for n in &col_names_raw {
-                params_vec.push(Box::new(n.to_lowercase()));
-            }
-        }
-        if !col_cond.is_empty() {
-            extra_where = format!(" AND ({})", col_cond);
-        }
-    }
-    if !sheet_patterns.is_empty() {
-        let ph: Vec<String> = sheet_patterns.iter().enumerate()
-            .map(|(i, _)| format!("?{}", i + 1 + col_names_raw.len()))
-            .collect();
-        let cond: Vec<String> = ph.iter()
-            .map(|p| format!("lower(c.sheet_name) LIKE '%' || {} || '%'", p))
-            .collect();
-        extra_where.push_str(&format!(" AND ({})", cond.join(" OR ")));
-        for s in &sheet_patterns {
-            params_vec.push(Box::new(s.clone()));
-        }
-    }
-
-    let sql = format!(
-        "SELECT k.keyword, COUNT(DISTINCT c.file_path || '|' || c.sheet_name || '|' || CAST(c.row_number AS TEXT)) as cnt
-         FROM _count_keys k
-         INNER JOIN cells c ON {}
-         WHERE 1=1 {}
-         GROUP BY k.keyword
-         ORDER BY k.id",
-        match_cond, extra_where
-    );
-
-    let mut stmt = conn.prepare(&sql).map_err(|e| format!("准备批量统计语句失败: {}", e))?;
-    let params_refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
-
-    let mut results: Vec<crate::excel_search::KeywordCount> = Vec::new();
-    if params_refs.is_empty() {
-        let mut rows = stmt.query([]).map_err(|e| format!("批量统计查询失败: {}", e))?;
-        while let Some(row) = rows.next().map_err(|e| format!("读取结果失败: {}", e))? {
-            results.push(crate::excel_search::KeywordCount {
-                keyword: row.get::<_, String>(0).unwrap_or_default(),
-                count: row.get::<_, i64>(1).unwrap_or(0) as u64,
-            });
-        }
-    } else {
-        let mut rows = stmt.query(params_refs.as_slice())
-            .map_err(|e| format!("批量统计查询失败: {}", e))?;
-        while let Some(row) = rows.next().map_err(|e| format!("读取结果失败: {}", e))? {
-            results.push(crate::excel_search::KeywordCount {
-                keyword: row.get::<_, String>(0).unwrap_or_default(),
-                count: row.get::<_, i64>(1).unwrap_or(0) as u64,
-            });
-        }
-    }
-
-    // 清理临时表
-    let _ = conn.execute_batch("DROP TABLE IF EXISTS _count_keys;");
-
-    // 补全未匹配的关键字（JOIN INNER 不会返回没命中的行）
-    let matched: std::collections::HashSet<String> = results.iter().map(|r| r.keyword.clone()).collect();
-    for kw in keywords {
-        if !matched.contains(kw) {
-            results.push(crate::excel_search::KeywordCount {
-                keyword: kw.clone(),
-                count: 0,
-            });
-        }
-    }
-    // 按原始顺序重排
-    let order: std::collections::HashMap<&str, usize> = keywords.iter().enumerate().map(|(i, k)| (k.as_str(), i)).collect();
-    results.sort_by_key(|r| order.get(r.keyword.as_str()).copied().unwrap_or(usize::MAX));
-
-    Ok(results)
-}
-
-/// 判断每个关键字是否在索引中出现（次数>0为"是"）。
-/// 【优化】判断模式只需"有没有"，不需要计数。用 EXISTS 子查询，找到第一个匹配即停，
-/// 比 count_index 的 COUNT(DISTINCT ...) JOIN 快很多（不用算所有匹配行）。
-pub fn presence_index(
-    db_path: &str,
-    keywords: &[String],
-    case_sensitive: bool,
-    search_columns: &str,
-    search_sheets: &str,
-) -> Result<Vec<crate::excel_search::KeywordPresence>, String> {
-    let conn = rusqlite::Connection::open(db_path)
-        .map_err(|e| format!("无法打开数据库: {}", e))?;
-    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
-    let _ = ensure_indexes(&conn);
-
-    // 解析列过滤（同 count_index）
-    let mut col_indices: Vec<i32> = Vec::new();
-    let mut col_names_raw: Vec<String> = Vec::new();
-    let raw = search_columns.trim();
-    if !raw.is_empty() {
-        let normalized = raw.replace('，', ",").replace('；', ",").replace(';', ",");
-        for token in normalized.split(',') {
-            let t = token.trim();
-            if t.is_empty() { continue; }
-            if let Some(idx) = crate::excel_search::column_letter_to_index(t) {
-                col_indices.push(idx as i32);
-            } else {
-                col_names_raw.push(t.to_string());
-            }
-        }
-        if !col_names_raw.is_empty() {
-            for name in &col_names_raw {
-                let mut st = conn.prepare(
-                    "SELECT DISTINCT col_index FROM cells WHERE lower(col_name) = ?1"
-                ).map_err(|e| format!("准备查询失败: {}", e))?;
-                let rows: Vec<i32> = st.query_map(
-                    rusqlite::params![name.to_lowercase()],
-                    |row| row.get::<_, i32>(0),
-                ).map_err(|e| format!("查询失败: {}", e))?
+                ).map_err(|e| format!("查询列索引失败: {}", e))?
                 .filter_map(|r| r.ok()).collect();
                 col_indices.extend(rows);
             }
@@ -1295,38 +1118,133 @@ pub fn presence_index(
         extra_where.push_str(&format!(" AND ({})", cond.join(" OR ")));
         for s in &sheet_patterns { params_vec.push(Box::new(s.clone())); }
     }
-
-    // 诊断：cells 表行数
-    let cell_count: i64 = conn.query_row("SELECT COUNT(*) FROM cells", [], |r| r.get(0)).unwrap_or(0);
-    eprintln!("[presence_index] cells 表 {} 行, 关键字 {} 个", cell_count, keywords.len());
-
-    // 对每个关键字执行 EXISTS 查询。注意：LIKE '%keyword%' 前导通配符不能走索引，
-    // 每次都是全表扫描。对少量关键字（<1000）可接受，大量关键字建议用 FTS5。
-    let mut results = Vec::new();
-    let t_total = std::time::Instant::now();
-    for kw in keywords {
-        // EXISTS 找到第一个匹配即停，比 COUNT 快
-        let match_cond = if case_sensitive {
-            "c.col_value LIKE '%' || ?1 || '%'"
-        } else {
-            "lower(c.col_value) LIKE '%' || lower(?1) || '%'"
-        };
-        let sql = format!("SELECT 1 FROM cells c WHERE {} {} LIMIT 1", match_cond, extra_where);
-        let mut stmt = conn.prepare(&sql).map_err(|e| format!("准备语句失败: {}", e))?;
-        let mut all_params: Vec<&dyn rusqlite::ToSql> = vec![&kw as &dyn rusqlite::ToSql];
-        for p in &params_vec { all_params.push(p.as_ref()); }
-        let exists = stmt.exists(all_params.as_slice()).unwrap_or(false);
-        results.push(crate::excel_search::KeywordPresence {
-            keyword: kw.clone(),
-            present: if exists { "是".to_string() } else { "否".to_string() },
-            source_sheet: String::new(),
-        });
-    }
-    eprintln!("[presence_index] 总耗时 {}ms (平均每关键字 {}ms)",
-        t_total.elapsed().as_millis(), t_total.elapsed().as_millis() / (keywords.len() as u128).max(1));
-    Ok(results)
+    Ok((extra_where, params_vec))
 }
 
+/// 统计模式：对每个关键字统计它在搜索范围内出现的行数（一行只计1次）。
+/// 【方案 B】从 SQLite 流式读取（列/表过滤后的）单元格，Aho-Corasick 单遍匹配所有关键字，
+/// 按 (file_path, sheet_name, row_number) 分组去重计数。
+/// 复杂度 O(单元格文本总长度)，与关键字数量无关。
+pub fn count_index(
+    db_path: &str,
+    keywords: &[String],
+    case_sensitive: bool,
+    search_columns: &str,
+    search_sheets: &str,
+) -> Result<Vec<crate::excel_search::KeywordCount>, String> {
+    let conn = rusqlite::Connection::open(db_path)
+        .map_err(|e| format!("无法打开数据库: {}", e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let _ = ensure_indexes(&conn);
+
+    let (extra_where, params_vec) = build_cell_filter(&conn, search_columns, search_sheets)?;
+    let matcher = crate::excel_search::ac_build(keywords, case_sensitive);
+    let empty_ids: Vec<usize> = keywords.iter().enumerate()
+        .filter(|(_, k)| k.is_empty()).map(|(i, _)| i).collect();
+
+    let sql = format!(
+        "SELECT c.file_path, c.sheet_name, c.row_number, c.col_value FROM cells c WHERE 1=1 {} ORDER BY c.file_path, c.sheet_name, c.row_number",
+        extra_where
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| format!("准备语句失败: {}", e))?;
+
+    fn flush_row(counts: &mut [u64], hits: &[bool], empty_ids: &[usize], row_any: bool) {
+        if !row_any { return; }
+        for &e in empty_ids { counts[e] += 1; }
+        for (i, &h) in hits.iter().enumerate() {
+            if h { counts[i] += 1; }
+        }
+    }
+
+    let mut counts: Vec<u64> = vec![0; keywords.len()];
+    let mut hits: Vec<bool> = vec![false; keywords.len()];
+    let mut current_key: Option<(String, String, i32)> = None;
+    let mut row_any = false;
+
+    let params_refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
+    let mut rows = if params_refs.is_empty() {
+        stmt.query([]).map_err(|e| format!("查询失败: {}", e))?
+    } else {
+        stmt.query(params_refs.as_slice()).map_err(|e| format!("查询失败: {}", e))?
+    };
+
+    while let Some(row) = rows.next().map_err(|e| format!("读取结果失败: {}", e))? {
+        let fp: String = row.get(0).map_err(|e| format!("读取路径失败: {}", e))?;
+        let sn: String = row.get(1).map_err(|e| format!("读取表名失败: {}", e))?;
+        let rn: i32 = row.get(2).map_err(|e| format!("读取行号失败: {}", e))?;
+        let v: String = row.get(3).map_err(|e| format!("读取单元格失败: {}", e))?;
+
+        let key = (fp, sn, rn);
+        match &current_key {
+            Some(ck) if *ck == key => {}
+            _ => {
+                flush_row(&mut counts, &hits, &empty_ids, row_any);
+                hits.fill(false);
+                row_any = false;
+                current_key = Some(key);
+            }
+        }
+        row_any = true;
+        crate::excel_search::ac_scan_bool(&mut hits, &matcher, &v, case_sensitive);
+    }
+    flush_row(&mut counts, &hits, &empty_ids, row_any);
+
+    Ok(keywords.iter().enumerate().map(|(i, kw)| crate::excel_search::KeywordCount {
+        keyword: kw.clone(),
+        count: counts[i],
+    }).collect())
+}
+/// 判断每个关键字是否在索引中出现（次数>0为"是"）。
+/// 【优化】判断模式只需"有没有"，不需要计数。用 EXISTS 子查询，找到第一个匹配即停，
+/// 比 count_index 的 COUNT(DISTINCT ...) JOIN 快很多（不用算所有匹配行）。
+/// 判断每个关键字是否在索引中出现（次数>0为"是"）。
+/// 【方案 B】从 SQLite 流式读取（列/表过滤后的）单元格，Aho-Corasick 单遍匹配所有关键字，
+/// 找到即标记，一次扫描完成（原实现为每个关键字一次全表 LIKE 扫描）。
+pub fn presence_index(
+    db_path: &str,
+    keywords: &[String],
+    case_sensitive: bool,
+    search_columns: &str,
+    search_sheets: &str,
+) -> Result<Vec<crate::excel_search::KeywordPresence>, String> {
+    let conn = rusqlite::Connection::open(db_path)
+        .map_err(|e| format!("无法打开数据库: {}", e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let _ = ensure_indexes(&conn);
+
+    let (extra_where, params_vec) = build_cell_filter(&conn, search_columns, search_sheets)?;
+    let matcher = crate::excel_search::ac_build(keywords, case_sensitive);
+    let empty_ids: Vec<usize> = keywords.iter().enumerate()
+        .filter(|(_, k)| k.is_empty()).map(|(i, _)| i).collect();
+
+    let sql = format!("SELECT c.col_value FROM cells c WHERE 1=1 {}", extra_where);
+    let mut stmt = conn.prepare(&sql).map_err(|e| format!("准备语句失败: {}", e))?;
+
+    let mut hit = vec![false; keywords.len()];
+    let mut any_row = false;
+
+    let params_refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
+    let mut rows = if params_refs.is_empty() {
+        stmt.query([]).map_err(|e| format!("查询失败: {}", e))?
+    } else {
+        stmt.query(params_refs.as_slice()).map_err(|e| format!("查询失败: {}", e))?
+    };
+
+    while let Some(row) = rows.next().map_err(|e| format!("读取结果失败: {}", e))? {
+        let v: String = row.get(0).map_err(|e| format!("读取单元格失败: {}", e))?;
+        any_row = true;
+        crate::excel_search::ac_scan_bool(&mut hit, &matcher, &v, case_sensitive);
+    }
+    if any_row {
+        for &e in &empty_ids { hit[e] = true; }
+    }
+
+    Ok(keywords.iter().enumerate().map(|(i, kw)| crate::excel_search::KeywordPresence {
+        keyword: kw.clone(),
+        present: if hit[i] { "是".to_string() } else { "否".to_string() },
+        source_sheet: String::new(),
+    }).collect())
+}
 /// 清除索引（删除数据库文件）
 pub fn clear_index(db_path: &str) -> Result<(), String> {
     if index_exists(db_path) {
@@ -1422,5 +1340,205 @@ mod tests {
             )
             .unwrap();
         assert_eq!(count, 1);
+    }
+
+    /// 手动基准：复现用户真实场景（源文件 178MB G1:G110000 读关键字，目标文件建索引，判断是否出现）
+    /// 运行：cargo test --release -- --ignored --nocapture bench_user_scenario
+    #[test]
+    #[ignore]
+    fn bench_user_scenario() {
+        use std::time::Instant;
+
+        let source = r"D:\正式1\004-收费项目收入统计2026年.xlsx";
+        let target = r"D:\正式1\2026\2026年患者检查汇总.xlsx";
+        let sheet = "1月";
+        let range = "G1:G110000";
+
+        if !std::path::Path::new(source).exists() || !std::path::Path::new(target).exists() {
+            eprintln!("[bench] 文件不存在，跳过");
+            return;
+        }
+
+        // ---- 1. 读源文件关键字（生产路径：轻量读取器 + 回退 calamine）----
+        let t = Instant::now();
+        let kw_link = match crate::excel_search::read_keywords_with_link(source, sheet, range, "") {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[bench] read_keywords_with_link 失败: {}，改用 read_cells_from_range", e);
+                crate::excel_search::read_cells_from_range(source, sheet, range)
+                    .unwrap_or_else(|e2| { eprintln!("[bench] read_cells_from_range 也失败: {}", e2); Vec::new() })
+                    .into_iter()
+                    .map(|v| (v, String::new(), String::new()))
+                    .collect()
+            }
+        };
+        eprintln!("[bench] 读关键字 {} 个 耗时 {:?}", kw_link.len(), t.elapsed());
+        if kw_link.is_empty() {
+            eprintln!("[bench] 没有读到关键字，终止");
+            return;
+        }
+
+        // ---- 2. 去重（与 lib.rs batch_search_excel 相同逻辑）----
+        let mut dedup: Vec<(String, String, String)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for p in &kw_link {
+            if seen.insert((p.0.clone(), p.1.clone())) {
+                dedup.push(p.clone());
+            }
+        }
+        let keywords: Vec<String> = dedup.iter().map(|(k, _, _)| k.clone()).collect();
+        eprintln!("[bench] 去重后关键字 {} 个 (重复 {})", keywords.len(), kw_link.len() - dedup.len());
+
+        // ---- 3. 构建目标文件索引 ----
+        let db_path = std::env::temp_dir().join("bench_user_scenario.db");
+        let db_str = db_path.to_string_lossy().to_string();
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(format!("{}-wal", db_str));
+        let _ = std::fs::remove_file(format!("{}-shm", db_str));
+
+        let t = Instant::now();
+        let conn = open_index(&db_str).unwrap();
+        conn.execute_batch("DELETE FROM cells; DELETE FROM indexed_files;").unwrap();
+        let paths = collect_excel_paths_with_mtime(target, 1);
+        for (p, _) in &paths {
+            match index_single_file(&conn, p) {
+                Ok(cells) => eprintln!("[bench] 索引 {}: {} 单元格", p.display(), cells),
+                Err(e) => eprintln!("[bench] 索引 {} 失败: {}", p.display(), e),
+            }
+        }
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        let cell_count: i64 = conn.query_row("SELECT COUNT(*) FROM cells", [], |r| r.get(0)).unwrap_or(0);
+        eprintln!("[bench] 建索引耗时 {:?}, cells 共 {} 行", t.elapsed(), cell_count);
+
+        // ---- 3.4 诊断：contains vs AC 差异来源 ----
+        {
+            let matcher2 = crate::excel_search::ac_build(&keywords, false);
+            let mut ac_set = std::collections::HashSet::new();
+            let mut contains_set = std::collections::HashSet::new();
+            let files_diag = crate::excel_search::read_all_excel_files(&[target.to_string()], 1).unwrap_or_default();
+            for file in &files_diag {
+                for sheet in &file.sheets {
+                    if sheet.headers.len() <= 3 { continue; }
+                    let d_col = sheet.headers[3].clone();
+                    for row in &sheet.rows {
+                        if let Some(v) = row.get(&d_col) {
+                            let lv = v.to_lowercase();
+                            for (i, kw) in keywords.iter().enumerate() {
+                                if lv.contains(&kw.to_lowercase()) { contains_set.insert(i); }
+                            }
+                            let mut hits = vec![false; keywords.len()];
+                            crate::excel_search::ac_scan_bool(&mut hits, &matcher2, v, false);
+                            for (i, &h) in hits.iter().enumerate() { if h { ac_set.insert(i); } }
+                        }
+                    }
+                }
+            }
+            let diff: Vec<usize> = contains_set.difference(&ac_set).copied().collect();
+            eprintln!("[diag] contains命中 {} 个, AC命中 {} 个, 差 {} 个", contains_set.len(), ac_set.len(), diff.len());
+            for i in diff.iter().take(20) {
+                eprintln!("[diag] AC漏掉的关键字: {:?}", keywords[*i]);
+            }
+        }
+
+        // ---- 3.5 旧版 LIKE baseline（逐关键字 EXISTS LIKE，模拟改造前 presence_index）----
+        let t = Instant::now();
+        let mut like_hit = 0usize;
+        {
+            let conn2 = rusqlite::Connection::open(&db_str).unwrap();
+            let _ = conn2.busy_timeout(std::time::Duration::from_secs(5));
+            for kw in keywords.iter().take(800) {
+                let sql = "SELECT 1 FROM cells c WHERE lower(c.col_value) LIKE '%' || lower(?1) || '%' AND (c.col_index IN (3)) LIMIT 1";
+                let mut st = conn2.prepare(sql).unwrap();
+                let exists = st.exists(rusqlite::params![kw]).unwrap_or(false);
+                if exists { like_hit += 1; }
+            }
+        }
+        eprintln!("[bench] 旧版LIKE baseline(抽样800) {} 关键字 耗时 {:?}, 命中 {}", keywords.len(), t.elapsed(), like_hit);
+
+        // ---- 4. 判断模式：SQLite LIKE 路径（presence_index）----
+        let t = Instant::now();
+        let presence = presence_index(&db_str, &keywords, false, "D", "");
+        match &presence {
+            Ok(p) => eprintln!("[bench] presence_index(AC新) {} 关键字 耗时 {:?}, 命中 {}",
+                keywords.len(), t.elapsed(), p.iter().filter(|x| x.present == "是").count()),
+            Err(e) => eprintln!("[bench] presence_index 失败: {}", e),
+        }
+
+        // ---- 5. 判断模式：calamine 路径 C（count_keywords）----
+        let t = Instant::now();
+        let excel_files = crate::excel_search::read_all_excel_files(&[target.to_string()], 1);
+        match &excel_files {
+            Ok(files) => {
+                eprintln!("[bench] calamine 读文件耗时 {:?}, {} 个文件", t.elapsed(), files.len());
+                let t2 = Instant::now();
+                let counts = crate::excel_search::count_keywords(files, &keywords, false, "D", "");
+                eprintln!("[bench] count_keywords(AC新) {} 关键字 耗时 {:?}, 命中 {}",
+                    keywords.len(), t2.elapsed(), counts.iter().filter(|c| c.count > 0).count());
+            }
+            Err(e) => eprintln!("[bench] calamine 读文件失败: {}", e),
+        }
+
+        // ---- 5.5 count_index（批量 JOIN）路径：统计模式生产路径 ----
+        let t = Instant::now();
+        let counts_idx = count_index(&db_str, &keywords, false, "D", "");
+        match &counts_idx {
+            Ok(c) => eprintln!("[bench] count_index(AC新) {} 关键字 耗时 {:?}, 命中 {}",
+                keywords.len(), t.elapsed(), c.iter().filter(|x| x.count > 0).count()),
+            Err(e) => eprintln!("[bench] count_index 失败: {}", e),
+        }
+
+        // ---- 6. 方案B：Aho-Corasick 单遍匹配（同 calamine 内存数据，逐单元格扫描）----
+        let t = Instant::now();
+        let ac = aho_corasick::AhoCorasickBuilder::new()
+            .ascii_case_insensitive(true)
+            .build(&keywords).expect("AC 构建失败");
+        let build_t = t.elapsed();
+        let t2 = Instant::now();
+        let mut ac_hits = vec![false; keywords.len()];
+        let excel_files2 = crate::excel_search::read_all_excel_files(&[target.to_string()], 1).unwrap_or_default();
+        for file in &excel_files2 {
+            for sheet in &file.sheets {
+                // 复刻列过滤：指定列 D = 第 4 个表头（索引 3）
+                if sheet.headers.len() <= 3 { continue; }
+                let d_col = sheet.headers[3].clone();
+                for row in &sheet.rows {
+                    if let Some(v) = row.get(&d_col) {
+                        for m in ac.find_overlapping_iter(v.as_bytes()) {
+                            ac_hits[m.pattern().as_usize()] = true;
+                        }
+                    }
+                }
+            }
+        }
+        let scan_t = t2.elapsed();
+        let hit_count = ac_hits.iter().filter(|x| **x).count();
+        eprintln!("[bench] AC(方案B) 构建自动机 {:?}, 扫描 {:?}, 命中 {}", build_t, scan_t, hit_count);
+
+        // ---- 7. 放大测试：合成 10 万关键字，验证 AC 构建与扫描伸缩性 ----
+        let t = Instant::now();
+        let big_kw: Vec<String> = (0..100_000).map(|i| format!("K{:07}", i)).collect();
+        let ac_big = aho_corasick::AhoCorasickBuilder::new()
+            .build(&big_kw).expect("AC 构建失败");
+        let build_big = t.elapsed();
+        let t2 = Instant::now();
+        let mut big_hits = 0usize;
+        let excel_files3 = crate::excel_search::read_all_excel_files(&[target.to_string()], 1).unwrap_or_default();
+        for file in &excel_files3 {
+            for sheet in &file.sheets {
+                for row in &sheet.rows {
+                    for v in row.values() {
+                        big_hits += ac_big.find_overlapping_iter(v.as_bytes()).count();
+                    }
+                }
+            }
+        }
+        eprintln!("[bench] AC 放大测试: 10万关键字 构建 {:?}, 扫描 51272 单元格 {:?}, 命中 {} 次",
+            build_big, t2.elapsed(), big_hits);
+
+        // ---- 清理 ----
+        drop(conn);
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(format!("{}-wal", db_str));
+        let _ = std::fs::remove_file(format!("{}-shm", db_str));
     }
 }
