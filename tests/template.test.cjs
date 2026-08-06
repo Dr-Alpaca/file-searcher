@@ -39,7 +39,7 @@ const localStorage = { getItem() { return null; }, setItem() {} };
 const statusText = makeEl('status-text');
 function escapeHtml(text) { return String(text).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 
-const evalCode = src.slice(start, end) + '\n;globalThis.__tplTest = { parseTemplateText, detectTemplateGoal, extractTemplatePathAndDepth, splitTemplateCompare, splitTemplateFilter, renderTemplateCards };';
+const evalCode = src.slice(start, end) + '\n;globalThis.__tplTest = { parseTemplateText, detectTemplateGoal, extractTemplatePathAndDepth, splitTemplateCompare, splitTemplateFilter, renderTemplateCards, TEMPLATE_FEATURES, openTemplateFeature, backTemplateFeatureList, renderTemplateFeatureList, get templateDrafts() { return templateDrafts; }, get templateCurrentFeature() { return templateCurrentFeature; } };';
 eval(evalCode);
 const T = globalThis.__tplTest;
 if (!T) { console.error('❌ 模板测试句柄未导出'); process.exit(1); }
@@ -121,6 +121,27 @@ check('空文本 → 缺少目标', p13.error.includes('缺少「目标」'), tr
 const p14 = T.parseTemplateText('目标：📈 相关性分析\n数据：D:\\x\n深度：不限\n比较：A 和 B');
 check('单独深度行：不限 → 0', p14.answers.searchDepth, 0);
 check('「A 和 B」拆两列', [p14.answers.corrA, p14.answers.corrB], ['A', 'B']);
+
+// ---- 7. 功能模板列表（每个功能一个窗口） ----
+check('功能列表：10 个功能', T.TEMPLATE_FEATURES.length, 10);
+check('功能列表：每个都有骨架', T.TEMPLATE_FEATURES.every(f => f.skeleton && f.skeleton.includes('目标：')), true);
+check('功能列表：每个都有示例', T.TEMPLATE_FEATURES.every(f => f.example), true);
+check('功能列表：id 唯一', new Set(T.TEMPLATE_FEATURES.map(f => f.id)).size, T.TEMPLATE_FEATURES.length);
+
+// ---- 8. 进入功能 → 编辑 → 返回（草稿保留） ----
+T.openTemplateFeature('corr');
+check('进入功能：当前功能为 corr', T.templateCurrentFeature, 'corr');
+check('进入功能：编辑器文本为骨架', document.getElementById('tpl-input').value.includes('目标：📈 相关性分析'), true);
+// 用户修改
+document.getElementById('tpl-input').value = '目标：📈 相关性分析\n数据：D:\\x\n比较：A ↔ B';
+T.backTemplateFeatureList();
+check('返回列表：当前功能清空', T.templateCurrentFeature, null);
+check('返回列表：草稿已保存', T.templateDrafts['corr'].includes('D:\\x'), true);
+T.openTemplateFeature('corr');
+check('再次进入：草稿恢复', document.getElementById('tpl-input').value.includes('D:\\x'), true);
+T.openTemplateFeature('category');
+check('切换功能：不串草稿', document.getElementById('tpl-input').value.includes('分类字段：'), true);
+check('切换功能：骨架含分类字段行', document.getElementById('tpl-input').value.includes('分类字段：'), true);
 
 console.log('\n结果：' + passed + ' 通过，' + failed + ' 失败');
 process.exit(failed > 0 ? 1 : 0);

@@ -1619,6 +1619,60 @@ input[type="number"] {
   margin-top: 2px;
 }
 
+/* 模板模式：功能列表网格 */
+.tpl-feature-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+}
+.tpl-feature-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-primary);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+.tpl-feature-card:hover {
+  border-color: var(--accent);
+  background: var(--bg-hover);
+  box-shadow: var(--shadow-sm);
+}
+.tpl-feature-icon {
+  font-size: 30px;
+}
+.tpl-feature-name {
+  font-size: 21px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.tpl-feature-desc {
+  font-size: 18px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.tpl-feature-group {
+  font-size: 16px;
+  color: var(--text-muted);
+  align-self: flex-start;
+  background: rgba(2,132,199,.08);
+  padding: 1px 8px;
+  border-radius: 10px;
+}
+.tpl-feature-skeleton {
+  font-size: 16px;
+  color: var(--text-muted);
+  font-family: var(--font-mono, monospace);
+  white-space: pre-wrap;
+  border-top: 1px dashed var(--border);
+  padding-top: 6px;
+  margin-top: 2px;
+  line-height: 1.5;
+}
+
 /* ============== 标签页拖拽排序（浏览器式） ============== */
 .tab-item {
   -webkit-user-select: none;

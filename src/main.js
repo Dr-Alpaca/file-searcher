@@ -279,54 +279,57 @@ function renderTabs() {
       }
     });
 
-    // 浏览器式拖拽排序：拖动标签改变排列顺序（重命名输入框打开时不参与）
-    if (!renamingInput || renamingInput.dataset.tabId !== String(tab.id)) {
-      btn.draggable = true;
-      btn.addEventListener('dragstart', (e) => {
-        dragTabId = tab.id;
-        btn.classList.add('dragging');
-        e.dataTransfer.effectAllowed = 'move';
-        try { e.dataTransfer.setData('text/plain', String(tab.id)); } catch (_) { /* 部分环境不允许 */ }
-      });
-      btn.addEventListener('dragover', (e) => {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = 'move';
-        if (dragOverTabId && dragOverTabId !== tab.id) {
-          const prev = tabListEl.querySelector('[data-tab-id="' + dragOverTabId + '"]');
-          if (prev) prev.classList.remove('drag-over');
+    // 鼠标拖拽排序：mousedown → 移动超过阈值进入拖拽 → 实时挪动 DOM → mouseup 落定顺序
+    btn.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;                                  // 只响应左键
+      if (e.target.classList.contains('tab-close')) return;        // 点关闭按钮不拖
+      if (renamingInput && renamingInput.dataset.tabId === String(tab.id)) return;  // 重命名中不拖
+      if (tabs.length < 2) return;
+      dragState = { tabId: tab.id, startX: e.clientX, startY: e.clientY, moved: false };
+      const onMove = (ev) => {
+        if (!dragState) return;
+        const dx = ev.clientX - dragState.startX;
+        const dy = ev.clientY - dragState.startY;
+        if (!dragState.moved && dx * dx + dy * dy < 25) return;    // 位移不足 5px：视为点击
+        dragState.moved = true;
+        const dragEl = tabListEl.querySelector('[data-tab-id="' + dragState.tabId + '"]');
+        if (!dragEl) return;
+        if (!dragEl.classList.contains('dragging')) dragEl.classList.add('dragging');
+        // 按鼠标位置实时调整 DOM 顺序（不重建，保证拖拽流畅）
+        const items = Array.from(tabListEl.querySelectorAll('.tab-item')).filter(el => el !== dragEl);
+        let insertBefore = null;
+        for (const el of items) {
+          const r = el.getBoundingClientRect();
+          if (ev.clientX < r.left + r.width / 2) { insertBefore = el; break; }
         }
-        dragOverTabId = tab.id;
-        btn.classList.add('drag-over');
-      });
-      btn.addEventListener('dragleave', () => {
-        btn.classList.remove('drag-over');
-        if (dragOverTabId === tab.id) dragOverTabId = null;
-      });
-      btn.addEventListener('drop', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        btn.classList.remove('drag-over');
-        const fromId = parseInt((e.dataTransfer.getData('text/plain') || '') || dragTabId, 10);
-        dragTabId = null;
-        dragOverTabId = null;
-        if (!fromId || fromId === tab.id) return;
-        reorderTab(fromId, tab.id);
-      });
-      btn.addEventListener('dragend', () => {
-        btn.classList.remove('dragging');
-        tabListEl.querySelectorAll('.drag-over').forEach(el => el.classList.remove('drag-over'));
-        dragTabId = null;
-        dragOverTabId = null;
-        suppressTabClick = true;
-      });
-    }
+        if (insertBefore) tabListEl.insertBefore(dragEl, insertBefore);
+        else tabListEl.appendChild(dragEl);
+      };
+      const onUp = () => {
+        document.removeEventListener('mousemove', onMove);
+        if (dragState && dragState.moved) {
+          // 按最终 DOM 顺序重排 tabs 数组
+          const ordered = Array.from(tabListEl.querySelectorAll('.tab-item')).map(el => parseInt(el.dataset.tabId, 10));
+          const byId = new Map(tabs.map(t => [t.id, t]));
+          tabs.length = 0;
+          for (const id of ordered) {
+            const t = byId.get(id);
+            if (t) tabs.push(t);
+          }
+          suppressTabClick = true;   // 丢弃拖拽后的残留 click
+          renderTabs();
+        }
+        dragState = null;
+      };
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp, { once: true });
+    });
     tabListEl.appendChild(btn);
   }
 }
 
 // ---- 标签拖拽排序状态 ----
-let dragTabId = null;        // 正在拖拽的标签 id
-let dragOverTabId = null;    // 当前悬停的目标标签 id
+let dragState = null;        // { tabId, startX, startY, moved }
 let suppressTabClick = false; // 拖拽结束后丢弃一次残留 click
 
 /** 把 fromId 标签移动到 toId 标签的位置（浏览器式拖拽排序） */
@@ -589,6 +592,9 @@ function restoreTabState(tab) {
   }
   const panel = MODE_META[tab.mode].panel;
   restorePanelControls(panel, s.controls);
+  if (tab.mode === 'template' && typeof renderTemplateCards === 'function') {
+    renderTemplateCards();   // 模板文字恢复后同步刷新下方字段卡片
+  }
   // 该标签在后台完成过操作：逐个重放（会重建盒子并重新绑定事件）
   let written = [];
   if (Array.isArray(s.pending) && s.pending.length) {
@@ -666,8 +672,16 @@ function switchMode(mode) {
   } else if (mode === 'recommend') {
     statusText.textContent = '建议模式 - 输入想提升的指标，软件综合分析数据并给出提升建议';
   } else if (mode === 'template') {
-    statusText.textContent = '模板模式 - 粘贴「目标/数据/比较…」描述，后台生成标签页自动执行';
-    renderTemplateCards();
+    statusText.textContent = '模板模式 - 每个功能一个模板窗口，填好后后台生成标签页自动执行';
+    if (templateCurrentFeature) {
+      document.getElementById('tpl-feature-list').style.display = 'none';
+      document.getElementById('tpl-editor').style.display = 'block';
+      renderTemplateCards();
+    } else {
+      document.getElementById('tpl-editor').style.display = 'none';
+      document.getElementById('tpl-feature-list').style.display = 'block';
+      renderTemplateFeatureList();
+    }
   } else if (mode === 'center') {
     statusText.textContent = '结果中心 - 各模式结果自动汇总，可勾选合并导出到同一个 Excel';
     renderCenterList();
@@ -2134,6 +2148,68 @@ function saveSearchDataToCenter(data, modeName) {
 // 解析后自动在后台生成一个标签页执行（不跳转、不打断当前页面）
 // ============================================================
 
+/** 软件每个功能对应的模板窗口：进入后展示该功能的模板文字框 */
+const TEMPLATE_FEATURES = [
+  { id: 'corr', icon: '📈', name: '相关性分析', group: '分析模式', desc: '看两个数值列有没有关系（如 营业额 ↔ 门诊人次）', skeleton: '目标：📈 相关性分析\n数据：\n比较： ↔ ', example: '目标：📈 相关性分析\n数据：D:\\医院数据\\2026年（深度 不限）\n比较：营业额 ↔ 门诊人次' },
+  { id: 'corrTarget', icon: '🎯', name: '找相关字段', group: '分析模式', desc: '给定一个指标，找出和它最相关的字段', skeleton: '目标：🎯 找相关字段\n数据：\n目标列：', example: '目标：🎯 找相关字段\n数据：D:\\医院数据\\2026年\n目标列：营业额' },
+  { id: 'category', icon: '🧮', name: '快速分类统计', group: '分析模式', desc: '按字段分组统计数量 / 占比 / 金额', skeleton: '目标：🧮 快速分类统计\n数据：\n分类字段：\n筛选：\n求和字段：', example: '目标：🧮 快速分类统计\n数据：D:\\医院数据\\2026年\n筛选：医生=张三\n分类字段：病人类别\n求和字段：金额' },
+  { id: 'trend', icon: '📊', name: '趋势分析', group: '分析模式', desc: '看金额 / 数量随时间（月份）变化', skeleton: '目标：📊 趋势分析\n数据：\n数值列：', example: '目标：📊 趋势分析\n数据：D:\\医院数据\\2026年（深度 不限）\n数值列：金额' },
+  { id: 'recommend', icon: '💡', name: '建议模式', group: '建议模式', desc: '告诉软件想提升的指标，给出提升建议', skeleton: '目标：💡 建议模式\n数据：\n指标：', example: '目标：💡 建议模式\n数据：D:\\医院数据\\2026年\n指标：营业额' },
+  { id: 'presence', icon: '✅', name: '判断是否出现', group: '查询模式', desc: '名单里的人 / 号是否在这些 Excel 里出现', skeleton: '目标：✅ 判断是否出现\n数据：\n关键字：', example: '目标：✅ 判断是否出现\n数据：D:\\医院数据\\2026年\n关键字：张三；住院号12345' },
+  { id: 'count', icon: '🔢', name: '统计出现次数', group: '查询模式', desc: '每个关键字在这些 Excel 里出现多少行', skeleton: '目标：🔢 统计出现次数\n数据：\n关键字：', example: '目标：🔢 统计出现次数\n数据：D:\\医院数据\\2026年\n关键字：张三；李四' },
+  { id: 'aggregate', icon: '📊', name: '聚合统计', group: '查询模式', desc: '对匹配行求和 / 合计 / 去重', skeleton: '目标：📊 聚合统计\n数据：\n关键字：\n求和字段：', example: '目标：📊 聚合统计\n数据：D:\\医院数据\\2026年\n关键字：内科；外科\n求和字段：金额' },
+  { id: 'search', icon: '📄', name: '普通搜索', group: '查询模式', desc: '查看匹配的每一条明细记录', skeleton: '目标：📄 普通搜索\n数据：\n关键字：', example: '目标：📄 普通搜索\n数据：D:\\医院数据\\2026年\n关键字：张三' },
+  { id: 'text', icon: '🔍', name: '文本搜索', group: '文本搜索', desc: '在 txt / md / 代码等文本文件里搜文字', skeleton: '目标：📄 文本搜索\n数据：\n关键字：', example: '目标：📄 文本搜索\n数据：D:\\资料\\报告\n关键字：检查报告' },
+];
+
+let templateCurrentFeature = null;   // 当前正在编辑的功能 id（null=在功能列表）
+const templateDrafts = {};           // 每个功能各自的草稿（返回列表再进入时保留）
+
+/** 渲染功能模板列表（展示板式网格） */
+function renderTemplateFeatureList() {
+  const grid = document.getElementById('tpl-feature-grid');
+  if (!grid) return;
+  let html = '';
+  for (const f of TEMPLATE_FEATURES) {
+    html += '<div class="tpl-feature-card" data-id="' + f.id + '">' +
+      '<span class="tpl-feature-icon">' + f.icon + '</span>' +
+      '<span class="tpl-feature-name">' + f.name + '</span>' +
+      '<span class="tpl-feature-group">' + f.group + '</span>' +
+      '<span class="tpl-feature-desc">' + escapeHtml(f.desc) + '</span>' +
+      '<span class="tpl-feature-skeleton">' + escapeHtml(f.skeleton) + '</span>' +
+    '</div>';
+  }
+  grid.innerHTML = html;
+  grid.querySelectorAll('.tpl-feature-card').forEach(card => {
+    card.addEventListener('click', () => openTemplateFeature(card.dataset.id));
+  });
+}
+
+/** 进入某个功能的模板编辑窗口 */
+function openTemplateFeature(id) {
+  const f = TEMPLATE_FEATURES.find(x => x.id === id);
+  if (!f) return;
+  templateCurrentFeature = id;
+  document.getElementById('tpl-title').textContent = f.icon + ' ' + f.name + ' — ' + f.desc;
+  const ta = document.getElementById('tpl-input');
+  ta.value = templateDrafts[id] !== undefined ? templateDrafts[id] : f.skeleton;
+  document.getElementById('tpl-feature-list').style.display = 'none';
+  document.getElementById('tpl-editor').style.display = 'block';
+  renderTemplateCards();
+}
+
+/** 返回功能列表（保存当前草稿） */
+function backTemplateFeatureList() {
+  const ta = document.getElementById('tpl-input');
+  if (templateCurrentFeature) templateDrafts[templateCurrentFeature] = ta.value;
+  templateCurrentFeature = null;
+  document.getElementById('tpl-editor').style.display = 'none';
+  document.getElementById('tpl-feature-list').style.display = 'block';
+  renderTemplateFeatureList();
+}
+
+document.getElementById('tpl-back').addEventListener('click', backTemplateFeatureList);
+
 /** 识别目标行 → 对应模式与目标类型 */
 function detectTemplateGoal(text) {
   if (text.includes('找相关') || text.includes('最相关')) return { mode: 'analyze', goal: 'corrTarget' };
@@ -2293,14 +2369,15 @@ function renderTemplateCards() {
 
 document.getElementById('tpl-run').addEventListener('click', runTemplate);
 document.getElementById('tpl-example').addEventListener('click', () => {
-  document.getElementById('tpl-input').value =
-    '目标：📈 相关性分析\n数据：D:\\正式1\\2026\\2026年患者检查汇总.xlsx（深度 不限）\n比较：病种 ↔ 医保';
+  const f = TEMPLATE_FEATURES.find(x => x.id === templateCurrentFeature);
+  document.getElementById('tpl-input').value = f ? (f.example || f.skeleton) : '';
   renderTemplateCards();
 });
 document.getElementById('tpl-input').addEventListener('input', renderTemplateCards);
 
 /** 模板模式主流程：解析 → 后台创建标签页 → 自动执行（不跳转） */
 async function runTemplate() {
+  if (!templateCurrentFeature) { statusText.textContent = '⚠️ 请先从功能列表选择一个功能模板'; return; }
   const ta = document.getElementById('tpl-input');
   const parsed = parseTemplateText(ta.value);
   if (!parsed.goal) { statusText.textContent = '⚠️ ' + (parsed.error || '无法解析模板'); return; }
