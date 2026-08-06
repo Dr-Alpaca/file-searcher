@@ -2294,6 +2294,15 @@ document.getElementById('ana-reset').addEventListener('click', () => {
 
 document.getElementById('btn-rec-run').addEventListener('click', runRecommend);
 
+// ============================================================
+// 建议模式 AI 解读（V3 7.2）：
+// 建议模式用本地 Excel 精确算出「目标指标画像 + 相关字段杠杆 + 分类贡献」，
+// 但输出是表格/JSON，财务人员想直接看到「下一步怎么办」。
+// 于是把最近一次分析结果（lastRecommendData）交给本地小模型（llm_recommendations），
+// 生成大白话提升建议。数字全部来自软件精确计算，模型只负责翻译与排序。
+// 相关后端：knowledge::interpret_recommendations；反馈收集（👍/👎）见下方 7.3 区域。
+// ============================================================
+
 // V3 7.2：保存最近一次建议模式分析结果，供"AI 解读"按钮转交本地小模型
 let lastRecommendData = null;
 

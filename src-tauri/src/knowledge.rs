@@ -2827,6 +2827,8 @@ fn build_interpret_messages(
 
 /// 智能解读主流程：确保服务 → 知识库召回 top-N 字段 → 本地模型生成财务解读。
 /// use_semantic=true 时走与 kb_query 完全一致的语义召回（m3/普通稠密 + 可选精排）。
+/// history：(问题, 回答) 历史轮次（V3 7.6 多轮追问），build_interpret_messages 只带最近 3 轮，
+/// 历史轮次不带字段清单，避免上下文爆炸；无历史时退化为单轮问答。
 pub fn interpret(
     db_path: &str,
     data_dir: &std::path::Path,
