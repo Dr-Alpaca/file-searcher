@@ -80,7 +80,7 @@ function renderAnalyzeGuide() {}
 function updateAnalyzeNav() {}
 
 // 把多标签内部状态显式导出（eval 里的 const/let 不会泄漏到外部作用域）
-const evalCode = src.slice(start, end) + '\n;globalThis.__multiTabTest = { get tabs() { return tabs; }, get activeTabId() { return activeTabId; }, get tabListEl() { return tabListEl; }, get tabMenuEl() { return tabMenuEl; }, openTab, createTab, closeTab, focusTab, renderTabMenu, renderTabs, captureTabState, restoreTabState, stashBackgroundResult, tabDisplayName, commitRename, reorderTab, computeTabDragShifts, computeTabDragOrder, serializeTabStateForDetach, fragToHtml, removeTabAfterDetach, shouldDetachTab, get renamingTabId() { return renamingTabId; }, set renamingTabId(v) { renamingTabId = v; }, get renamingInput() { return renamingInput; }, set renamingInput(v) { renamingInput = v; } };';
+const evalCode = src.slice(start, end) + '\n;globalThis.__multiTabTest = { get tabs() { return tabs; }, get activeTabId() { return activeTabId; }, get tabListEl() { return tabListEl; }, get tabMenuEl() { return tabMenuEl; }, openTab, createTab, closeTab, focusTab, renderTabMenu, renderTabs, captureTabState, restoreTabState, stashBackgroundResult, tabDisplayName, commitRename, reorderTab, computeTabDragShifts, computeTabDragOrder, serializeTabStateForDetach, removeTabAfterDetach, shouldDetachTab, get renamingTabId() { return renamingTabId; }, set renamingTabId(v) { renamingTabId = v; }, get renamingInput() { return renamingInput; }, set renamingInput(v) { renamingInput = v; } };';
 eval(evalCode);
 
 const T = globalThis.__multiTabTest;
@@ -290,38 +290,37 @@ check('拖出判定：恰好 30px 不进入', T.shouldDetachTab(101, 131, 30), f
 check('拖出判定：标签栏内不进入', T.shouldDetachTab(200, 131, 30), false);
 check('拖出判定：阈值 0 时贴边即进入', T.shouldDetachTab(130, 131, 0), true);
 
-// ---- 20. 标签状态序列化：跨窗口 JSON 往返（结果 DOM → HTML 字符串） ----
+// ---- 20. 标签状态序列化：跨窗口 JSON 往返（轻量表单迁移，v2.10） ----
+// 注：只迁移表单配置，结果（_results / results HTML）刻意不迁，避免大 payload 卡死
 {
   const g = T.tabs.find(t => t.mode === 'guide');
   T.focusTab(g.id);
   guide.step = 2;
-  guide.answers = { searchType: 'single', keyword: '张三', _results: { data: { count_mode: true, counts: [1, 2, 3] } } };
+  guide.answers = { searchType: 'single', keyword: '张三', searchDir: 'D:\\医院', _results: { data: { count_mode: true, counts: [1, 2, 3] } } };
   const ser = T.serializeTabStateForDetach(g);
   const rt = JSON.parse(JSON.stringify(ser));   // 模拟跨窗口传输（经过 JSON 序列化）
   check('序列化：mode 保留', rt.mode, 'guide');
   check('序列化：title 为 null', rt.title, null);
   check('序列化：step 往返', rt.state.guide.step, 2);
-  check('序列化：answers 往返', rt.state.guide.answers.keyword, '张三');
-  check('序列化：结果数据往返', rt.state.guide.answers._results.data.counts, [1, 2, 3]);
+  check('序列化：表单 answers 往返', rt.state.guide.answers.keyword, '张三');
+  check('序列化：剔除 _results（不随标签迁移）', rt.state.guide.answers._results, undefined);
   check('序列化：无函数残留（pending 被丢弃）', rt.state.pending, undefined);
 }
 {
-  // 非激活标签：直接序列化其存档状态（含结果 HTML 字符串化）
+  // 非激活标签：用存档状态，只带控件值，不带结果盒子
   const t1 = T.tabs.find(t => t.mode === 'text');
   t1.state = {
     mode: 'text',
     controls: [{ id: 'input-keyword', kind: 'value', value: '李四' }],
     results: {
-      'results-list': { frag: { childNodes: [{ nodeType: 1, outerHTML: '<b>命中1</b>' }, { nodeType: 3, textContent: '文本' }] }, display: 'block' },
+      'results-list': { frag: { childNodes: [] }, display: 'block' },
       'results-panel-mode': { value: 'excel' },
     },
   };
   const ser2 = JSON.parse(JSON.stringify(T.serializeTabStateForDetach(t1)));
   check('序列化文本：控件往返', ser2.state.controls, [{ id: 'input-keyword', kind: 'value', value: '李四' }]);
-  check('序列化文本：结果 HTML 拼接', ser2.state.results['results-list'].html, '<b>命中1</b>文本');
-  check('序列化文本：盒子显示状态', ser2.state.results['results-list'].display, 'block');
-  check('序列化文本：面板模式保留', ser2.state.results['results-panel-mode'].value, 'excel');
-  check('序列化文本：JSON 往返无节点残留', typeof ser2.state.results['results-list'].frag, 'undefined');
+  check('序列化文本：不迁移结果盒子', ser2.state.results, undefined);
+  check('序列化文本：JSON 往返无节点残留', typeof ser2.state.controls[0], 'object');
 }
 
 // ---- 21. 分离后移除标签：焦点转移 / 移空自动补默认标签 ----

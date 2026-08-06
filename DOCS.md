@@ -171,7 +171,70 @@ await invoke('plugin:dialog|save', { options: { ... } });
 
 ---
 
-## 分析模式（医院财务）([src-tauri/src/analyze.rs](src-tauri/src/analyze.rs))
+## 标签拖出成新窗口 / 并入主窗口（v2.10 新增）
+
+**目标**：像 Chrome 浏览器一样，按住标签向上拖出标签栏顶部 30px 以上，松手即可把该标签"拉"成一个独立窗口；新窗口顶部有「🧲 并入主窗口」按钮，可随时放回主窗口。
+
+**交互链路（前端 src/main.js）**：
+
+- 拖拽判定：shouldDetachTab(y, tabBarTop, threshold) 纯函数，鼠标 y 高出标签栏顶部超过 30px 即进入"拖出预备"，幽灵标签变红色并提示"松开鼠标 → 拖出为新窗口"；回到标签栏内自动恢复排序让位
+- 松手落定：finishTabDrag 走 detachTabToNewWindow(tabId) → serializeTabStateForDetach(tab) 生成轻量 payload → invoke("create_detached_window", ...) → 成功后 removeTabAfterDetach 从主窗口移除该标签（若移空自动补默认查询标签）
+- 新窗口初始化：前端启动时 initDetachedWindow() 判断当前窗口 label：主窗口（main）注册 setupMergeListener；分离窗口（detached-*）调用 claim_detached_payload 认领自己的标签数据 → restoreDetachedTab 恢复成标签页 → showDetachToolbar 显示并入工具条
+- 并入回执：分离窗口点「🧲 并入主窗口」→ emit merge-tab-request → 主窗口 createTab + 恢复表单 + renderTabs → emit merge-tab-accepted/rejected → 分离窗口据此自动关闭或恢复按钮
+
+**轻量迁移策略（重要设计决策）**：
+
+- 拖出时只迁移"标签身份"：模式、自定义标题、问答步骤与表单答案（剔除 _results）、面板表单控件值
+- 不迁移搜索结果（_results 可能几十万行）：整包序列化（JSON.stringify + IPC 传输 + 新窗口重新渲染）会把主窗口和新窗口都卡成空白
+- 新窗口恢复后状态栏提示"表单已迁移，结果请重新执行"；结果本身在主窗口被移除标签后丢弃
+- 好处：拖出瞬间零卡顿、payload 恒定极小、新窗口秒开
+
+**Rust 后端（src-tauri/src/lib.rs）**：
+
+- DetachedTabStore(Mutex<HashMap<label, serde_json::Value>>)：托管在 setup，暂存待认领的标签数据
+- create_detached_window(label, x, y, width, height, payload)：先存数据，再用 WebviewWindowBuilder 建窗（强制 .devtools(true) 便于排查），位置与主窗口错开 60px
+- claim_detached_payload(label)：新窗口启动后按 label 取走数据（取走即删，避免重复）
+
+**权限（capabilities，关键坑）**：
+
+- src-tauri/capabilities/default.json 的 windows 原为 ["main"]——分离窗口（label 是 detached-*）不匹配任何 capability，event.emit / event.listen / window.close 全部被拒
+- 修复：windows 改为 ["main", "detached-*"]，并显式加 core:window:allow-close（core:default 不含关闭窗口权限）
+
+---
+
+## 错误经历与修改过程（v2.10 拖出窗口功能）
+
+> 记录真实踩坑过程，供后续维护者快速定位同类问题。
+
+### 坑1：分离窗口"白屏 / 无反应"（第一版提交后用户反馈）
+
+- 现象：往上拖标签确实弹出新窗口（标题"分离标签"），但内容空白，DevTools 也打不开
+- 排查：静态分析找不到渲染 bug → 用 WebView2 CDP 远程调试（WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222）直接读取分离窗口 DOM：侧边栏/标签栏/内容全部正常渲染，5000 条真实规模结果也不卡。说明分离窗口本身没问题，问题在权限
+- 根因：capabilities 只授权主窗口；分离窗口调用 event.emit 报 event.emit not allowed、调用 window.close 报 window.close not allowed。权限错误被代码里空的 catch 吞掉，UI 无任何提示 → 看起来像"白屏无反应"
+- 修复：capabilities 加 "detached-*" 通配 + core:window:allow-close；顺带把 setupMergeListener 的 ack 里吞错误的 catch (_) {} 改为有日志
+- 附加改进：分离窗口顶部工具条直接显示 JS 错误文本（window.addEventListener("error") + showErr），DevTools 打不开也能看到错误
+
+### 坑2：合并后标签标题不刷新
+
+- 现象：并入主窗口后，标签显示默认名"查询模式 (2)"，自定义标题"调试分离窗口-真实规模"没显示
+- 根因：createTab 内部 focusTab 先渲染了标签栏，随后才 tab.title = p.title，没有再 renderTabs()
+- 修复：设置 title 后补一次 renderTabs()
+
+### 坑3：分离窗口不自动关闭
+
+- 现象：主窗口确认并入成功（状态栏"✅"）后，分离窗口仍开着、按钮保持 disabled
+- 根因：window.close 无权限（同坑1），且 showDetachToolbar 未被 await，回执监听注册可能滞后
+- 修复：capabilities 加 core:window:allow-close；initDetachedWindow 里 await showDetachToolbar(...)
+
+### 坑4：拖出真实标签仍卡成空白（v2.10 简化重构的动因）
+
+- 现象：用户真实数据（关键字几百万、搜索结果大）下，拖出后新窗口还是卡成空白
+- 分析：第一版把整个标签状态（含结果 DOM 序列化成 HTML、_results 原始数据）打包传输；真实结果可能几十万行 → JSON 序列化卡主窗口、IPC 传输慢、新窗口 template.innerHTML 解析 + 重新渲染全部结果 → 彻底卡死
+- 决策（用户建议分两步走）：第一步只做"检测到往上拖 → 弹出新界面，新界面保留原标签的表单信息"，结果不迁移；serializeTabStateForDetach 改为轻量迁移（剔除 _results、不序列化结果盒子），fragToHtml 删除
+- 效果：payload 恒定极小，拖出/打开/恢复全部即时完成；结果让用户在新窗口重新执行（搜索有进度提示）
+- 后续：第二步可考虑"结果也迁移"（如只迁前 N 条预览 / 惰性分页渲染），届时再评估
+
+---## 分析模式（医院财务）([src-tauri/src/analyze.rs](src-tauri/src/analyze.rs))
 
 在顶部新增"📊 分析模式"标签页，与高级模式平行，不改动原有布局。三个工具全部复用 SQLite 索引（`cells` 表），首次使用某目录时自动建索引。
 

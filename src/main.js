@@ -537,25 +537,43 @@ function stopTabDragAutoScroll() {
 // 标签拖出成新窗口 / 塞回主窗口（浏览器式 tear-off tab）
 // ============================================================
 
-/** 把标签状态序列化成可跨窗口传输的 JSON（结果 DOM 节点转 HTML 字符串） */
+/**
+ * 把标签"表单配置"序列化成可跨窗口传输的 JSON（轻量迁移，v2.10 简化版）。
+ *
+ * 【为什么只迁表单、不迁结果】
+ * 真实场景搜索结果可能非常大（几十万行），整包序列化（JSON.stringify + IPC
+ * 传输 + 新窗口重新渲染）会把主窗口和新窗口都卡成空白。第一步只搬"标签身份"：
+ * 模式、自定义标题、问答步骤与表单答案（剔除 _results）、面板表单控件值。
+ * 结果让用户在新窗口重新执行（搜索本身有进度提示，且比传几十 MB 快得多）。
+ */
 function serializeTabStateForDetach(tab) {
-  if (tab.id === activeTabId) captureTabState(tab);   // 激活标签：先把面板内容存档
   const s = tab.state || { mode: tab.mode };
   const out = { mode: tab.mode, title: tab.title || null, state: null };
-  // 只序列化可 JSON 化的部分：问答答案 + 表单控件 + 结果 HTML（函数/节点全部丢弃）
-  out.state = {
-    mode: s.mode,
-    guide: s.guide,
-    analyze: s.analyze,
-    controls: s.controls,
-  };
-  if (s.results) {
-    out.state.results = {};
-    for (const id of Object.keys(s.results)) {
-      const item = s.results[id];
-      if (id === 'results-panel-mode') { out.state.results[id] = { value: item.value }; continue; }
-      out.state.results[id] = { display: item.display || '', html: fragToHtml(item.frag) };
+  if (tab.id === activeTabId) {
+    // 激活标签：面板正在编辑，直接从全局问答对象/面板控件读取（不深拷贝大结果）
+    out.state = { mode: tab.mode };
+    if (tab.mode === 'guide') {
+      out.state.guide = { step: guide.step, answers: stripResultsFields(guide.answers) };
+    } else if (tab.mode === 'analyze') {
+      out.state.analyze = { step: analyzeGuide.step, answers: stripResultsFields(analyzeGuide.answers) };
+    } else {
+      out.state.controls = capturePanelControls(MODE_META[tab.mode].panel);
     }
+  } else {
+    // 非激活标签：用上次切走时存档的状态（同样剔除结果数据）
+    out.state = { mode: s.mode, controls: s.controls };
+    if (s.guide) out.state.guide = { step: s.guide.step, answers: stripResultsFields(s.guide.answers) };
+    if (s.analyze) out.state.analyze = { step: s.analyze.step, answers: stripResultsFields(s.analyze.answers) };
+  }
+  return out;
+}
+
+/** 剔除问答答案里的搜索/分析结果（_results 可能巨大，不跨窗口迁移） */
+function stripResultsFields(answers) {
+  const out = {};
+  for (const k of Object.keys(answers || {})) {
+    if (k === '_results') continue;   // 结果数据留在原窗口，不随标签走
+    out[k] = answers[k];
   }
   return out;
 }
@@ -563,16 +581,6 @@ function serializeTabStateForDetach(tab) {
 /** 纯函数：鼠标 y 是否高出标签栏顶部超过阈值（进入"拖出为新窗口"预备） */
 function shouldDetachTab(y, tabBarTop, threshold) {
   return y < tabBarTop - threshold;
-}
-
-/** 把文档片段里的节点转成 HTML 字符串（跨窗口传输用） */
-function fragToHtml(frag) {
-  let html = '';
-  for (const node of (frag && frag.childNodes) || []) {
-    if (node.nodeType === 1) html += node.outerHTML;
-    else if (node.nodeType === 3) html += node.textContent;
-  }
-  return html;
 }
 
 /** 分离成功后从主窗口移除该标签；若移空则新建一个默认标签 */
@@ -633,7 +641,8 @@ function restoreDetachedTab(payload) {
   if (currentMode !== mode) switchMode(mode);
   restoreTabState(tab);
   renderTabs();
-  statusText.textContent = '🪟 分离标签窗口已就绪';
+  // 轻量迁移：表单已随标签过来，结果不搬（避免大 payload 卡死），提示用户重新执行
+  statusText.textContent = '🪟 分离标签窗口已就绪（表单已迁移，结果请重新执行）';
 }
 
 /** 所有窗口启动时调用：主窗口注册合并监听；分离窗口认领数据 + 显示并入工具条 */
@@ -3897,7 +3906,7 @@ setupListeners();
 setTimeout(() => { try { guide.start(); } catch (e) { console.error('查询模式初始化失败:', e); } }, 50);
 
 statusText.textContent = '就绪 - 输入关键字搜索 Excel';
-console.log('Flash Searcher v2.9.9 已加载');
+console.log('Flash Searcher v2.10.0 已加载');
 
 // ============================================================
 // 问答式提问界面
