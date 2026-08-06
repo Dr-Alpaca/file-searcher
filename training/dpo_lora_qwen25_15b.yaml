@@ -1,0 +1,33 @@
+# Qwen2.5-1.5B-Instruct LoRA DPO（偏好对齐：让模型更喜欢👍答案、更不喜欢👎答案）
+# 用法：llamafactory-cli train dpo_lora_qwen25_15b.yaml
+# 注意：导出的 feedback_dpo_*.json 必须非空（同题有赞有踩）才能跑
+
+model_name_or_path: Qwen/Qwen2.5-1.5B-Instruct   # 或本地路径
+stage: dpo
+finetuning_type: lora
+dataset: feedback_dpo                            # 与 dataset_info.json 里的 key 对应
+template: qwen
+cutoff_len: 2048
+overwrite_cache: true
+preprocessing_num_workers: 4
+
+lora_rank: 8
+lora_alpha: 16
+lora_dropout: 0.05
+target_modules: all
+
+pref_beta: 0.1                                   # DPO KL 惩罚强度（官方参考值）
+pref_loss: sigmoid
+
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 16
+learning_rate: 1.0e-4
+num_train_epochs: 3.0
+lr_scheduler_type: cosine
+warmup_ratio: 0.1
+logging_steps: 5
+save_steps: 100
+save_total_limit: 2
+bf16: true
+quantization_bit: 4
+output_dir: saves/qwen25-15b-fs-dpo

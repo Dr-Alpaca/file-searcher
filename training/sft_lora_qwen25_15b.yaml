@@ -1,0 +1,30 @@
+# Qwen2.5-1.5B-Instruct LoRA SFT（医院财务问答微调）
+# 用法：llamafactory-cli train sft_lora_qwen25_15b.yaml
+# 参考：LLaMA-Factory examples/train_lora/*lora_sft.yaml（版本变动时对照官方 examples）
+
+model_name_or_path: Qwen/Qwen2.5-1.5B-Instruct   # 或本地路径，如 D:/models/Qwen2.5-1.5B-Instruct
+stage: sft
+finetuning_type: lora
+dataset: feedback_alpaca                         # 与 dataset_info.json 里的 key 对应
+template: qwen
+cutoff_len: 2048
+overwrite_cache: true
+preprocessing_num_workers: 4
+
+lora_rank: 8
+lora_alpha: 16
+lora_dropout: 0.05
+target_modules: all                              # Qwen 建议 all（q/k/v/o/gate/up/down）
+
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 16
+learning_rate: 1.0e-4
+num_train_epochs: 3.0
+lr_scheduler_type: cosine
+warmup_ratio: 0.1
+logging_steps: 5
+save_steps: 100
+save_total_limit: 2
+bf16: true                                       # 无新卡就改 false（用 fp16）
+quantization_bit: 4                              # QLoRA：4G 显存可跑；8G+ 可去掉此行
+output_dir: saves/qwen25-15b-fs-sft

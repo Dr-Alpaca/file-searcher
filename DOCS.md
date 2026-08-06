@@ -1517,3 +1517,15 @@ Excel 面板「添加目录」旁加「🗑 清空索引」按钮，调用 `clea
    output=answer）导出到用户选的目录；顺带显示语料统计（总条数 / 👍数 / 👎数 / kb 与 rec 分布）。
 2. 后端新增 `feedback_export_alpaca` 命令（spawn_blocking，量大不卡 UI）；统计里拆出赞踩分布。
 3. 以后微调脚本直接消费导出的 alpaca JSON，用 LLaMA-Factory 一键训练 → GGUF → 导入软件。
+
+#### 八、实操核验补充（2026-08-07 二次联网：Datawhale base-llm 第12章 + LLaMA-Factory 官方 RAY 示例）
+- **Datawhale base-llm 第 12 章（LLaMA-Factory 全流程）已确认**：安装 `pip install -e .[metrics]`；起界面
+  `llamafactory-cli webui`；命令行训练 `llamafactory-cli train <yaml>`；DPO 在 WebUI 的 **Stage 下拉选 DPO**，
+  自带 `dpo_zh_demo` 演示数据集，可先跑通整条流程再换成自己的语料。
+- **官方 examples 的 qwen2.5 dpo yaml 已确认**：`pref_beta: 0.1`（KL 惩罚强度官方参考值）、`pref_loss: sigmoid`。
+- **与 `training/` 脚手架一一对应**：
+  - `training/dataset_info.json`：登记 `feedback_alpaca` / `feedback_dpo` 两个数据集 key（columns 映射 prompt/query/response 与 chosen/rejected）。
+  - `training/sft_lora_qwen25_15b.yaml` / `training/dpo_lora_qwen25_15b.yaml`：开箱即用的 LLaMA-Factory 配置（Qwen2.5-1.5B、LoRA rank 8、lr 1e-4、epochs 3、QLoRA 4bit、cutoff 2048）。
+  - `training/export_gguf.ps1`：训练完后 合并 LoRA → 转 GGUF → 复制到 `%LOCALAPPDATA%\com.filesearcher.app\knowledge\llm\`，软件重启即换上新模型。
+- **踩坑预登记**：LLaMA-Factory 版本迭代快，`examples/` 里 yaml 文件名随版本变（qwen2_5 → qwen3），开训前先
+  `llamafactory-cli version` 对照官方 examples；DPO 语料必须同题正反对成对，否则训练器报数据错误。
