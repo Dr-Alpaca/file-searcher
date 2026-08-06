@@ -1309,6 +1309,24 @@ Excel 面板「添加目录」旁加「🗑 清空索引」按钮，调用 `clea
 1. **持锁调用状态查询导致自死锁，拖死整个 IPC（最坑）**：kb_load_rerank 在 spawn_blocking 里先 kb_reranker().lock()（握重排单例锁），加载完成后又调用 reranker_status()（内部再次 kb_reranker().lock()）——std Mutex 不可重入，同一线程二次加锁直接死锁。加载闭包永远不返回；随后任何**同步命令**（如 kb_rerank_status）在主线程上等这把锁 → 主线程被占死 → 整个 IPC 全挂（页面 JS 还能跑，但所有 invoke 无响应）。现象排查：TextRerank::try_new 明明成功（日志打印到 step3），进程 CPU 全闲、无网络连接，但所有命令超时。修复：持锁期间不调 reranker_status，直接构造 KbRerankStatus 返回并先 drop(guard)；同时把 kb_rerank_status 改 async，避免同步命令在主线程上等锁。
 2. **bge-reranker-base 首次下载约 1.1GB**：本机官方源 40 分钟才下完（期间偶发断流，hf-hub 自动断点续传）；Content-Length 核对与官方一致（1,112,459,588 字节）。快照目录里 0 字节文件是 Windows 符号链接（ReparsePoint），不是损坏——hf-hub 在 Windows 上以相对路径 symlink 指向 blobs，属正常缓存结构。
 
+**V2.2 扩展重排模型（INT8/FP16 自定义 ONNX，2026-08-07 已完成）：**
+- 动机：软件要"开箱即用"地装在医院财务的普通电脑上，FP32 重排模型 1.1GB（v2-m3 甚至 2.3GB）下载/内存压力大；INT8 体积约 1/4、FP16 约 1/2。
+- 新增模型矩阵：
+  - `base-int8`：Xenova/bge-reranker-base 的 onnx/model_quantized.onnx（279,301,077 字节）——推荐默认，加载快、省内存；
+  - `base-fp16`：同仓库 onnx/model_fp16.onnx（556,462,150 字节）——A/B 实测与 FP32 逐项一致，零精度损失；
+  - `v2m3-int8`：tss-deposium/bge-reranker-v2-m3-onnx-int8 的 model_quantized.onnx（569,705,899 字节）——多语大模型量化版（尚未实测）；
+  - FP32（base/v2m3）保留作回退。
+- 实现：fastembed 的"自带模型"路径——`hf_hub::Cache::new(cache_dir)` + `ApiBuilder::from_cache` 下载（与 fastembed 内置模型共用同一缓存目录 AppData/knowledge/models、同一 HF_ENDPOINT 镜像逻辑），`OnnxSource::File(onnx_path)` + `TokenizerFiles`，`TextRerank::try_new_from_user_defined` 加载，options 用 builder：`RerankInitOptionsUserDefined::new().with_max_length(512).with_intra_threads(4)`。
+- 词表从**同族官方仓库**（BAAI/bge-reranker-base 或 BAAI/bge-reranker-v2-m3）读取：与量化仓库词表一致，若用户已下载过 FP32 版则零网络。
+- 前端：模型下拉新增 base-int8（推荐）/base-fp16/v2m3-int8 选项，进度提示与状态卡按模型动态显示体积（reranker_size_hint）；`kb_load_rerank` 修复"切换模型无效"（模型名不同则重载）。
+- CDP A/B（真实文件 17 列，三组查询）：FP16 与 FP32 结果逐项一致；INT8 三组 top-1 均正确，但难负例置信度分离略降（「医保」补助类型 45 vs 36、「联系电话」家属电话 45 vs 22）——对"找最相关列"的核心场景影响可控。
+
+**V2.2 踩坑记录：**
+1. **`RerankInitOptionsUserDefined` 是 `#[non_exhaustive]`，不能结构体构造**：直接 `RerankInitOptionsUserDefined { execution_providers: vec![], max_length: 512, intra_threads: 4 }` 编译报 E0639（cannot create non-exhaustive struct）。且 `intra_threads` 字段类型是 `Option<usize>`（None=用满所有核）。修复：用 `RerankInitOptionsUserDefined::new().with_max_length(512).with_intra_threads(4)`。
+2. **apply_patch 在 Windows 上的两种坑**：a) 管道 stdin 传补丁会被 codex 助手拒绝（要求 PATCH 参数）；b) `apply_patch.bat` 包装脚本经 cmd 传多行参数时换行会被截断，报"last line must be '*** End Patch'"。修复：直接调真实二进制 `codex.exe --codex-run-as-apply-patch <完整补丁字符串>`（PowerShell 传给 Rust 的 std::env::args 走 UTF-16，中文无损）。
+3. **hf.co 直连 HEAD 快、下载慢**：API 元信息请求（/api/models）会 60s 超时，但 `resolve/main/<file>` 的 302 到 AWS CDN 后下载可达 1.15MB/s；hf-mirror.com 同样不稳定。结论：默认官方源 + hf-hub 断点续传即可，镜像字段仅作备用。
+4. **hf_hub 下载无读超时，弱网下 metadata 请求无限挂起（最坑之二）**：ureq 默认没有读超时，连接静默断流时 `repo.get()` 永久卡住（实测 fp16 的 metadata 请求卡死 10+ 分钟，页面无任何报错、CPU 全闲）。修复：`hf_get_with_timeout` 分两段——先用**短超时（60s）做 metadata 预热**（这段连 huggingface.co 最容易挂），再走**长超时（大文件 30 分钟/小文件 5 分钟）的正式下载**；3 次自动重试，且**每次用全新 Api（全新 ureq 连接池）**绕开陈旧连接；若与"另一个后台线程正在下载同一文件"的 flock 冲突则等待 10s 再试。超时被丢弃的线程会继续在后台下载，重试时常能直接命中其完成的缓存。
+
 **V3 计划（下一步候选）：**
 - 语义检索误召回已由 V2.1 精排基本解决；下一步可做 **BGE-M3 稀疏召回实验**（词项精确命中 + dense + 关键字三路 RRF，模型约 2GB，需实测）。
 - bge-large-zh 与 GPU（directml feature）加速：等用户反馈小模型效果不够再上。
@@ -1332,6 +1350,11 @@ Excel 面板「添加目录」旁加「🗑 清空索引」按钮，调用 `clea
 - `Bgem3Embedding`（gpahal/bge-m3-onnx-int8，1024 维，单次前向同时输出 **dense + sparse + ColBERT**）：稠密向量管语义、稀疏向量管词项精确命中、ColBERT 管 token 级细粒度相似度。
 - 意义：中文场景"词项精确命中"比纯稠密更稳（如"医保报销"与"医保"），可在 V2.2 用稀疏部分做词项召回，与稠密+关键字三路 RRF。
 - 代价：模型约 2GB，内存/首次下载较大，且 ONNX 量化版为社区转换（gpahal/bge-m3-onnx-int8），需实测效果再决定是否替换 bge-small-zh。
+- fastembed-rs 5.17.4 API（已核对 tests/bgem3.rs 源码）：
+  - `Bgem3Embedding::try_new(Bgem3InitOptions::new(Bgem3Model::BGEM3Q).with_cache_dir(..))` 或自带模型 `try_new_from_user_defined(UserDefinedBgem3Model::new(onnx_bytes, TokenizerFiles), InitOptionsUserDefined::default())`——注意 UserDefinedBgem3Model 收的是**内存字节**（Vec<u8>），与重排的 OnnxSource::File 不同。
+  - `embed(sentences, batch_size) -> Bgem3EmbeddingOutput { dense: Vec<Vec<f32>>, sparse: Vec<SparseEmbedding>, colbert }`；`SparseEmbedding { indices: Vec<usize>, values: Vec<f32> }`。
+  - 稀疏相似度可直接用「query 稀疏向量 与 列稀疏向量 的 token 交集加权和」（等价于词项精确命中的 soft 匹配），再与 dense 余弦、V1 关键字打分做三路 RRF。
+  - 落地建议（V2.3 候选）：向量表加 sparse 列（JSON 存 indices/values），或复用现有列向量表换新模型重算；查询时三路 RRF 后再走 V2.1 交叉重排精排。
 
 ### 5.3 本地语义文件搜索参考项目
 - **vecDir**（Tauri + Rust + sqlite-vec 的本地语义文件搜索）：与本项目技术栈（Tauri/Rust/SQLite）几乎一致，验证了"本地向量检索 = SQLite + ONNX embedding"这条路完全可行。

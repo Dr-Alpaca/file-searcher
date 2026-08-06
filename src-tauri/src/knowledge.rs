@@ -999,12 +999,204 @@ pub fn kb_reranker_model_name() -> Option<String> {
         .and_then(|g| g.clone())
 }
 
-/// 模型名 → fastembed 重排模型。base=中英默认（约 1.1GB），v2m3=多语更强但更大（约 2.3GB）
+/// 扩展重排模型注册表（fastembed 内置之外的"自带模型"）：模型名 → (HF 仓库, ONNX 文件路径)
+/// - base-int8：INT8 动态量化，体积约为 FP32 的 1/4，加载更快、内存更省（推荐默认）；
+/// - base-fp16：半精度，体积约为 FP32 的一半，精度接近 FP32；
+/// - v2m3-int8：多语大模型的 INT8 量化（约 570MB）。
+/// 特别适合医院财务这种"开箱即用"的办公电脑（CPU 推理为主）。
+const EXTRA_RERANKER_MODELS: &[(&str, &str, &str)] = &[
+    (
+        "base-int8",
+        "Xenova/bge-reranker-base",
+        "onnx/model_quantized.onnx",
+    ),
+    (
+        "base-fp16",
+        "Xenova/bge-reranker-base",
+        "onnx/model_fp16.onnx",
+    ),
+    (
+        "v2m3-int8",
+        "tss-deposium/bge-reranker-v2-m3-onnx-int8",
+        "model_quantized.onnx",
+    ),
+];
+
+/// 是否为扩展重排模型（fastembed 内置之外的 INT8/FP16 变体）
+pub fn is_custom_reranker_model(name: &str) -> bool {
+    EXTRA_RERANKER_MODELS.iter().any(|(n, _, _)| *n == name)
+}
+
+/// 查询扩展模型注册信息：返回 (HF 仓库, ONNX 文件)
+pub fn custom_reranker_info(name: &str) -> Option<(&'static str, &'static str)> {
+    EXTRA_RERANKER_MODELS
+        .iter()
+        .find(|(n, _, _)| *n == name)
+        .map(|(_, repo, file)| (*repo, *file))
+}
+
+/// 重排模型体积提示（进度条/状态卡展示用）
+pub fn reranker_size_hint(model_name: &str) -> &'static str {
+    match model_name {
+        "base-int8" => "约 279MB",
+        "base-fp16" => "约 531MB",
+        "v2m3" => "约 2.3GB",
+        "v2m3-int8" => "约 570MB",
+        _ => "约 1.1GB",
+    }
+}
+
+/// 模型名 → fastembed 重排模型（FP32 路径）。
+/// base=中英默认（约 1.1GB），v2m3=多语更强但更大（约 2.3GB）；
+/// base-int8 / base-fp16 / v2m3-int8 是扩展变体，走 load_custom_reranker，不走这里。
 pub fn pick_reranker_model(name: &str) -> fastembed::RerankerModel {
     match name {
         "v2m3" => fastembed::RerankerModel::BGERerankerV2M3,
         _ => fastembed::RerankerModel::BGERerankerBase,
     }
+}
+
+/// 在后台线程执行一个闭包并等待结果；超时返回 None（丢弃该线程，不阻塞主流程）
+fn run_with_timeout<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+    timeout: std::time::Duration,
+) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(timeout).ok()
+}
+
+/// 带超时 + 自动重试地通过 hf_hub 下载仓库文件。
+/// 【踩坑】hf_hub 0.5 内部用 ureq 且没配读超时：弱网下连接静默断流时
+/// `repo.get()` 会无限挂起（实测卡在 metadata / tokenizer.json 下载，页面无任何报错）。
+/// 分两段处理：
+/// 1) metadata 预热（短超时）：这一阶段连 huggingface.co 最容易挂，短超时快速失败换连接；
+/// 2) 正式下载（长超时）：命中缓存秒回，未命中走 CDN（下载阶段相对稳定）。
+/// 每次重试都用全新 Api（全新 ureq 连接池），绕开陈旧连接导致的挂起。
+fn hf_get_with_timeout(
+    cache_dir: &Path,
+    repo_id: &str,
+    file: &str,
+    meta_timeout: std::time::Duration,
+    data_timeout: std::time::Duration,
+) -> Result<std::path::PathBuf, String> {
+    let file_disp = file.to_string();
+    let mut last_err = String::new();
+    for attempt in 1..=3 {
+        let cache = hf_hub::Cache::new(cache_dir.to_path_buf());
+        let api = hf_hub::api::sync::ApiBuilder::from_cache(cache)
+            .with_progress(true)
+            .with_retries(3)
+            .build()
+            .map_err(|e| format!("初始化 HuggingFace 下载器失败: {}", e))?;
+        let url = api.model(repo_id.to_string()).url(file);
+        // 1) metadata 预热（短超时；超时说明连接挂了，直接换新连接重试）
+        let meta = run_with_timeout(
+            {
+                let api = api.clone();
+                let url = url.clone();
+                move || api.metadata(&url)
+            },
+            meta_timeout,
+        );
+        let _meta = match meta {
+            Some(m) => m.map_err(|e| format!("下载 {} 失败: {}", file_disp, e))?,
+            None => {
+                last_err = format!("下载 {} 连接超时（第 {}/3 次尝试）", file_disp, attempt);
+                continue;
+            }
+        };
+        // 2) 正式下载（长超时；大文件慢网需要足够时间）
+        let result = run_with_timeout(
+            {
+                let api = api;
+                let repo_id = repo_id.to_string();
+                let file = file.to_string();
+                move || api.model(repo_id).get(&file)
+            },
+            data_timeout,
+        );
+        match result {
+            Some(Ok(path)) => return Ok(path),
+            Some(Err(e)) => {
+                let es = e.to_string();
+                // 明确错误：若与"另一个后台线程正在下载同一文件"的锁冲突，等它下完再试
+                if es.to_lowercase().contains("lock") {
+                    last_err = format!("{}（另一个下载进行中，稍等重试）", es);
+                    std::thread::sleep(std::time::Duration::from_secs(10));
+                    continue;
+                }
+                return Err(format!("下载 {} 失败: {}", file_disp, es));
+            }
+            None => {
+                last_err = format!(
+                    "下载 {} 超时（第 {}/3 次尝试，网络不稳定，可稍后重试）",
+                    file_disp, attempt
+                );
+            }
+        }
+    }
+    Err(last_err)
+}
+
+/// 加载扩展重排模型（INT8/FP16 自定义 ONNX，阻塞操作，调用方应放在后台线程）。
+/// 与普通重排模型共用同一套 hf_hub 缓存目录（.../knowledge/models），
+/// 镜像（HF_ENDPOINT）与下载进度条行为完全一致，只是模型文件换成 INT8 量化版。
+/// 用 fastembed 的 try_new_from_user_defined（自带模型）加载，无需改 ORT 会话代码。
+pub fn load_custom_reranker(
+    cache_dir: &Path,
+    model_name: &str,
+) -> Result<fastembed::TextRerank, String> {
+    let (repo, onnx_file) = custom_reranker_info(model_name)
+        .ok_or_else(|| format!("未知的扩展重排模型: {}", model_name))?;
+
+    // ONNX 权重（大文件走 hf_hub 缓存；下载中断会留下部分文件，重试可继续）
+    let onnx_path = hf_get_with_timeout(
+        cache_dir,
+        repo,
+        onnx_file,
+        std::time::Duration::from_secs(60),    // metadata 预热：60 秒
+        std::time::Duration::from_secs(1800),  // 大文件下载上限：30 分钟
+    )?;
+
+    // 词表 4 件套从"同族官方仓库"读取：量化模型与官方模型的词表完全一致，
+    // 若用户已下载过 FP32 版（base/v2m3）则词表直接命中缓存、零网络；
+    // 也避免小文件与量化仓库（Transformers.js 转换版）文件命名差异。
+    let tokenizer_repo = match model_name {
+        "base-int8" => "BAAI/bge-reranker-base",
+        "base-fp16" => "BAAI/bge-reranker-base",
+        "v2m3-int8" => "BAAI/bge-reranker-v2-m3",
+        _ => repo,
+    };
+    let read_hf = |f: &str| -> Result<Vec<u8>, String> {
+        let p = hf_get_with_timeout(
+            cache_dir,
+            tokenizer_repo,
+            f,
+            std::time::Duration::from_secs(60),  // metadata 预热：60 秒
+            std::time::Duration::from_secs(300), // 小文件下载上限：5 分钟
+        )?;
+        std::fs::read(p).map_err(|e| format!("读取 {} 失败: {}", f, e))
+    };
+    let tokenizer_files = fastembed::TokenizerFiles {
+        tokenizer_file: read_hf("tokenizer.json")?,
+        config_file: read_hf("config.json")?,
+        special_tokens_map_file: read_hf("special_tokens_map.json")?,
+        tokenizer_config_file: read_hf("tokenizer_config.json")?,
+    };
+
+    let model = fastembed::UserDefinedRerankingModel::new(
+        fastembed::OnnxSource::File(onnx_path),
+        tokenizer_files,
+    );
+    // 注意：RerankInitOptionsUserDefined 是 #[non_exhaustive]，不能结构体构造，必须用 builder
+    let options = fastembed::RerankInitOptionsUserDefined::new()
+        .with_max_length(512)
+        .with_intra_threads(4);
+    fastembed::TextRerank::try_new_from_user_defined(model, options)
+        .map_err(|e| format!("加载量化重排模型失败（可尝试填写镜像地址后重试）: {}", e))
 }
 
 /// 加载重排模型（阻塞操作，调用方应放在后台线程）。
@@ -1019,13 +1211,18 @@ pub fn load_reranker_model(
     } else {
         std::env::set_var("HF_ENDPOINT", mirror.trim());
     }
-    let model = pick_reranker_model(model_name);
-    let options = fastembed::RerankInitOptions::new(model)
-        .with_cache_dir(cache_dir.to_path_buf())
-        .with_show_download_progress(true)
-        .with_intra_threads(4);
-    let reranker = fastembed::TextRerank::try_new(options)
-        .map_err(|e| format!("加载重排模型失败（可尝试填写镜像地址后重试）: {}", e))?;
+    // 量化变体走"自带模型"路径（INT8 ONNX + 自定义词表）；普通模型走 fastembed 内置模型
+    let reranker = if is_custom_reranker_model(model_name) {
+        load_custom_reranker(cache_dir, model_name)?
+    } else {
+        let model = pick_reranker_model(model_name);
+        let options = fastembed::RerankInitOptions::new(model)
+            .with_cache_dir(cache_dir.to_path_buf())
+            .with_show_download_progress(true)
+            .with_intra_threads(4);
+        fastembed::TextRerank::try_new(options)
+            .map_err(|e| format!("加载重排模型失败（可尝试填写镜像地址后重试）: {}", e))?
+    };
     // 记录模型名，供状态卡展示
     *KB_RERANK_MODEL
         .get_or_init(|| std::sync::Mutex::new(None))
@@ -1038,7 +1235,7 @@ pub fn load_reranker_model(
 #[derive(Debug, Serialize, Clone)]
 pub struct KbRerankStatus {
     pub loaded: bool,     // 模型是否已加载进内存
-    pub model: String,    // base / v2m3
+    pub model: String,    // base / v2m3 / base-int8 / v2m3-int8
     pub cache_dir: String,
 }
 
@@ -1816,5 +2013,27 @@ mod tests {
         let candidates = vec![3, 1, 2, 0];
         let order = final_order(&candidates, None, 2);
         assert_eq!(order, vec![3, 1]);
+    }
+
+    /// 扩展模型注册表：int8/fp16 变体必须命中仓库与 ONNX 路径，普通模型不命中
+    #[test]
+    fn test_custom_reranker_registry() {
+        assert!(is_custom_reranker_model("base-int8"));
+        assert!(is_custom_reranker_model("base-fp16"));
+        assert!(is_custom_reranker_model("v2m3-int8"));
+        assert!(!is_custom_reranker_model("base"));
+        assert!(!is_custom_reranker_model("v2m3"));
+        assert!(!is_custom_reranker_model("不存在"));
+
+        let (repo, file) = custom_reranker_info("base-int8").expect("base-int8 应在注册表中");
+        assert_eq!(repo, "Xenova/bge-reranker-base");
+        assert_eq!(file, "onnx/model_quantized.onnx");
+        let (repo2, file2) = custom_reranker_info("base-fp16").expect("base-fp16 应在注册表中");
+        assert_eq!(repo2, "Xenova/bge-reranker-base");
+        assert_eq!(file2, "onnx/model_fp16.onnx");
+        let (repo3, file3) = custom_reranker_info("v2m3-int8").expect("v2m3-int8 应在注册表中");
+        assert_eq!(repo3, "tss-deposium/bge-reranker-v2-m3-onnx-int8");
+        assert_eq!(file3, "model_quantized.onnx");
+        assert!(custom_reranker_info("base").is_none());
     }
 }

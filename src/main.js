@@ -5192,13 +5192,26 @@ async function listenKbRerankProgress() {
   } catch (_) { /* 非 Tauri 环境忽略 */ }
 }
 
+// 重排模型元信息（下拉展示用）：模型名 → 名称 + 体积提示
+function rerankModelMeta(model) {
+  const map = {
+    'base': { label: 'bge-reranker-base（FP32）', size: '约 1.1GB' },
+    'v2m3': { label: 'bge-reranker-v2-m3（FP32）', size: '约 2.3GB' },
+    'base-int8': { label: 'bge-reranker-base（INT8 量化）', size: '约 279MB' },
+    'base-fp16': { label: 'bge-reranker-base（FP16 半精度）', size: '约 531MB' },
+    'v2m3-int8': { label: 'bge-reranker-v2-m3（INT8 量化）', size: '约 570MB' },
+  };
+  return map[model] || { label: 'bge-reranker-base（FP32）', size: '约 1.1GB' };
+}
+
 // 加载重排模型（首次需下载约 1.1GB，请耐心等待）
 async function kbLoadRerank() {
   if (!kbRerankBtn) return;
   kbRerankBtn.disabled = true;
   kbRerankProgress.style.display = 'block';
   kbRerankProgressBar.style.width = '0%';
-  kbRerankProgressText.textContent = '⏳ 正在准备...（首次需要下载约 1.1GB，请耐心等待）';
+  const meta = rerankModelMeta(kbRerankModelSelect.value);
+  kbRerankProgressText.textContent = '⏳ 正在准备...（首次需要下载 ' + meta.size + '，请耐心等待）';
   try {
     const st = await invoke('kb_load_rerank', { model: kbRerankModelSelect.value, mirror: kbMirror.value.trim() });
     kbRerankProgressBar.style.width = '100%';
@@ -5218,7 +5231,7 @@ async function renderKbRerankStatus() {
   if (!el) return;
   try {
     const st = await invoke('kb_rerank_status');
-    const modelLabel = st.model === 'v2m3' ? 'bge-reranker-v2-m3' : 'bge-reranker-base';
+    const modelLabel = rerankModelMeta(st.model).label;
     const loaded = st.loaded ? '✅ 已加载' : '⏳ 未加载（可点上方「🔁 加载重排模型」，或搜索时自动加载）';
     el.innerHTML = '<div style="font-size:19px;color:var(--text-secondary);margin-top:6px;">🔁 重排模型：' + modelLabel + ' · ' + loaded + '</div>';
   } catch (e) {

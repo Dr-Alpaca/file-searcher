@@ -1970,11 +1970,17 @@ async fn kb_load_rerank(
     let inner = tauri::async_runtime::spawn_blocking(move || -> Result<knowledge::KbRerankStatus, String> {
         let _ = app_handle.emit(
             "kb-rerank-progress",
-            serde_json::json!({ "phase": "load", "done": 0, "total": 0, "message": format!("正在加载重排模型 {}（首次使用需下载约 1.1GB，请耐心等待）...", model_name) }),
+            serde_json::json!({ "phase": "load", "done": 0, "total": 0, "message": format!("正在加载重排模型 {}（首次使用需下载 {}，请耐心等待）...", model_name, knowledge::reranker_size_hint(&model_name)) }),
         );
         // 懒加载单例（已加载则直接复用）
         let mut guard = knowledge::kb_reranker().lock().map_err(|e| format!("重排模型锁失败: {}", e))?;
-        if guard.is_none() {
+        // 【V2.2 修复】之前"已加载就复用"导致切换模型（如 base → base-int8）实际无效：
+        // 状态卡显示新模型名但推理还是旧模型。改为模型名不同也重载（先释放旧会话再加载）。
+        let current = knowledge::kb_reranker_model_name();
+        if guard.is_none() || current.as_deref() != Some(&model_name) {
+            if guard.is_some() {
+                *guard = None; // 先释放旧 ONNX 会话（省内存），再加载新模型
+            }
             *guard = Some(knowledge::load_reranker_model(&cache_dir, &model_name, &mirror)?);
         }
         // 【踩坑】这里不能持锁再调 reranker_status()：std Mutex 不可重入，

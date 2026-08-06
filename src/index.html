@@ -37,7 +37,7 @@
         </button>
       </nav>
       <div class="sidebar-footer">
-        <div id="sidebar-version">v2.12.0</div>
+        <div id="sidebar-version">v2.13.0</div>
         <button id="sidebar-toggle" class="sidebar-toggle" title="收起侧边栏">«</button>
       </div>
     </aside>
@@ -50,7 +50,7 @@
         <div class="topbar-brand">
           <span class="topbar-logo">⚡</span>
           <span class="topbar-title">Flash Searcher</span>
-          <span class="topbar-version" id="app-version">v2.12.0</span>
+          <span class="topbar-version" id="app-version">v2.13.0</span>
         </div>
         <div class="topbar-actions">
           <button id="btn-theme-toggle" class="topbar-btn" title="切换深色 / 浅色主题">🌙 深色模式</button>
@@ -299,8 +299,11 @@
         <div class="batch-row" style="align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px;">
           <span style="font-size:20px;font-weight:600;color:var(--text-secondary);">🔁 交叉重排（更准）：</span>
           <select id="kb-rerank-model" style="padding:6px 10px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;">
-            <option value="base">bge-reranker-base（推荐：中英/约1.1GB）</option>
-            <option value="v2m3">bge-reranker-v2-m3（更强：多语/约2.3GB）</option>
+            <option value="base-int8">bge-reranker-base·量化版（推荐：更快更省/约279MB）</option>
+            <option value="base-fp16">bge-reranker-base·半精度（更准/约531MB）</option>
+            <option value="base">bge-reranker-base（FP32 更准/约1.1GB）</option>
+            <option value="v2m3-int8">bge-reranker-v2-m3·量化版（更强多语/约570MB）</option>
+            <option value="v2m3">bge-reranker-v2-m3（FP32 更强/约2.3GB）</option>
           </select>
           <button id="kb-rerank-btn" class="btn btn-primary">🔁 加载重排模型</button>
         </div>

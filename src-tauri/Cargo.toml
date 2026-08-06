@@ -1,6 +1,6 @@
 [package]
 name = "file-searcher"
-version = "2.12.0"
+version = "2.13.0"
 description = "A high-performance file content search tool"
 authors = ["you"]
 edition = "2021"
@@ -29,6 +29,7 @@ quick-xml = "0.31"
 zip = "0.6"
 aho-corasick = "1"
 fastembed = { version = "5", default-features = false, features = ["hf-hub-native-tls", "ort-download-binaries"] }
+hf-hub = { version = "0.5", default-features = false, features = ["native-tls"] }
 
 [profile.release]
 incremental = true
