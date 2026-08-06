@@ -31,7 +31,7 @@
 7. ✅ 已完成 7.1 / 待做 7.2~7.3：V3 本地小模型解读（方案定稿见 DOCS.md 附录C 5.5，分三步落地）：
    - ✅ 7.1 检索结果本地解读（V3 最小可行版，2026-08-06 完成）：**llamafile**（40MB，官方 llama-server 构建在本机全崩后改选）子进程 + OpenAI 兼容 HTTP；Qwen2.5-1.5B-Instruct Q4_K_M（1.04GiB）；命令 llm_status / llm_download / llm_interpret；知识库面板"④ 本地智能解读"区；退出时回收子进程
    - ✅ 7.2 建议模式结果解读（2026-08-07 完成）：建议模式新增「🤖 AI 解读」区——把 analyze_recommendations 的精确结果 JSON 交给本地 LLM（llm_recommendations + knowledge::interpret_recommendations），生成"下一步怎么办"大白话建议；CDP 实测：红会金额 88025.68/白内障占86% 等真实数字被正确引用并给出聚焦建议
-   - ⏳ 7.3 用户反馈语料：提问+满意答案存本地语料，供 V4 微调
+   - ✅ 7.3 用户反馈语料（2026-08-07 完成）：两个 AI 解读区（知识库④/建议模式）解读成功后显示「👍 有用 / 👎 没用」，点击把 问题+答案+rating 追加进 AppData/knowledge/feedback/feedback.jsonl（JSONL、UTF-8、含 source 与 ISO8601 时间戳），供 V4 微调（👍=正样本、👎=负样本）；命令 feedback_log / feedback_stats；Rust 单测 43 通过 + CDP 端到端落盘验证
 8. 🔄 完成后不停：继续联网学习（embedding/微调/表格智能新论文与项目）并整理笔记；开发智能版本
 
 ---

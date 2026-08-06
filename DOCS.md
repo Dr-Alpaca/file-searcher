@@ -1358,8 +1358,21 @@ Excel 面板「添加目录」旁加「🗑 清空索引」按钮，调用 `clea
 6. **Rust `#[cfg]` 不能直接用在表达式语句上**（E0658）：`#[cfg(not(windows))] child = ...;` 必须包成块 `#[cfg(not(windows))] { child = ...; }`；cfg 块内的绑定（let child）对外不可见，需在块外声明变量再赋值。
 
 **V3 后续候选（7.2/7.3）：**
-- 建议模式结果解读（7.2）：把「建议模式」的指标分析结果交给本地 LLM 生成"下一步怎么办"。
-- 用户反馈语料（7.3）：把用户的提问 + 满意的答案存成本地语料，供以后微调（V4 候选）。
+
+**V3 7.2 建议模式 AI 解读（2026-08-07 已完成）：**
+- 需求：建议模式已能精确算出「目标指标画像 + 相关字段杠杆 + 分类贡献」，但输出是表格/JSON，财务人员想直接看到"下一步怎么办"。
+- 实现：knowledge::interpret_recommendations(data_dir, question, result_json, progress) —— 把 analyze_recommendations 的精确结果 JSON 交给本地小模型（复用 ensure_server + chat_completion），提示词强调"数字全部来自软件精确计算，模型只负责翻译与排序建议"；lib.rs 新增 llm_recommendations 命令；前端建议模式新增「🤖 AI 解读」区（可选补充关注点 + 结果框），unRecommendAi() 把最近一次建议结果（lastRecommendData）发给模型。
+- 实测：红会金额 88025.68 / 白内障占 86% 等真实数字被模型正确引用并给出聚焦建议；回答遵循「先概括现状 → 关系最强的字段 → 分类贡献 → 3~5 条可执行建议」结构。
+
+**V3 7.3 用户反馈语料（2026-08-07 已完成）：**
+- 需求：为 V4 微调准备真实医院财务 Q&A 数据——用户对 AI 解读点👍/👎，把「问题 + 答案 + 评价」沉淀成本地语料。
+- 实现：AppData/knowledge/feedback/feedback.jsonl（每行一条 JSON：{ts, source, question, answer, rating}，ISO8601 时间戳，UTF-8 追加写，量级小不引 SQLite）；knowledge::log_feedback / feedback_stats；lib.rs 新增 eedback_log / feedback_stats 命令；前端两个解读区（知识库④ + 建议模式 AI）解读成功后显示「👍 有用 / 👎 没用」，点击后状态栏与结果区提示"第 N 条反馈已保存到本地语料库"。
+- 设计取舍：rating=1 是正样本、rating=0 是负样本，微调时按 rating 过滤；source 区分 kb/rec 方便分域微调；**隐私安全：只存问题与答案文本，绝不记录文件路径、患者姓名等原始数据**。
+- 验证：Rust 单测 43 通过（新增 test_feedback_log_and_stats：写 2 条→统计→逐行解析字段）；CDP 端到端：模拟解读完成→反馈栏显示→点👍/👎→真实 JSONL 落盘内容正确。
+
+**V3 踩坑记录（补，2026-08-07 前端验证）：**
+7. **改前端代码后 CDP 验证"没生效"**：Tauri 会把 rontendDist（../src）**压缩嵌入到编译出的 exe 里**，直接跑 debug exe 时页面内容来自二进制内的旧副本——只改 src 目录不重新 cargo build 是无效的。排查时在 exe 里 grep 不到中文（brotli 压缩了），误判为 WebView2 缓存，浪费了时间。正确流程：**改前端 → cargo build → 重启 exe → CDP 验证**。
+8. **tauri://localhost 的 JS 模块会被 WebView2 缓存**：即使重编译嵌入新 HTML，若 script 标签 URL 不变（main.js），同一用户数据目录下可能继续用旧模块。稳妥做法：index.html 的 script 标签带版本号查询参数（main.js?v=YYYYMMDD-xx），每次前端改动同步递增——已在 index.html 注释里写明该约定。
 
 ## 五、联网学习笔记（2026-08-06，fastembed-rs 进阶 / 本地向量库 / 本地 LLM 生态）
 

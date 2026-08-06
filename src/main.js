@@ -2416,6 +2416,9 @@ async function runRecommendAi() {
   try {
     const answer = await invoke('llm_recommendations', { question: q, result: lastRecommendData });
     box.innerHTML = escapeHtml(answer);
+    // V3 7.3：解读成功后显示 👍/👎，让用户把满意答案沉淀进本地语料库
+    const fbQ = q || ('全面分析目标指标：' + (lastRecommendData?.target || '建议模式结果'));
+    showFeedbackBar('rec', fbQ, answer);
   } catch (e) {
     box.innerHTML = '<div style="color:#dc2626;font-size:19px;">❌ AI 解读失败: ' + escapeHtml(e?.message || e) + '</div>';
   } finally {
@@ -2424,6 +2427,44 @@ async function runRecommendAi() {
 }
 document.getElementById('btn-rec-ai')?.addEventListener('click', runRecommendAi);
 document.getElementById('rec-ai-question')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') runRecommendAi(); });
+
+// ============================================================
+// 反馈语料（V3 7.3）：AI 解读结果下方显示 👍/👎
+// 用户点👍 → 把「问题 + 答案 + rating=1」追加进本地语料库（供 V4 微调）；
+// 点👎 → rating=0，微调时做负样本。完全本地保存，不上传任何数据。
+// ============================================================
+
+// 最近一次解读内容：source='kb'（知识库智能解读）/ 'rec'（建议模式 AI 解读）
+const lastFeedback = {};
+
+/** 解读成功后调用：显示对应来源的反馈栏，记录本次问题+答案 */
+function showFeedbackBar(source, question, answer) {
+  lastFeedback[source] = { question, answer };
+  const bar = document.getElementById(source === 'kb' ? 'llm-feedback' : 'rec-ai-feedback');
+  const msg = document.getElementById(source === 'kb' ? 'llm-feedback-msg' : 'rec-ai-feedback-msg');
+  if (bar) bar.style.display = 'flex';
+  if (msg) { msg.textContent = ''; msg.style.color = '#10b981'; }
+}
+
+/** 点👍/👎：把本次问题+答案写入本地反馈语料库 */
+async function sendFeedback(source, rating) {
+  const fb = lastFeedback[source];
+  if (!fb || !fb.answer) return;
+  const msg = document.getElementById(source === 'kb' ? 'llm-feedback-msg' : 'rec-ai-feedback-msg');
+  try {
+    const tip = await invoke('feedback_log', { source, question: fb.question, answer: fb.answer, rating });
+    if (msg) msg.textContent = '✅ ' + tip;
+    try { statusText.textContent = '✅ ' + tip; } catch (_) {}
+  } catch (e) {
+    if (msg) { msg.style.color = '#dc2626'; msg.textContent = '❌ 保存失败: ' + (e?.message || e); }
+  }
+}
+
+// 绑定两个解读区的 👍/👎 按钮（面板 DOM 是单实例，绑定一次即可）
+document.getElementById('btn-rec-ai-like')?.addEventListener('click', () => sendFeedback('rec', 1));
+document.getElementById('btn-rec-ai-dislike')?.addEventListener('click', () => sendFeedback('rec', 0));
+document.getElementById('btn-llm-like')?.addEventListener('click', () => sendFeedback('kb', 1));
+document.getElementById('btn-llm-dislike')?.addEventListener('click', () => sendFeedback('kb', 0));
 
 /** 建议模式结果 → 结果中心条目（相关字段证据表 + 分类洞察表） */
 function recommendDataToCenter(d) {
@@ -5369,6 +5410,8 @@ async function llmInterpret() {
     llmResult.innerHTML = escapeHtml(answer);
     llmProgressBar.style.width = '100%';
     llmProgressText.textContent = '✅ 解读完成（完全在本机离线完成，未上传任何数据）';
+    // V3 7.3：解读成功后显示 👍/👎，收集满意答案进本地语料库
+    showFeedbackBar('kb', q, answer);
     await refreshLlmStatus();
   } catch (e) {
     llmResult.innerHTML = '<div style="color:#dc2626;font-size:19px;">❌ 解读失败: ' + escapeHtml(e?.message || e) + '</div>';
@@ -5404,4 +5447,7 @@ window.__FS__ = {
   get kbResultsEl() { return kbResults ? kbResults.innerHTML : ''; },
   get kbVectorStatusEl() { const el = document.getElementById('kb-vector-status'); return el ? el.innerHTML : ''; },
   get kbSemanticChecked() { return kbSemantic ? kbSemantic.checked : true; },
+  showFeedbackBar,
+  sendFeedback,
+  get lastFeedback() { return lastFeedback; },
 };

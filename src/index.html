@@ -37,7 +37,7 @@
         </button>
       </nav>
       <div class="sidebar-footer">
-        <div id="sidebar-version">v2.14.0</div>
+        <div id="sidebar-version">v2.14.1</div>
         <button id="sidebar-toggle" class="sidebar-toggle" title="收起侧边栏">«</button>
       </div>
     </aside>
@@ -50,7 +50,7 @@
         <div class="topbar-brand">
           <span class="topbar-logo">⚡</span>
           <span class="topbar-title">Flash Searcher</span>
-          <span class="topbar-version" id="app-version">v2.14.0</span>
+          <span class="topbar-version" id="app-version">v2.14.1</span>
         </div>
         <div class="topbar-actions">
           <button id="btn-theme-toggle" class="topbar-btn" title="切换深色 / 浅色主题">🌙 深色模式</button>
@@ -236,6 +236,13 @@
         </div>
         <div style="margin-top:4px;font-size:19px;color:var(--text-muted);">需先在上方「💡 生成建议」得到结果；首次使用需下载本地模型（约 1.1GB），解读完全离线、不上传数据</div>
         <div id="rec-ai-result" class="ana-result" style="margin-top:8px;white-space:pre-wrap;line-height:1.7;"></div>
+        <!-- V3 7.3：反馈语料——用户对 AI 解读点👍/👎，问题+答案沉淀到本地语料库供 V4 微调 -->
+        <div id="rec-ai-feedback" style="display:none;margin-top:8px;gap:10px;align-items:center;flex-wrap:wrap;">
+          <span style="font-size:19px;color:var(--text-secondary);">这条解读有用吗？（帮你训练本地小模型）</span>
+          <button id="btn-rec-ai-like" class="btn btn-small">👍 有用</button>
+          <button id="btn-rec-ai-dislike" class="btn btn-small">👎 没用</button>
+          <span id="rec-ai-feedback-msg" style="font-size:19px;color:#10b981;"></span>
+        </div>
         <div id="rec-result" class="ana-result"></div>
       </div>
     </section>
@@ -367,6 +374,13 @@
         </div>
         <div style="margin-top:6px;font-size:19px;color:var(--text-muted);">解读完全在本机离线完成：先从知识库召回相关字段，再由本地小模型给出分析建议；不上传任何数据</div>
         <div id="llm-result" class="ana-result" style="margin-top:8px;white-space:pre-wrap;line-height:1.7;"></div>
+        <!-- V3 7.3：反馈语料——与建议模式 AI 解读共用同一套👍/👎收集逻辑 -->
+        <div id="llm-feedback" style="display:none;margin-top:8px;gap:10px;align-items:center;flex-wrap:wrap;">
+          <span style="font-size:19px;color:var(--text-secondary);">这条解读有用吗？（帮你训练本地小模型）</span>
+          <button id="btn-llm-like" class="btn btn-small">👍 有用</button>
+          <button id="btn-llm-dislike" class="btn btn-small">👎 没用</button>
+          <span id="llm-feedback-msg" style="font-size:19px;color:#10b981;"></span>
+        </div>
       </div>
     </section>
     <!-- ============== 模板模式（每个功能一个模板窗口，后台生成标签页自动执行） ============== -->
@@ -512,7 +526,9 @@
 
   </div> <!-- /#app -->
 
-  <script type="module" src="main.js"></script>
+  <!-- 版本号查询参数：WebView2 会缓存 tauri:// 协议的 JS 模块，改前端代码后必须同步递增，
+       否则 CDP 验证/真机运行会一直加载旧版 main.js（2026-08-07 踩坑：改代码后页面行为不变） -->
+  <script type="module" src="main.js?v=20260807-73"></script>
   <script>
     window.addEventListener('error', function(e) {
       var bar = document.getElementById('status-text');

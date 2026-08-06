@@ -2155,6 +2155,33 @@ async fn llm_recommendations(
     inner
 }
 
+/// 记录一条用户反馈到本地语料库（V3 7.3）：AI 解读结果 → 用户点👍/👎 →
+/// 问题+答案+评价 追加进 AppData/knowledge/feedback/feedback.jsonl，供 V4 微调。
+/// rating：1=满意（👍），0=不满意（👎）。
+#[tauri::command]
+fn feedback_log(
+    app_handle: tauri::AppHandle,
+    source: String,
+    question: String,
+    answer: String,
+    rating: u8,
+) -> Result<String, String> {
+    let data_dir = app_handle
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("无法获取应用数据目录: {}", e))?;
+    knowledge::log_feedback(&data_dir, &source, &question, &answer, rating)
+}
+
+/// 反馈语料统计（前端状态展示用）：已收集条数 + 文件大小
+#[tauri::command]
+fn feedback_stats(app_handle: tauri::AppHandle) -> Result<knowledge::FeedbackStats, String> {
+    let data_dir = app_handle
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("无法获取应用数据目录: {}", e))?;
+    knowledge::feedback_stats(&data_dir)
+}
 
 // ============================================================
 // 多窗口：标签页拖出成新窗口 / 塞回主窗口
@@ -2229,7 +2256,7 @@ pub fn run() {
             Ok(())
         })
         // 注册命令：把 search_files 函数暴露给前端
-        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, export_results_to_excel, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes, analyze_category_stats, analyze_trend, analyze_correlation, analyze_correlation_target, analyze_recommendations, kb_learn, kb_status, kb_query, kb_clear, kb_vectorize, kb_model_status, kb_load_rerank, kb_rerank_status, llm_status, llm_download, llm_interpret, llm_recommendations, create_detached_window, claim_detached_payload])
+        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, export_results_to_excel, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes, analyze_category_stats, analyze_trend, analyze_correlation, analyze_correlation_target, analyze_recommendations, kb_learn, kb_status, kb_query, kb_clear, kb_vectorize, kb_model_status, kb_load_rerank, kb_rerank_status, llm_status, llm_download, llm_interpret, llm_recommendations, feedback_log, feedback_stats, create_detached_window, claim_detached_payload])
         // 加载配置并运行；用 build+run 回调的方式挂"退出清理"钩子
         .build(tauri::generate_context!())
         // 如果出错，直接崩溃并显示错误信息

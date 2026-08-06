@@ -2794,6 +2794,93 @@ fn extract_target_from_result(result_json: &str) -> String {
         .unwrap_or_else(|| "目标指标".to_string())
 }
 
+// ============================================================
+// 知识库 V3 7.3：用户反馈语料（供 V4 微调）
+// ============================================================
+// 目标：把「用户提问 + 用户满意的 AI 解读答案」沉淀成本地语料库，
+//       为 V4 的微调/继续预训练准备真实的医院财务 Q&A 数据。
+// 方案：AppData/knowledge/feedback/feedback.jsonl —— 每行一条 JSON，
+//       {ts, source, question, answer, rating}。纯文本追加写，
+//       量级几十 KB~几 MB，无需引入 SQLite；文件用 UTF-8。
+// 设计取舍：
+//   - 只记录用户点了「👍」的（rating=1）作为正样本；「👎」（rating=0）
+//     也保留，微调时可按 rating 过滤：👍 做正样本、👎 做负样本。
+//   - answer 是模型原文，question 是用户输入；source 区分来源
+//     （kb=知识库智能解读 / rec=建议模式 AI 解读），方便分域微调。
+//   - 隐私安全：只记录问题与答案文本，绝不记录文件路径、患者姓名
+//     等任何原始数据。
+
+/// 反馈语料目录：AppData/knowledge/feedback/
+pub fn feedback_dir(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("knowledge").join("feedback")
+}
+
+/// 反馈语料统计（前端状态展示用）
+#[derive(Debug, Serialize, Clone)]
+pub struct FeedbackStats {
+    pub count: usize, // 已收集的反馈条数
+    pub bytes: u64,   // 语料文件大小（字节）
+}
+
+/// 追加一条反馈到语料库。
+/// rating：1=满意（👍），0=不满意（👎）。
+/// 返回当前累计条数提示语（前端直接展示）。
+pub fn log_feedback(
+    data_dir: &std::path::Path,
+    source: &str,
+    question: &str,
+    answer: &str,
+    rating: u8,
+) -> Result<String, String> {
+    // 空问题/空答案不记录，避免语料里混进无意义行
+    if question.trim().is_empty() || answer.trim().is_empty() {
+        return Err("问题或答案为空，不记录反馈".into());
+    }
+    let dir = feedback_dir(data_dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建反馈目录: {}", e))?;
+    // 时间戳：本地时间 ISO8601（微调时可按时间排序/去重）
+    let ts = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%:z").to_string();
+    let rec = serde_json::json!({
+        "ts": ts,
+        "source": source,
+        "question": question.trim(),
+        "answer": answer.trim(),
+        "rating": rating,
+    });
+    let mut line = serde_json::to_string(&rec).map_err(|e| format!("反馈序列化失败: {}", e))?;
+    line.push('\n');
+    let file = dir.join("feedback.jsonl");
+    // 追加写：OpenOptions append（不 truncate，多标签页同时点反馈也不会互相覆盖）
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file)
+        .map_err(|e| format!("无法打开反馈语料文件: {}", e))?;
+    f.write_all(line.as_bytes())
+        .map_err(|e| format!("写入反馈失败: {}", e))?;
+    // 返回当前累计条数，前端提示「第 N 条反馈已保存到本地语料库」
+    feedback_stats(data_dir)
+        .map(|s| format!("第 {} 条反馈已保存到本地语料库", s.count))
+}
+
+/// 反馈语料统计：条数 + 文件大小
+pub fn feedback_stats(data_dir: &std::path::Path) -> Result<FeedbackStats, String> {
+    let file = feedback_dir(data_dir).join("feedback.jsonl");
+    let bytes = match std::fs::metadata(&file) {
+        Ok(m) => m.len(),
+        Err(_) => 0,
+    };
+    let count = if bytes > 0 {
+        // 数行数：逐行读，避免整文件载入内存（语料会随使用慢慢变大）
+        let content = std::fs::read_to_string(&file).unwrap_or_default();
+        content.lines().filter(|l| !l.trim().is_empty()).count()
+    } else {
+        0
+    };
+    Ok(FeedbackStats { count, bytes })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3140,5 +3227,55 @@ mod tests {
         let score0 = fused.iter().find(|(i, _)| *i == 0).map(|(_, s)| *s).unwrap_or(0.0);
         let score1 = fused.iter().find(|(i, _)| *i == 1).map(|(_, s)| *s).unwrap_or(0.0);
         assert!(score0 > score1, "第三路加持后 0 应高于 1");
+    }
+
+    /// 反馈语料（V3 7.3）：写入→统计→读回，JSONL 每行一条、UTF-8、内容完整
+    #[test]
+    fn test_feedback_log_and_stats() {
+        // 用临时目录模拟 AppData，避免污染真实用户数据
+        let dir = std::env::temp_dir().join("fs_feedback_test");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 初始为空：条数 0、大小 0
+        let s0 = feedback_stats(&dir).expect("初始统计应成功");
+        assert_eq!(s0.count, 0);
+        assert_eq!(s0.bytes, 0);
+
+        // 写两条（来源不同：kb / rec），返回提示语应带累计条数
+        let r1 = log_feedback(&dir, "kb", "这个月营业额为什么下降了？", "因为门诊人次下降…", 1)
+            .expect("写入第一条应成功");
+        assert!(r1.contains("第 1 条反馈"), "提示语应含累计条数: {}", r1);
+        let r2 = log_feedback(&dir, "rec", "预算有限先抓哪一类？", "建议优先抓白内障…", 0)
+            .expect("写入第二条应成功");
+        assert!(r2.contains("第 2 条反馈"), "提示语应含累计条数: {}", r2);
+
+        // 统计：2 条、大小 > 0
+        let s = feedback_stats(&dir).expect("统计应成功");
+        assert_eq!(s.count, 2);
+        assert!(s.bytes > 0);
+
+        // 逐行解析，验证字段完整且与写入一致（微调前要保证语料可解析）
+        // 注意：文件在 feedback_dir（knowledge/feedback/）下，别写错路径
+        let content =
+            std::fs::read_to_string(feedback_dir(&dir).join("feedback.jsonl")).expect("语料文件应存在");
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(lines.len(), 2, "应为两行 JSONL");
+        let v1: serde_json::Value = serde_json::from_str(lines[0]).expect("第一行应为合法 JSON");
+        assert_eq!(v1["source"], "kb");
+        assert_eq!(v1["question"], "这个月营业额为什么下降了？");
+        assert!(v1["answer"].as_str().unwrap().contains("门诊人次"));
+        assert_eq!(v1["rating"], 1);
+        assert!(v1["ts"].as_str().unwrap().len() >= 19, "时间戳应为 ISO8601");
+        let v2: serde_json::Value = serde_json::from_str(lines[1]).expect("第二行应为合法 JSON");
+        assert_eq!(v2["source"], "rec");
+        assert_eq!(v2["rating"], 0);
+
+        // 空问题/空答案不记录
+        assert!(log_feedback(&dir, "kb", "", "答案", 1).is_err());
+        assert!(log_feedback(&dir, "kb", "问题", "  ", 1).is_err());
+        let s_after = feedback_stats(&dir).expect("统计应成功");
+        assert_eq!(s_after.count, 2, "空内容不应写入");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
