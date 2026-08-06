@@ -5,6 +5,16 @@
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
+// 全局错误可视化：分离窗口里 JS 出错时，直接把错误显示到窗口顶部工具条
+// （避免 DevTools 打不开时"白屏 + 无提示"无法排查）
+window.addEventListener('error', (e) => {
+  const bar = document.getElementById('detach-bar');
+  if (bar && bar.style.display !== 'none') {
+    const title = bar.querySelector('.detach-bar-title');
+    if (title) title.textContent = '❌ JS错误: ' + (e.message || e.error || e);
+  }
+});
+
 // ============================================================
 // 第一部分：DOM 元素
 // ============================================================
@@ -629,23 +639,42 @@ function restoreDetachedTab(payload) {
 /** 所有窗口启动时调用：主窗口注册合并监听；分离窗口认领数据 + 显示并入工具条 */
 async function initDetachedWindow() {
   if (!window.__TAURI__) return;
+  const win = window.__TAURI__.window.getCurrentWindow();
+  const showErr = (msg) => {
+    try {
+      const bar = document.getElementById('detach-bar');
+      if (bar) {
+        bar.style.display = 'flex';
+        const title = bar.querySelector('.detach-bar-title');
+        if (title) title.textContent = '❌ ' + msg;
+      }
+    } catch (_) {}
+    try { statusText.textContent = '❌ ' + msg; } catch (_) {}
+    console.error('分离窗口错误:', msg);
+  };
   try {
-    const win = window.__TAURI__.window.getCurrentWindow();
     if (win.label === 'main') {
       await setupMergeListener();
       return;
     }
-    // 分离窗口：认领自己的标签数据
+    // 分离窗口：先显示工具条（用于报错可视化），再认领自己的标签数据
+    const bar = document.getElementById('detach-bar');
+    if (bar) {
+      bar.style.display = 'flex';
+      const title = bar.querySelector('.detach-bar-title');
+      if (title) title.textContent = '⏳ 正在认领分离数据...';
+    }
     const payload = await window.__TAURI__.core.invoke('claim_detached_payload', { label: win.label });
     if (payload && payload.mode) {
       restoreDetachedTab(payload);
-      showDetachToolbar(win);
+      await showDetachToolbar(win, showErr);   // 等回执监听注册完成，避免浮空 Promise
     } else {
       // 没有可认领的数据（例如手动多开的窗口）：自动关掉
+      showErr('没有可认领的分离数据，窗口即将关闭');
       await win.close();
     }
   } catch (e) {
-    statusText.textContent = '❌ 分离窗口初始化失败: ' + (e?.message || e);
+    showErr('分离窗口初始化失败: ' + (e?.message || e));
   }
 }
 
@@ -663,6 +692,7 @@ async function setupMergeListener() {
         if (p.title) tab.title = p.title;
         tab.state = p.state || null;
         restoreTabState(tab);
+        renderTabs();   // 标题设置后再渲染一次，标签栏立即显示自定义标题
         await ack(true);
         statusText.textContent = '✅ 已把分离标签并入主窗口';
       } catch (e) {
@@ -676,12 +706,15 @@ async function setupMergeListener() {
 }
 
 /** 分离窗口：顶部工具条，点击"并入主窗口"把当前标签发回主窗口 */
-async function showDetachToolbar(win) {
+async function showDetachToolbar(win, showErr) {
   const bar = document.getElementById('detach-bar');
   if (!bar) return;
   bar.style.display = 'flex';
   const btn = document.getElementById('detach-merge-btn');
   if (!btn) return;
+  const errOut = showErr || ((msg) => { try { statusText.textContent = '❌ ' + msg; } catch (_) {} });
+  const title = bar.querySelector('.detach-bar-title');
+  if (title) title.textContent = '🪟 分离标签窗口';
   btn.addEventListener('click', async () => {
     if (btn.disabled) return;
     btn.disabled = true;
@@ -695,7 +728,7 @@ async function showDetachToolbar(win) {
     } catch (e) {
       btn.disabled = false;
       btn.textContent = '🧲 并入主窗口';
-      statusText.textContent = '❌ 并入失败: ' + (e?.message || e);
+      errOut('并入失败: ' + (e?.message || e));
     }
   });
   // 主窗口确认并入成功后，本窗口自动关闭

@@ -1794,13 +1794,16 @@ fn create_detached_window(
     store.0.lock().map_err(|e| e.to_string())?
         .insert(label.clone(), payload);
     // 2. 创建新窗口：加载同一前端页面，位置大小与主窗口错开
-    WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()))
+    let win = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()))
         .title("Flash Searcher - 分离标签")
         .position(x, y)
         .inner_size(width, height)
         .resizable(true)
+        .devtools(true)   // 强制开启 DevTools，方便排查分离窗口问题
         .build()
         .map_err(|e| format!("创建分离窗口失败: {e}"))?;
+    eprintln!("[分离窗口] 已创建 label={label} 位置=({x},{y}) 尺寸=({width}x{height})");
+    let _ = win;
     Ok(())
 }
 
@@ -1811,6 +1814,8 @@ fn claim_detached_payload(
     label: String,
 ) -> Result<Option<serde_json::Value>, String> {
     let mut map = store.0.lock().map_err(|e| e.to_string())?;
+    let hit = map.contains_key(&label);
+    eprintln!("[分离窗口] claim label={label} 命中={hit} 剩余={}", map.len() - usize::from(hit));
     Ok(map.remove(&label))
 }
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
