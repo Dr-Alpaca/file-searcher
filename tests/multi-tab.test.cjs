@@ -80,7 +80,7 @@ function renderAnalyzeGuide() {}
 function updateAnalyzeNav() {}
 
 // 把多标签内部状态显式导出（eval 里的 const/let 不会泄漏到外部作用域）
-const evalCode = src.slice(start, end) + '\n;globalThis.__multiTabTest = { get tabs() { return tabs; }, get activeTabId() { return activeTabId; }, get tabListEl() { return tabListEl; }, get tabMenuEl() { return tabMenuEl; }, openTab, createTab, closeTab, focusTab, renderTabMenu, renderTabs, captureTabState, restoreTabState, stashBackgroundResult, tabDisplayName, commitRename, reorderTab, get renamingTabId() { return renamingTabId; }, set renamingTabId(v) { renamingTabId = v; }, get renamingInput() { return renamingInput; }, set renamingInput(v) { renamingInput = v; } };';
+const evalCode = src.slice(start, end) + '\n;globalThis.__multiTabTest = { get tabs() { return tabs; }, get activeTabId() { return activeTabId; }, get tabListEl() { return tabListEl; }, get tabMenuEl() { return tabMenuEl; }, openTab, createTab, closeTab, focusTab, renderTabMenu, renderTabs, captureTabState, restoreTabState, stashBackgroundResult, tabDisplayName, commitRename, reorderTab, computeTabDragShifts, computeTabDragOrder, get renamingTabId() { return renamingTabId; }, set renamingTabId(v) { renamingTabId = v; }, get renamingInput() { return renamingInput; }, set renamingInput(v) { renamingInput = v; } };';
 eval(evalCode);
 
 const T = globalThis.__multiTabTest;
@@ -235,6 +235,54 @@ T.reorderTab(g1.id, g2.id);   // 拖回
 check('拖拽排序：还原顺序', [T.tabs[0].id, T.tabs[1].id], [g1.id, g2.id]);
 T.reorderTab(g1.id, g1.id);   // 拖到自己：无变化
 check('拖拽排序：拖到自己不变化', T.tabs[0].id, g1.id);
+
+// ---- 17. 幽灵拖拽：让位位移计算（核心算法，等宽标签） ----
+// 等宽 w=100、间距 2，槽位左缘 = 0,102,204,306...
+const eqBase = [0, 102, 204, 306];
+const eqW = [100, 100, 100, 100];
+const GAP = 2;
+// 把第 3 个（下标 2）拖到最前（目标 0）：它前面两个标签各右移 102
+check('让位位移：往左拖，被拖标签到槽0、右侧让位', T.computeTabDragShifts(eqBase, eqW, 2, 0, GAP), [102, 102, -204, 0]);
+// 把第 2 个（下标 1）拖到最后（目标 3）：它后面两个标签各左移 102
+check('让位位移：往右拖，被拖标签到槽3', T.computeTabDragShifts(eqBase, eqW, 1, 3, GAP), [0, 204, -102, -102]);
+// 拖到自己：全 0
+check('让位位移：拖到自己全 0', T.computeTabDragShifts(eqBase, eqW, 1, 1, GAP), [0, 0, 0, 0]);
+
+// ---- 18. 幽灵拖拽：让位位移计算（宽度不同也落位准确） ----
+// 宽度 [80, 120, 100, 90]、间距 2：左缘 = 0, 82, 204, 306
+const mixBase = [0, 82, 204, 306];
+const mixW = [80, 120, 100, 90];
+// 把第 4 个（下标 3）拖到第 2 位（目标 1）：
+// 被拖标签目标左缘 = L1 = 82 → 位移 82 - 306 = -224；中间两个标签各右移 wd+gap = 92
+check('让位位移：宽窄不一，被拖标签落位', T.computeTabDragShifts(mixBase, mixW, 3, 1, GAP), [0, 92, 92, -224]);
+// 把第 1 个（下标 0）拖到第 4 位（目标 3）：
+// 被拖标签目标左缘 = L3 + w3 - wd = 306 + 90 - 80 = 316 → 位移 316；后面三个各左移 82
+check('让位位移：宽窄不一，向右拖', T.computeTabDragShifts(mixBase, mixW, 0, 3, GAP), [316, -82, -82, -82]);
+// 落位自洽：任何标签的「当前位置 + 位移」都等于最终布局里的精确左缘
+{
+  let selfConsistent = true;
+  const ids = [11, 22, 33, 44];
+  for (let from = 0; from < 4; from++) {
+    for (let target = 0; target < 4; target++) {
+      const order = T.computeTabDragOrder(ids, from, target);
+      const shifts = T.computeTabDragShifts(mixBase, mixW, from, target, GAP);
+      // 用位移推出最终左缘：base + shift
+      const finalLefts = mixBase.map((b, i) => b + shifts[i]);
+      // 用纯 flex 布局推导：按新顺序累加宽度+间距
+      const expectLefts = [];
+      let x = 0;
+      for (const id of order) {
+        const idx = ids.indexOf(id);
+        expectLefts[idx] = x;
+        x += mixW[idx] + GAP;
+      }
+      for (let i = 0; i < 4; i++) {
+        if (Math.abs(finalLefts[i] - expectLefts[i]) > 1e-9) { selfConsistent = false; break; }
+      }
+    }
+  }
+  check('让位位移：16 种拖法全部落位自洽', selfConsistent, true);
+}
 
 console.log('');
 console.log('结果：' + passed + ' 通过，' + failed + ' 失败');

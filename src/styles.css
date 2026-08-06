@@ -1021,10 +1021,8 @@ input[type="number"] {
 .mode-tab.active {
   background: rgba(255, 255, 255, 0.95);
   color: #0284c7;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1);
-}
   font-weight: 600;
-  box-shadow: var(--shadow-sm);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1);
 }
 
 /* ============ 第十四部分：Excel 搜索结果 ============ */
@@ -1579,6 +1577,14 @@ input[type="number"] {
 }
 
 /* ============== 模板模式（展示板） ============== */
+#tpl-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));   /* 字段卡片一行两个 */
+  gap: 8px;
+}
+#tpl-cards .tpl-card {
+  margin-bottom: 0;   /* 间距交给 grid 的 gap */
+}
 .tpl-card {
   display: flex;
   align-items: flex-start;
@@ -1622,8 +1628,9 @@ input[type="number"] {
 /* 模板模式：功能列表网格 */
 .tpl-feature-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));   /* 一行两个功能窗口 */
   gap: 10px;
+  max-width: 1400px;   /* 宽屏下卡片宽度适中，两列更明显 */
 }
 .tpl-feature-card {
   display: flex;
@@ -1673,22 +1680,47 @@ input[type="number"] {
   line-height: 1.5;
 }
 
-/* ============== 标签页拖拽排序（浏览器式） ============== */
+/* ============== 标签页拖拽排序（浏览器式：幽灵标签 + 让位动画） ============== */
 .tab-item {
   -webkit-user-select: none;
   user-select: none;
+  touch-action: none;
 }
-.tab-item[draggable="true"] {
-  cursor: grab;
+#tab-list.dragging .tab-item {
+  transition: transform 0.16s cubic-bezier(.2, 1, .1, 1);
+  will-change: transform;
 }
-.tab-item[draggable="true"]:active {
-  cursor: grabbing;
+#tab-list.dragging .tab-item.dragging {
+  transition: transform 0.1s ease-out;   /* 被拖标签跟手更跟手，其它标签 0.16s 丝滑让位 */
 }
 .tab-item.dragging {
-  opacity: 0.45;
-  border-style: dashed;
+  opacity: 0.35;
+  cursor: grabbing;
 }
-.tab-item.drag-over {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
+body.tab-dragging {
+  -webkit-user-select: none;
+  user-select: none;
+}
+.tab-ghost {
+  position: fixed;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px 7px 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 19px;
+  font-family: var(--font-sans);
+  white-space: nowrap;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.38);
+  transform: scale(1.04);
+  transform-origin: top left;
+  pointer-events: none;
+  will-change: transform;
+}
+.tab-ghost .tab-close {
+  visibility: hidden;   /* 幽灵里不显示关闭按钮，更干净 */
 }

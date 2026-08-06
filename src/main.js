@@ -279,58 +279,228 @@ function renderTabs() {
       }
     });
 
-    // 鼠标拖拽排序：mousedown → 移动超过阈值进入拖拽 → 实时挪动 DOM → mouseup 落定顺序
-    btn.addEventListener('mousedown', (e) => {
+    // 鼠标拖拽排序（浏览器式：幽灵标签 + 让位动画）：
+    // pointerdown 记录起点 → 移动超 5px 进入拖拽 → 幽灵跟随鼠标、其它标签 transform 让位
+    // → 松手一次性重排落定（期间 DOM 顺序不变，保证动画丝滑）
+    btn.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;                                  // 只响应左键
-      if (e.target.classList.contains('tab-close')) return;        // 点关闭按钮不拖
+      if (e.target.closest('.tab-close')) return;                  // 点关闭按钮不拖
       if (renamingInput && renamingInput.dataset.tabId === String(tab.id)) return;  // 重命名中不拖
       if (tabs.length < 2) return;
-      dragState = { tabId: tab.id, startX: e.clientX, startY: e.clientY, moved: false };
+      e.preventDefault();                                          // 防止拖拽时选中文字
+      try { btn.setPointerCapture(e.pointerId); } catch (_) {}     // 捕获指针：拖出窗口也能收到事件
+      const startX = e.clientX, startY = e.clientY;
+      const cleanup = () => {
+        btn.removeEventListener('pointermove', onMove);
+        btn.removeEventListener('pointerup', onUp);
+        btn.removeEventListener('pointercancel', onUp);
+        document.removeEventListener('keydown', onKey);
+      };
       const onMove = (ev) => {
-        if (!dragState) return;
-        const dx = ev.clientX - dragState.startX;
-        const dy = ev.clientY - dragState.startY;
-        if (!dragState.moved && dx * dx + dy * dy < 25) return;    // 位移不足 5px：视为点击
-        dragState.moved = true;
-        const dragEl = tabListEl.querySelector('[data-tab-id="' + dragState.tabId + '"]');
-        if (!dragEl) return;
-        if (!dragEl.classList.contains('dragging')) dragEl.classList.add('dragging');
-        // 按鼠标位置实时调整 DOM 顺序（不重建，保证拖拽流畅）
-        const items = Array.from(tabListEl.querySelectorAll('.tab-item')).filter(el => el !== dragEl);
-        let insertBefore = null;
-        for (const el of items) {
-          const r = el.getBoundingClientRect();
-          if (ev.clientX < r.left + r.width / 2) { insertBefore = el; break; }
+        if (ev.pointerId !== e.pointerId) return;
+        const dx = ev.clientX - startX, dy = ev.clientY - startY;
+        if (!dragState) {
+          if (dx * dx + dy * dy < 0) return;                       // 阈值 0：按下立即进入拖拽
+          beginTabDrag(tab.id, startX, startY);
+          if (!dragState) return;
         }
-        if (insertBefore) tabListEl.insertBefore(dragEl, insertBefore);
-        else tabListEl.appendChild(dragEl);
+        updateTabDrag(ev.clientX, ev.clientY);
       };
-      const onUp = () => {
-        document.removeEventListener('mousemove', onMove);
-        if (dragState && dragState.moved) {
-          // 按最终 DOM 顺序重排 tabs 数组
-          const ordered = Array.from(tabListEl.querySelectorAll('.tab-item')).map(el => parseInt(el.dataset.tabId, 10));
-          const byId = new Map(tabs.map(t => [t.id, t]));
-          tabs.length = 0;
-          for (const id of ordered) {
-            const t = byId.get(id);
-            if (t) tabs.push(t);
-          }
-          suppressTabClick = true;   // 丢弃拖拽后的残留 click
-          renderTabs();
-        }
-        dragState = null;
+      const onUp = (ev) => {
+        if (ev.pointerId !== e.pointerId) return;
+        cleanup();
+        finishTabDrag();
       };
-      document.addEventListener('mousemove', onMove);
-      document.addEventListener('mouseup', onUp, { once: true });
+      const onKey = (ev) => {
+        if (ev.key === 'Escape') { cleanup(); cancelTabDrag(); }   // Esc 取消拖拽
+      };
+      btn.addEventListener('pointermove', onMove);
+      btn.addEventListener('pointerup', onUp);
+      btn.addEventListener('pointercancel', onUp);
+      document.addEventListener('keydown', onKey);
     });
     tabListEl.appendChild(btn);
   }
 }
 
-// ---- 标签拖拽排序状态 ----
-let dragState = null;        // { tabId, startX, startY, moved }
+// ---- 标签拖拽排序状态（幽灵标签 + 让位动画，参考 Chrome 标签拖拽交互） ----
+let dragState = null;        // { tabId, rects, fromIndex, targetIndex, ghost, offsetX, offsetY, lastX, lastY, raf }
 let suppressTabClick = false; // 拖拽结束后丢弃一次残留 click
+
+/** 进入拖拽：建幽灵标签、记录各标签原始布局，DOM 顺序保持不动 */
+function beginTabDrag(tabId, startX, startY) {
+  const dragEl = tabListEl.querySelector('[data-tab-id="' + tabId + '"]');
+  const tab = tabs.find(t => t.id === tabId);
+  if (!dragEl || !tab) return;
+  const listLeft = tabListEl.getBoundingClientRect().left;
+  const scroll0 = tabListEl.scrollLeft;
+  const items = Array.from(tabListEl.querySelectorAll('.tab-item'));
+  // baseLeft：标签在"未滚动"时的视口 X（scroll 无关，滚动时槽位 = baseLeft + scrollLeft）
+  const rects = items.map((el) => {
+    const r = el.getBoundingClientRect();
+    return { el, width: r.width, height: r.height, baseLeft: listLeft + el.offsetLeft - scroll0 };
+  });
+  const fromIndex = items.indexOf(dragEl);
+  if (fromIndex < 0) return;
+
+  // 幽灵标签：悬浮跟随鼠标的半透明浮层（Chrome 拖标签时那种"拎起来"的感觉）
+  const ghost = document.createElement('div');
+  ghost.className = 'tab-ghost';
+  const icon = dragEl.querySelector('.tab-icon');
+  ghost.innerHTML = icon ? icon.outerHTML : '';
+  const gLabel = document.createElement('span');
+  gLabel.className = 'tab-label';
+  gLabel.textContent = tabDisplayName(tab);
+  ghost.appendChild(gLabel);
+  ghost.style.width = rects[fromIndex].width + 'px';
+  ghost.style.height = rects[fromIndex].height + 'px';
+  document.body.appendChild(ghost);
+
+  tabListEl.classList.add('dragging');
+  dragEl.classList.add('dragging');
+  document.body.classList.add('tab-dragging');                     // 拖拽期间全局禁止选中文字
+
+  dragState = {
+    tabId, rects, fromIndex, targetIndex: fromIndex, ghost,
+    offsetX: startX - (rects[fromIndex].baseLeft + tabListEl.scrollLeft),
+    offsetY: startY - dragEl.getBoundingClientRect().top,
+    lastX: startX, lastY: startY, raf: 0,
+  };
+  updateTabDrag(startX, startY);
+  startTabDragAutoScroll();
+}
+
+/** 拖拽中：幽灵跟随鼠标 + 计算目标槽位 + 让其它标签用 transform 平滑让位 */
+function updateTabDrag(x, y) {
+  const d = dragState;
+  if (!d) return;
+  d.lastX = x; d.lastY = y;
+  d.ghost.style.transform = 'translate(' + (x - d.offsetX) + 'px,' + (y - d.offsetY) + 'px) scale(1.04)';
+
+  // 目标槽位：光标越过哪个标签的中线，就插到哪个位置
+  const scroll = tabListEl.scrollLeft;
+  let target = d.rects.length - 1;
+  for (let i = 0; i < d.rects.length; i++) {
+    if (x < d.rects[i].baseLeft + scroll + d.rects[i].width / 2) { target = i; break; }
+  }
+  if (target === d.targetIndex) return;
+  d.targetIndex = target;
+  applyTabTransforms();
+}
+
+/** 纯函数：按最终槽位给每个标签算精确位移（宽度不同也落位准确，松手无跳变）。
+ *  baseLefts：各标签原始左缘（scroll 无关）；widths：各标签宽度；
+ *  fromIndex：被拖标签原始下标；targetIndex：目标槽位；gap：标签间距。
+ *  返回与标签一一对应的 translateX 位移数组。 */
+function computeTabDragShifts(baseLefts, widths, fromIndex, targetIndex, gap) {
+  const n = baseLefts.length;
+  const wd = widths[fromIndex];
+  const shifts = new Array(n).fill(0);
+  for (let j = 0; j < n; j++) {
+    if (j === fromIndex) {
+      // 被拖标签：直接滑到目标槽位（目标槽位 = 目标标签原来的位置）
+      shifts[j] = targetIndex < fromIndex
+        ? baseLefts[targetIndex] - baseLefts[fromIndex]
+        : targetIndex > fromIndex
+          ? baseLefts[targetIndex] + widths[targetIndex] - wd - baseLefts[fromIndex]
+          : 0;
+    } else if (j < fromIndex && j >= targetIndex) {
+      shifts[j] = wd + gap;                        // 往左拖：右侧标签让位
+    } else if (j > fromIndex && j <= targetIndex) {
+      shifts[j] = -(wd + gap);                     // 往右拖：左侧标签让位
+    }
+  }
+  return shifts;
+}
+
+/** 让位动画：按最终槽位给每个标签算精确位移（宽度不同也落位准确，松手无跳变） */
+function applyTabTransforms() {
+  const d = dragState;
+  const shifts = computeTabDragShifts(
+    d.rects.map(r => r.baseLeft),
+    d.rects.map(r => r.width),
+    d.fromIndex, d.targetIndex, 2                     // 2 = #tab-list 的 gap
+  );
+  for (let j = 0; j < d.rects.length; j++) {
+    d.rects[j].el.style.transform = shifts[j] ? 'translateX(' + shifts[j] + 'px)' : '';
+  }
+}
+
+/** 纯函数：拖拽落定后的最终顺序（把 fromIndex 的元素移到 targetIndex） */
+function computeTabDragOrder(ids, fromIndex, targetIndex) {
+  const ordered = ids.slice();
+  const [moved] = ordered.splice(fromIndex, 1);
+  ordered.splice(targetIndex, 0, moved);
+  return ordered;
+}
+
+/** 松手：按最终槽位一次性重排 tabs 数组并重建 DOM（标签已停在目标位置，视觉无缝） */
+function finishTabDrag() {
+  const d = dragState;
+  if (!d) return;
+  dragState = null;
+  stopTabDragAutoScroll();
+  if (d.ghost && d.ghost.parentNode) d.ghost.parentNode.removeChild(d.ghost);
+  tabListEl.classList.remove('dragging');
+  document.body.classList.remove('tab-dragging');
+  if (d.targetIndex !== d.fromIndex) {
+    const ordered = computeTabDragOrder(
+      d.rects.map(r => parseInt(r.el.dataset.tabId, 10)),
+      d.fromIndex, d.targetIndex
+    );
+    const byId = new Map(tabs.map(t => [t.id, t]));
+    tabs.length = 0;
+    for (const id of ordered) {
+      const t = byId.get(id);
+      if (t) tabs.push(t);
+    }
+    suppressTabClick = true;                       // 丢弃拖拽后的残留 click
+    renderTabs();
+  } else {
+    d.rects.forEach(r => { r.el.style.transform = ''; });
+    const draggingEl = tabListEl.querySelector('.tab-item.dragging');
+    if (draggingEl) draggingEl.classList.remove('dragging');
+  }
+}
+
+/** Esc 取消拖拽：撤销所有让位位移，顺序保持不变 */
+function cancelTabDrag() {
+  const d = dragState;
+  if (!d) return;
+  dragState = null;
+  stopTabDragAutoScroll();
+  if (d.ghost && d.ghost.parentNode) d.ghost.parentNode.removeChild(d.ghost);
+  tabListEl.classList.remove('dragging');
+  document.body.classList.remove('tab-dragging');
+  d.rects.forEach(r => { r.el.style.transform = ''; });
+  const draggingEl = tabListEl.querySelector('.tab-item.dragging');
+  if (draggingEl) draggingEl.classList.remove('dragging');
+}
+
+/** 拖到标签栏左右边缘时自动滚动（Chrome 标签条同款行为） */
+function startTabDragAutoScroll() {
+  const d = dragState;
+  if (!d || d.raf) return;
+  const tick = () => {
+    const cur = dragState;
+    if (!cur) return;
+    const rect = tabListEl.getBoundingClientRect();
+    let v = 0;
+    if (cur.lastX < rect.left + 56) v = -Math.max(6, Math.round((rect.left + 56 - cur.lastX) * 0.4));
+    else if (cur.lastX > rect.right - 56) v = Math.max(6, Math.round((cur.lastX - (rect.right - 56)) * 0.4));
+    if (v) {
+      tabListEl.scrollLeft += v;                   // 滚动后槽位变了，重算目标并刷新让位
+      updateTabDrag(cur.lastX, cur.lastY);
+    }
+    cur.raf = requestAnimationFrame(tick);
+  };
+  d.raf = requestAnimationFrame(tick);
+}
+
+function stopTabDragAutoScroll() {
+  const d = dragState;
+  if (d && d.raf) { cancelAnimationFrame(d.raf); d.raf = 0; }
+}
 
 /** 把 fromId 标签移动到 toId 标签的位置（浏览器式拖拽排序） */
 function reorderTab(fromId, toId) {
