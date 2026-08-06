@@ -870,8 +870,12 @@ function focusTab(tabId) {
   const prev = tabs.find(t => t.id === activeTabId);
   if (prev) {
     captureTabState(prev);                    // 1. 存档当前标签（表单/结果/进度）
-    if (prev.mode !== tab.mode) switchMode(tab.mode);  // 2. 模式不同才切面板
   }
+  // 2. 首次聚焦（prev 不存在）也要切面板：
+  //    否则面板显隐停留在 HTML 初始值（guide 面板默认可见、其它面板 display:none），
+  //    出现"启动时侧边栏高亮智慧入口、中间却是查询模式旧界面"的错位；
+  //    关闭当前标签后聚焦相邻标签（被关标签已移出 tabs）也走这里，一并修复。
+  if (!prev || prev.mode !== tab.mode) switchMode(tab.mode);
   activeTabId = tab.id;
   restoreTabState(tab);                       // 3. 读档目标标签
   renderTabs();

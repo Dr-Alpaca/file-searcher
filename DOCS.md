@@ -1128,6 +1128,26 @@ Excel 面板「添加目录」旁加「🗑 清空索引」按钮，调用 `clea
 
 ---
 
+### 35. 启动时智慧入口显示旧界面（2026-08-07）
+
+**现象**：每次启动软件，侧边栏高亮「智慧入口」，但中间内容区显示的是查询模式的旧界面；从别的地方（如结果中心）切换回智慧入口后才恢复正常。用户一度以为是缓存问题。
+
+**诊断**：`focusTab()` 只在「有上一个激活标签（prev 存在）」时才调用 `switchMode()` 切换面板显隐：
+```js
+const prev = tabs.find(t => t.id === activeTabId);
+if (prev) {
+  captureTabState(prev);
+  if (prev.mode !== tab.mode) switchMode(tab.mode);
+}
+```
+首次启动 `activeTabId = null`，`prev` 不存在 → `switchMode` 永不执行 → 面板显隐停留在 HTML 初始值（`guide-panel` 默认可见、`template-panel` 是 `display:none`）→ 于是出现「侧边栏高亮智慧入口、中间却是查询模式旧界面」。切换标签时 `prev` 存在，`switchMode` 才真正执行，界面恢复正常。与缓存无关。
+
+**修复**：`focusTab` 改为 `if (!prev || prev.mode !== tab.mode) switchMode(tab.mode)` —— 首次聚焦（prev 为 null）也切换面板。顺带修复同类隐患：关闭当前标签后聚焦相邻标签（被关标签已移出 `tabs`，同样 prev 为 undefined 而不切面板）。
+
+**验证**：前端测试 210 全绿；`cargo build` 后 CDP 端到端——启动后 2s/6s 均 `guide-panel:none`、`template-panel:block`、`tpl-feature-list:block`、`tpl-wizard:none`、侧边栏高亮 `template-panel`；点击结果中心→切回智慧入口均正常；功能卡片 11 个渲染完整。
+
+**教训**：面板显隐依赖「切换动作」来修正的代码，遇到「启动即默认激活」的路径会漏执行——初始化路径必须显式调用一次模式切换，不能依赖用户操作。
+
 # 附录A：医院财务知识库（联网调研笔记，2026-08-06）
 
 > 目标：让软件成为「医院财务分析大师」。先积累领域知识，后续逐步接入智能能力（规则 → 语义 → 小模型）。
