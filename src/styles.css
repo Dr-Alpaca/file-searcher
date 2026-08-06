@@ -1724,3 +1724,38 @@ body.tab-dragging {
 .tab-ghost .tab-close {
   visibility: hidden;   /* 幽灵里不显示关闭按钮，更干净 */
 }
+/* 拖出预备：幽灵标签变"新窗口"样式，提示松开即可拉出 */
+.tab-ghost.detaching {
+  border-color: #e5484d;
+  box-shadow: 0 0 0 3px rgba(229, 72, 77, 0.25), 0 10px 26px rgba(0, 0, 0, 0.38);
+}
+.tab-ghost.detaching::after {
+  content: '松开鼠标 → 拖出为新窗口';
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 12px;
+  border-radius: 6px;
+  background: #e5484d;
+  color: #fff;
+  font-size: 15px;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+
+/* 分离标签窗口顶部工具条 */
+#detach-bar {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+  font-size: 19px;
+  color: var(--text-primary);
+}
+#detach-bar .detach-bar-title {
+  font-weight: 600;
+}

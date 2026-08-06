@@ -286,7 +286,6 @@ function renderTabs() {
       if (e.button !== 0) return;                                  // 只响应左键
       if (e.target.closest('.tab-close')) return;                  // 点关闭按钮不拖
       if (renamingInput && renamingInput.dataset.tabId === String(tab.id)) return;  // 重命名中不拖
-      if (tabs.length < 2) return;
       e.preventDefault();                                          // 防止拖拽时选中文字
       try { btn.setPointerCapture(e.pointerId); } catch (_) {}     // 捕获指针：拖出窗口也能收到事件
       const startX = e.clientX, startY = e.clientY;
@@ -324,8 +323,11 @@ function renderTabs() {
 }
 
 // ---- 标签拖拽排序状态（幽灵标签 + 让位动画，参考 Chrome 标签拖拽交互） ----
-let dragState = null;        // { tabId, rects, fromIndex, targetIndex, ghost, offsetX, offsetY, lastX, lastY, raf }
+let dragState = null;        // { tabId, rects, fromIndex, targetIndex, ghost, offsetX, offsetY, lastX, lastY, raf, detaching }
 let suppressTabClick = false; // 拖拽结束后丢弃一次残留 click
+
+// 拖出阈值：鼠标比标签栏顶部高出这么多像素，就进入"拖出为新窗口"预备状态
+const DETACH_DRAG_THRESHOLD = 30;
 
 /** 进入拖拽：建幽灵标签、记录各标签原始布局，DOM 顺序保持不动 */
 function beginTabDrag(tabId, startX, startY) {
@@ -376,6 +378,19 @@ function updateTabDrag(x, y) {
   if (!d) return;
   d.lastX = x; d.lastY = y;
   d.ghost.style.transform = 'translate(' + (x - d.offsetX) + 'px,' + (y - d.offsetY) + 'px) scale(1.04)';
+
+  // 拖出判定：鼠标明显高出标签栏顶部（30px 以上）→ 进入"拖出为新窗口"预备
+  const tabBarTop = tabListEl.getBoundingClientRect().top;
+  const detaching = shouldDetachTab(y, tabBarTop, DETACH_DRAG_THRESHOLD);
+  if (detaching !== d.detaching) {
+    d.detaching = detaching;
+    d.ghost.classList.toggle('detaching', detaching);
+    if (!detaching) { d.targetIndex = d.fromIndex; applyTabTransforms(); }  // 回到标签栏：恢复让位
+  }
+  if (detaching) {
+    d.rects.forEach(r => { r.el.style.transform = ''; });   // 拖出预备：其它标签复位
+    return;
+  }
 
   // 目标槽位：光标越过哪个标签的中线，就插到哪个位置
   const scroll = tabListEl.scrollLeft;
@@ -443,6 +458,15 @@ function finishTabDrag() {
   if (d.ghost && d.ghost.parentNode) d.ghost.parentNode.removeChild(d.ghost);
   tabListEl.classList.remove('dragging');
   document.body.classList.remove('tab-dragging');
+  d.rects.forEach(r => { r.el.style.transform = ''; });
+  const draggingEl = tabListEl.querySelector('.tab-item.dragging');
+  if (draggingEl) draggingEl.classList.remove('dragging');
+  // 拖出预备状态松手：把标签拉成新窗口（浏览器式 tear-off tab）
+  if (d.detaching) {
+    suppressTabClick = true;   // 丢弃拖出后的残留 click，避免误切换
+    detachTabToNewWindow(d.tabId);
+    return;
+  }
   if (d.targetIndex !== d.fromIndex) {
     const ordered = computeTabDragOrder(
       d.rects.map(r => parseInt(r.el.dataset.tabId, 10)),
@@ -456,10 +480,6 @@ function finishTabDrag() {
     }
     suppressTabClick = true;                       // 丢弃拖拽后的残留 click
     renderTabs();
-  } else {
-    d.rects.forEach(r => { r.el.style.transform = ''; });
-    const draggingEl = tabListEl.querySelector('.tab-item.dragging');
-    if (draggingEl) draggingEl.classList.remove('dragging');
   }
 }
 
@@ -484,6 +504,7 @@ function startTabDragAutoScroll() {
   const tick = () => {
     const cur = dragState;
     if (!cur) return;
+    if (cur.detaching) return;                     // 拖出预备：不做标签栏自动滚动
     const rect = tabListEl.getBoundingClientRect();
     let v = 0;
     if (cur.lastX < rect.left + 56) v = -Math.max(6, Math.round((rect.left + 56 - cur.lastX) * 0.4));
@@ -500,6 +521,196 @@ function startTabDragAutoScroll() {
 function stopTabDragAutoScroll() {
   const d = dragState;
   if (d && d.raf) { cancelAnimationFrame(d.raf); d.raf = 0; }
+}
+
+// ============================================================
+// 标签拖出成新窗口 / 塞回主窗口（浏览器式 tear-off tab）
+// ============================================================
+
+/** 把标签状态序列化成可跨窗口传输的 JSON（结果 DOM 节点转 HTML 字符串） */
+function serializeTabStateForDetach(tab) {
+  if (tab.id === activeTabId) captureTabState(tab);   // 激活标签：先把面板内容存档
+  const s = tab.state || { mode: tab.mode };
+  const out = { mode: tab.mode, title: tab.title || null, state: null };
+  // 只序列化可 JSON 化的部分：问答答案 + 表单控件 + 结果 HTML（函数/节点全部丢弃）
+  out.state = {
+    mode: s.mode,
+    guide: s.guide,
+    analyze: s.analyze,
+    controls: s.controls,
+  };
+  if (s.results) {
+    out.state.results = {};
+    for (const id of Object.keys(s.results)) {
+      const item = s.results[id];
+      if (id === 'results-panel-mode') { out.state.results[id] = { value: item.value }; continue; }
+      out.state.results[id] = { display: item.display || '', html: fragToHtml(item.frag) };
+    }
+  }
+  return out;
+}
+
+/** 纯函数：鼠标 y 是否高出标签栏顶部超过阈值（进入"拖出为新窗口"预备） */
+function shouldDetachTab(y, tabBarTop, threshold) {
+  return y < tabBarTop - threshold;
+}
+
+/** 把文档片段里的节点转成 HTML 字符串（跨窗口传输用） */
+function fragToHtml(frag) {
+  let html = '';
+  for (const node of (frag && frag.childNodes) || []) {
+    if (node.nodeType === 1) html += node.outerHTML;
+    else if (node.nodeType === 3) html += node.textContent;
+  }
+  return html;
+}
+
+/** 分离成功后从主窗口移除该标签；若移空则新建一个默认标签 */
+function removeTabAfterDetach(tabId) {
+  const idx = tabs.findIndex(t => t.id === tabId);
+  if (idx < 0) return;
+  tabs.splice(idx, 1);
+  if (activeTabId === tabId) {
+    if (tabs.length) focusTab(tabs[Math.min(idx, tabs.length - 1)].id);
+    else createTab('guide');   // 主窗口不留空：自动补一个默认标签
+  } else {
+    renderTabs();
+  }
+}
+
+/** 拖出落定：序列化当前标签 → 调 Rust 创建新窗口 → 成功后从主窗口移除 */
+async function detachTabToNewWindow(tabId) {
+  const tab = tabs.find(t => t.id === tabId);
+  if (!tab) return;
+  if (!window.__TAURI__) { statusText.textContent = '⚠ 当前环境不支持分离窗口'; return; }
+  try {
+    const payload = serializeTabStateForDetach(tab);
+    const label = 'detached-' + Date.now() + '-' + Math.floor(Math.random() * 100000);
+    const win = window.__TAURI__.window.getCurrentWindow();
+    let x = 60, y = 60, width = 1200, height = 800;
+    try {
+      const pos = await win.outerPosition();
+      const size = await win.innerSize();
+      x = Math.round(pos.x + 60); y = Math.round(pos.y + 60);
+      width = Math.round(size.width); height = Math.round(size.height);
+    } catch (_) { /* 拿不到窗口几何信息就用默认值 */ }
+    statusText.textContent = '🪟 正在把标签分离为新窗口...';
+    await window.__TAURI__.core.invoke('create_detached_window', { label, x, y, width, height, payload });
+    removeTabAfterDetach(tabId);
+    statusText.textContent = '✅ 已分离为新窗口，新窗口顶部可点「🧲 并入主窗口」放回';
+  } catch (e) {
+    // 失败：把刚搬走的节点恢复回面板（若该标签仍是激活的）
+    if (tab.id === activeTabId) restoreTabState(tab);
+    statusText.textContent = '❌ 分离失败: ' + (e?.message || e);
+  }
+}
+
+/** 分离窗口：把认领到的标签数据恢复成一个标签页 */
+function restoreDetachedTab(payload) {
+  const mode = (payload && MODE_META[payload.mode]) ? payload.mode : 'guide';
+  // 复用启动时自动建的默认空标签（未填任何内容），避免残留一个空白标签
+  let tab = (tabs.length === 1 && tabs[0].state === null) ? tabs[0] : null;
+  if (tab) {
+    tab.mode = mode;
+    if (payload.title) tab.title = payload.title; else delete tab.title;
+    tab.state = payload.state || null;
+  } else {
+    tab = createTab(mode);
+    if (payload.title) tab.title = payload.title;
+    tab.state = payload.state || null;
+  }
+  activeTabId = tab.id;
+  if (currentMode !== mode) switchMode(mode);
+  restoreTabState(tab);
+  renderTabs();
+  statusText.textContent = '🪟 分离标签窗口已就绪';
+}
+
+/** 所有窗口启动时调用：主窗口注册合并监听；分离窗口认领数据 + 显示并入工具条 */
+async function initDetachedWindow() {
+  if (!window.__TAURI__) return;
+  try {
+    const win = window.__TAURI__.window.getCurrentWindow();
+    if (win.label === 'main') {
+      await setupMergeListener();
+      return;
+    }
+    // 分离窗口：认领自己的标签数据
+    const payload = await window.__TAURI__.core.invoke('claim_detached_payload', { label: win.label });
+    if (payload && payload.mode) {
+      restoreDetachedTab(payload);
+      showDetachToolbar(win);
+    } else {
+      // 没有可认领的数据（例如手动多开的窗口）：自动关掉
+      await win.close();
+    }
+  } catch (e) {
+    statusText.textContent = '❌ 分离窗口初始化失败: ' + (e?.message || e);
+  }
+}
+
+/** 主窗口：监听"并入主窗口"请求，恢复标签并回执 */
+async function setupMergeListener() {
+  try {
+    await listen('merge-tab-request', async (event) => {
+      const p = event.payload || {};
+      const ack = async (ok) => {
+        try { await window.__TAURI__.event.emit(ok ? 'merge-tab-accepted' : 'merge-tab-rejected', { label: p.windowLabel }); } catch (_) {}
+      };
+      try {
+        if (!p.mode || !MODE_META[p.mode]) throw new Error('标签数据不完整');
+        const tab = createTab(p.mode);
+        if (p.title) tab.title = p.title;
+        tab.state = p.state || null;
+        restoreTabState(tab);
+        await ack(true);
+        statusText.textContent = '✅ 已把分离标签并入主窗口';
+      } catch (e) {
+        await ack(false);
+        statusText.textContent = '❌ 并入失败: ' + (e?.message || e);
+      }
+    });
+  } catch (e) {
+    console.error('合并监听初始化失败:', e);
+  }
+}
+
+/** 分离窗口：顶部工具条，点击"并入主窗口"把当前标签发回主窗口 */
+async function showDetachToolbar(win) {
+  const bar = document.getElementById('detach-bar');
+  if (!bar) return;
+  bar.style.display = 'flex';
+  const btn = document.getElementById('detach-merge-btn');
+  if (!btn) return;
+  btn.addEventListener('click', async () => {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    btn.textContent = '⏳ 正在并入...';
+    try {
+      const tab = tabs.find(t => t.id === activeTabId) || tabs[0];
+      const payload = serializeTabStateForDetach(tab);
+      payload.windowLabel = win.label;
+      await window.__TAURI__.event.emit('merge-tab-request', payload);
+      // 等主窗口回执：accepted → 关闭本窗口；rejected → 恢复按钮
+    } catch (e) {
+      btn.disabled = false;
+      btn.textContent = '🧲 并入主窗口';
+      statusText.textContent = '❌ 并入失败: ' + (e?.message || e);
+    }
+  });
+  // 主窗口确认并入成功后，本窗口自动关闭
+  await listen('merge-tab-accepted', (event) => {
+    if (event.payload && event.payload.label === win.label) win.close();
+  });
+  await listen('merge-tab-rejected', (event) => {
+    if (event.payload && event.payload.label === win.label) {
+      btn.disabled = false;
+      btn.textContent = '🧲 并入主窗口';
+      // 序列化时把面板节点搬走过，回执失败要恢复回来
+      const tab = tabs.find(t => t.id === activeTabId);
+      if (tab) restoreTabState(tab);
+    }
+  });
 }
 
 /** 把 fromId 标签移动到 toId 标签的位置（浏览器式拖拽排序） */
@@ -727,6 +938,12 @@ function restoreBoxes(mode, results, skip) {
     const item = results[id];
     el.innerHTML = '';
     if (item.frag) el.appendChild(item.frag);
+    else if (item.html) {
+      // 跨窗口传输来的结果：HTML 字符串解析回节点（按钮事件需重新执行操作绑定）
+      const tpl = document.createElement('template');
+      tpl.innerHTML = item.html;
+      el.appendChild(tpl.content);
+    }
     el.style.display = item.display || '';
   }
 }
@@ -4166,3 +4383,6 @@ document.getElementById('guide-reset').addEventListener('click', () => {
 
 // 启动时默认打开「查询模式」标签
 openTab('guide');
+
+// 启动分离窗口支持：主窗口注册"并入"监听；分离窗口认领自己的标签数据
+initDetachedWindow();

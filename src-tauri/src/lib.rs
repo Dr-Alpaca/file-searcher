@@ -24,6 +24,11 @@ use tauri;                      // Tauri 框架
 use tauri::Emitter;             // 提供 emit() 方法，用于向前端发送事件
 use tauri::Manager;             // 提供 path() 等方法，用于解析应用数据目录
 use walkdir::WalkDir;           // 目录遍历库
+use std::collections::HashMap;   // 分离标签窗口注册表
+use std::sync::Mutex;            // 多线程安全的数据锁
+use tauri::State;                // 读取托管的应用状态
+use tauri::WebviewUrl;           // 新窗口要加载的页面地址
+use tauri::WebviewWindowBuilder; // 创建新窗口
 
 
 // ============================================================
@@ -1761,13 +1766,65 @@ fn analyze_correlation_target(
     analyze::correlation_target(&db_path, &config)
 }
 
+
+// ============================================================
+// 多窗口：标签页拖出成新窗口 / 塞回主窗口
+// ============================================================
+// 说明：把某个标签"拖出"主窗口时，前端把该标签的序列化状态
+// （表单 + 结果 HTML）连同新窗口位置尺寸一起发过来；这里先把
+// 数据存进注册表，再创建新窗口。新窗口加载同一个前端页面，
+// 启动后用 label 认领（claim）自己的数据，恢复成标签页。
+
+/// 等待认领的分离标签数据：窗口 label -> 前端传来的序列化标签状态
+struct DetachedTabStore(Mutex<HashMap<String, serde_json::Value>>);
+
+/// 创建分离窗口：存入标签数据并弹出新窗口
+#[tauri::command]
+fn create_detached_window(
+    app: tauri::AppHandle,
+    store: State<'_, DetachedTabStore>,
+    label: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    payload: serde_json::Value,
+) -> Result<(), String> {
+    // 1. 先存数据：新窗口启动后按 label 取回
+    store.0.lock().map_err(|e| e.to_string())?
+        .insert(label.clone(), payload);
+    // 2. 创建新窗口：加载同一前端页面，位置大小与主窗口错开
+    WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()))
+        .title("Flash Searcher - 分离标签")
+        .position(x, y)
+        .inner_size(width, height)
+        .resizable(true)
+        .build()
+        .map_err(|e| format!("创建分离窗口失败: {e}"))?;
+    Ok(())
+}
+
+/// 新窗口启动后调用：按 label 认领自己的标签数据（取走即删，避免重复）
+#[tauri::command]
+fn claim_detached_payload(
+    store: State<'_, DetachedTabStore>,
+    label: String,
+) -> Result<Option<serde_json::Value>, String> {
+    let mut map = store.0.lock().map_err(|e| e.to_string())?;
+    Ok(map.remove(&label))
+}
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         // 注册插件：系统对话框（浏览文件夹时使用）
         .plugin(tauri_plugin_dialog::init())
+        // 托管分离窗口注册表（前端创建/认领分离标签数据时读写）
+        .setup(|app| {
+            app.manage(DetachedTabStore(Mutex::new(HashMap::new())));
+            Ok(())
+        })
         // 注册命令：把 search_files 函数暴露给前端
-        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, export_results_to_excel, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes, analyze_category_stats, analyze_trend, analyze_correlation, analyze_correlation_target, analyze_recommendations])
+        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, export_results_to_excel, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes, analyze_category_stats, analyze_trend, analyze_correlation, analyze_correlation_target, analyze_recommendations, create_detached_window, claim_detached_payload])
         // 加载配置并运行
         .run(tauri::generate_context!())
         // 如果出错，直接崩溃并显示错误信息
