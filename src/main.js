@@ -49,6 +49,7 @@ const panelText = document.getElementById('search-panel-text');
 const panelAnalyze = document.getElementById('analyze-panel');
 const panelAssistant = document.getElementById('assistant-panel');
 const panelRecommend = document.getElementById('recommend-panel');
+const panelCenter = document.getElementById('center-panel');
 
 // --- 批量搜索 ---
 const inputSourceFile = document.getElementById('input-source-file');
@@ -185,6 +186,7 @@ const panelMap = {
   'analyze-panel': 'analyze',
   'assistant-panel': 'assistant',
   'recommend-panel': 'recommend',
+  'center-panel': 'center',
   'search-panel-text': 'text',
 };
 
@@ -194,6 +196,7 @@ const MODE_META = {
   analyze:   { name: '分析模式', icon: '📊', panel: panelAnalyze },
   assistant: { name: '智能模式', icon: '🤖', panel: panelAssistant },
   recommend: { name: '建议模式', icon: '💡', panel: panelRecommend },
+  center:    { name: '结果中心', icon: '📚', panel: panelCenter },
   text:      { name: '文本搜索', icon: '📄', panel: panelText },
 };
 
@@ -213,6 +216,7 @@ const MODE_RESULT_BOXES = {
   analyze:   [],
   assistant: ['assistant-result'],
   recommend: ['rec-result'],
+  center:    [],
 };
 
 /** 计算标签显示名：有自定义标题用自定义标题，否则 模式名(+序号) */
@@ -564,7 +568,7 @@ function switchMode(mode) {
     item.classList.toggle('active', m === mode);
   });
   // 切换面板显隐
-  const panels = { guide: guidePanel, analyze: panelAnalyze, assistant: panelAssistant, recommend: panelRecommend, text: panelText };
+  const panels = { guide: guidePanel, analyze: panelAnalyze, assistant: panelAssistant, recommend: panelRecommend, center: panelCenter, text: panelText };
   currentMode = mode;
   for (const k of Object.keys(panels)) panels[k].style.display = (k === mode) ? 'block' : 'none';
   // 结果面板只在 文本 模式显示；其它模式内容都在面板内滚动，避免下方出现空占位
@@ -582,7 +586,7 @@ function switchMode(mode) {
     renderGuide();
     updateGuideNav();
   } else if (mode === 'analyze') {
-    statusText.textContent = '分析模式 - 一问一答完成分类统计 / 相关性分析';
+    statusText.textContent = '分析模式 - 一问一答完成分类统计 / 相关性分析 / 趋势分析';
     if (typeof analyzeGuide !== 'undefined' && analyzeGuide.answers._results && analyzeGuide.answers._results.data) {
       analyzeGuide.step = analyzeGuide.steps.length - 1;
     }
@@ -592,6 +596,9 @@ function switchMode(mode) {
     statusText.textContent = '智能模式 - 告诉我你想做的事';
   } else if (mode === 'recommend') {
     statusText.textContent = '建议模式 - 输入想提升的指标，软件综合分析数据并给出提升建议';
+  } else if (mode === 'center') {
+    statusText.textContent = '结果中心 - 各模式结果自动汇总，可勾选合并导出到同一个 Excel';
+    renderCenterList();
   } else if (mode === 'text') {
     statusText.textContent = '就绪 - 输入关键字开始搜索';
   }
@@ -1192,7 +1199,8 @@ var analyzeGuide = {
       options: [
         { value: 'category', label: '🧮 快速分类统计', desc: '例：筛选 医生=张三，按 病人类别 分组，看每类病人多少' },
         { value: 'corr', label: '📈 相关性分析', desc: '看两列数字有没有关系（如 营业额 和 门诊人次）' },
-        { value: 'corrTarget', label: '🎯 找相关字段', desc: '给定一个指标（如 营业额），找出和它最相关的其它字段' }
+        { value: 'corrTarget', label: '🎯 找相关字段', desc: '给定一个指标（如 营业额），找出和它最相关的其它字段' },
+        { value: 'trend', label: '📊 趋势分析', desc: '看某个金额/数量列随时间的变化（月份从文件名/表名自动识别）' }
       ] },
     // 步骤1: 数据范围
     { key: 'scope', title: '数据在哪里？', desc: '选择或输入 Excel 目录/文件，可选搜索深度（0=不限）', type: 'scopeInput' },
@@ -1211,7 +1219,10 @@ var analyzeGuide = {
     // 步骤6: 找相关字段专用：目标列
     { key: 'corrTarget', title: '目标指标是哪一列？', desc: '填写要研究的指标列名（如 营业额）', type: 'corrTargetInput',
       condition: () => analyzeGuide.answers.goal === 'corrTarget' },
-    // 步骤7: 确认
+    // 步骤7: 趋势分析专用：数值列
+    { key: 'trendField', title: '要观察趋势的数值列？', desc: '填写要分析趋势的数值列名（如 金额 / 门诊收入 / 检查人次）', type: 'trendInput',
+      condition: () => analyzeGuide.answers.goal === 'trend' },
+    // 步骤8: 确认
     { key: 'confirm', title: '确认并开始分析', desc: '请确认以下设置无误', type: 'confirm' },
     { key: 'results', title: '分析结果', desc: '', type: 'results' }
   ],
@@ -1268,11 +1279,12 @@ var analyzeGuide = {
     const goal = a.goal;
     const root = (a.searchFile || a.searchDir || '').trim();
     const depth = parseInt(a.searchDepth, 10) || 0;
-    if (!['category', 'corr', 'corrTarget'].includes(goal)) { statusText.textContent = '⚠️ 请先在第一步选择要做什么'; return; }
+    if (!['category', 'corr', 'corrTarget', 'trend'].includes(goal)) { statusText.textContent = '⚠️ 请先在第一步选择要做什么'; return; }
     if (!root) { statusText.textContent = '⚠️ 请填写数据目录/文件'; return; }
     if (goal === 'category' && !(a.categoryField || '').trim()) { statusText.textContent = '⚠️ 请填写分类字段'; return; }
     if (goal === 'corr' && (!(a.corrA || '').trim() || !(a.corrB || '').trim())) { statusText.textContent = '⚠️ 请填写列 A 和列 B'; return; }
     if (goal === 'corrTarget' && !(a.corrTarget || '').trim()) { statusText.textContent = '⚠️ 请填写目标列'; return; }
+    if (goal === 'trend' && !(a.trendField || '').trim()) { statusText.textContent = '⚠️ 请填写要分析趋势的数值列'; return; }
 
     let config;
     if (goal === 'category') {
@@ -1282,6 +1294,7 @@ var analyzeGuide = {
         filter_field: (a.filterField || '').trim(),
         filter_value: (a.filterValue || '').trim(),
         category_field: (a.categoryField || '').trim(),
+        category_fields: (a.categoryFields || '').split(/[,，;；]/).map(s => s.trim()).filter(Boolean),
         sum_fields: (a.sumFields || '').split(/[,，;；]/).map(s => s.trim()).filter(Boolean),
       };
     } else if (goal === 'corr') {
@@ -1291,12 +1304,18 @@ var analyzeGuide = {
         col_a: (a.corrA || '').trim(),
         col_b: (a.corrB || '').trim(),
       };
-    } else {
+    } else if (goal === 'corrTarget') {
       config = {
         root_dirs: [root],
         search_depth: depth,
         target_col: (a.corrTarget || '').trim(),
         max_columns: 40,
+      };
+    } else {
+      config = {
+        root_dirs: [root],
+        search_depth: depth,
+        value_field: (a.trendField || '').trim(),
       };
     }
 
@@ -1332,8 +1351,10 @@ var analyzeGuide = {
           data = await invoke('analyze_category_stats', { config });
         } else if (goal === 'corr') {
           data = await invoke('analyze_correlation', { config });
-        } else {
+        } else if (goal === 'corrTarget') {
           data = await invoke('analyze_correlation_target', { config });
+        } else {
+          data = await invoke('analyze_trend', { config });
         }
         applyResult({ loading: false, error: null, data });
       } catch (e) {
@@ -1395,6 +1416,7 @@ function renderAnalyzeGuide() {
     html += '</div>';
   } else if (s.type === 'categoryInput') {
     html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">📊 分类字段</label><input type="text" id="ana-input-category-field" placeholder="如: 病人类别 / 科室 / 收费项目" value="' + escapeHtml(analyzeGuide.answers.categoryField || '') + '" /></div>';
+    html += '<div style="margin-top:8px;"><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">🔀 多字段透视（可选，分号分隔多个分类字段）</label><input type="text" id="ana-input-category-fields" placeholder="如: 科室；病人类别（填了则按多个字段的组合分组，如 内科·医保）" value="' + escapeHtml(analyzeGuide.answers.categoryFields || '') + '" /></div>';
   } else if (s.type === 'sumInput') {
     html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">➕ 求和字段（可选，逗号分隔）</label><input type="text" id="ana-input-sum-fields" placeholder="如: 金额,押金" value="' + escapeHtml(analyzeGuide.answers.sumFields || '') + '" /></div>';
   } else if (s.type === 'corrColsInput') {
@@ -1404,6 +1426,9 @@ function renderAnalyzeGuide() {
     html += '</div>';
   } else if (s.type === 'corrTargetInput') {
     html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">🎯 目标列</label><input type="text" id="ana-input-corr-target" placeholder="如: 营业额" value="' + escapeHtml(analyzeGuide.answers.corrTarget || '') + '" /></div>';
+  } else if (s.type === 'trendInput') {
+    html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">📊 数值列</label><input type="text" id="ana-input-trend-field" placeholder="如: 金额 / 门诊收入 / 检查人次" value="' + escapeHtml(analyzeGuide.answers.trendField || '') + '" /></div>';
+    html += '<p style="font-size:18px;color:var(--text-muted);margin:8px 0 0 0;">时间点从文件名 / 表名自动识别（如 <strong>2026年1月.xlsx</strong>、表名 <strong>7月</strong>）；识别不到足够月份时会退化为按文件/表排序展示。</p>';
   } else if (s.type === 'confirm') {
     html += '<div class="ana-note" style="line-height:1.9;">' + buildAnalyzeConfirmSummary() + '</div>';
   } else if (s.type === 'results') {
@@ -1460,6 +1485,8 @@ function renderAnalyzeGuide() {
   if (s.type === 'categoryInput') {
     const el = document.getElementById('ana-input-category-field');
     if (el) el.addEventListener('input', () => { analyzeGuide.answers.categoryField = el.value; });
+    const fieldsEl = document.getElementById('ana-input-category-fields');
+    if (fieldsEl) fieldsEl.addEventListener('input', () => { analyzeGuide.answers.categoryFields = fieldsEl.value; });
   }
   if (s.type === 'sumInput') {
     const el = document.getElementById('ana-input-sum-fields');
@@ -1475,11 +1502,15 @@ function renderAnalyzeGuide() {
     const el = document.getElementById('ana-input-corr-target');
     if (el) el.addEventListener('input', () => { analyzeGuide.answers.corrTarget = el.value; });
   }
+  if (s.type === 'trendInput') {
+    const el = document.getElementById('ana-input-trend-field');
+    if (el) el.addEventListener('input', () => { analyzeGuide.answers.trendField = el.value; });
+  }
 }
 
 function buildAnalyzeConfirmSummary() {
   const a = analyzeGuide.answers;
-  const goalLabels = { category: '🧮 快速分类统计', corr: '📈 相关性分析', corrTarget: '🎯 找相关字段' };
+  const goalLabels = { category: '🧮 快速分类统计', corr: '📈 相关性分析', corrTarget: '🎯 找相关字段', trend: '📊 趋势分析' };
   const path = (a.searchFile || a.searchDir || '').trim();
   const depth = parseInt(a.searchDepth, 10) || 0;
   let rows = [];
@@ -1487,12 +1518,14 @@ function buildAnalyzeConfirmSummary() {
   rows.push('数据：' + escapeHtml(path || '（未填）') + '（深度 ' + (depth === 0 ? '不限' : depth) + '）');
   if (a.goal === 'category') {
     rows.push('筛选：' + (a.filterField ? escapeHtml(a.filterField + '=' + a.filterValue) : '不过滤'));
-    rows.push('分类字段：' + escapeHtml(a.categoryField || '（未填）'));
+    rows.push('分类字段：' + escapeHtml(a.categoryField || '（未填）') + (a.categoryFields ? '（多字段透视：' + escapeHtml(a.categoryFields) + '）' : ''));
     rows.push('求和字段：' + (a.sumFields ? escapeHtml(a.sumFields) : '不加总'));
   } else if (a.goal === 'corr') {
     rows.push('比较：' + escapeHtml((a.corrA || '?') + ' ↔ ' + (a.corrB || '?')));
   } else if (a.goal === 'corrTarget') {
     rows.push('目标列：' + escapeHtml(a.corrTarget || '（未填）'));
+  } else if (a.goal === 'trend') {
+    rows.push('数值列：' + escapeHtml(a.trendField || '（未填）'));
   }
   return rows.join('<br>');
 }
@@ -1504,8 +1537,11 @@ function renderAnalyzeResults() {
   if (r.error) return '<div style="color:#dc2626;">❌ ' + escapeHtml(r.error) + '</div>';
   const d = r.data;
   const goal = analyzeGuide.answers.goal;
+  const centerEntry = analyzeDataToCenter(d, goal);
+  if (centerEntry) saveToResultCenter(centerEntry);
   if (goal === 'category') return renderCategoryStatsHtml(d);
   if (goal === 'corr') return renderCorrPairHtml(d);
+  if (goal === 'trend') return renderTrendHtml(d);
   return renderCorrTargetHtml(d, analyzeGuide.answers.corrTarget || '');
 }
 
@@ -1559,6 +1595,113 @@ function renderCorrTargetHtml(list, target) {
   }
   html += '</tbody></table>';
   return html;
+}
+
+/** 趋势分析结果渲染：总体 → 相邻变化 → 时间/来源表 → 贡献最大的来源 */
+function renderTrendHtml(data) {
+  let html = '<div class="ana-note">📊 数值列：' + escapeHtml(data.value_field) +
+    ' ｜ 维度：' + escapeHtml(data.dimension) +
+    ' ｜ 合计：' + fmtMoney(data.total) + '</div>';
+  html += '<div style="margin-top:6px;font-size:21px;color:var(--text-muted);line-height:1.7;">' + escapeHtml(data.note) + '</div>';
+  if (!data.points.length) return html;
+
+  html += '<table class="excel-table"><thead><tr><th>时间 / 来源</th><th>合计</th><th>数值行数</th><th>每行平均</th></tr></thead><tbody>';
+  for (const p of data.points) {
+    html += '<tr><td>' + escapeHtml(p.label) + '</td><td style="font-weight:bold;color:#0284c7;">' + fmtMoney(p.sum) + '</td><td>' + p.count + '</td><td>' + fmtMoney(p.avg) + '</td></tr>';
+  }
+  html += '</tbody></table>';
+
+  // 相邻变化（环比）：只对按月识别出的时间序列有意义
+  if (data.dimension.indexOf('月份') === 0 && data.points.length >= 2) {
+    const deltas = [];
+    for (let i = 1; i < data.points.length; i++) {
+      const prev = data.points[i - 1].sum;
+      const cur = data.points[i].sum;
+      if (prev === 0) continue;
+      const diff = cur - prev;
+      deltas.push({
+        label: data.points[i - 1].label + ' → ' + data.points[i].label,
+        diff,
+        pct: (diff / prev) * 100,
+      });
+    }
+    if (deltas.length) {
+      html += '<div style="font-weight:600;margin:8px 0 4px;">📈 相邻变化</div>';
+      html += '<table class="excel-table"><thead><tr><th>时间段</th><th>变化额</th><th>变化率</th></tr></thead><tbody>';
+      for (const dl of deltas) {
+        const up = dl.diff >= 0;
+        html += '<tr><td>' + escapeHtml(dl.label) + '</td><td style="font-weight:bold;color:' + (up ? '#059669' : '#dc2626') + ';">' + (up ? '+' : '') + fmtMoney(dl.diff) + '</td><td style="color:' + (up ? '#059669' : '#dc2626') + ';">' + (up ? '+' : '') + dl.pct.toFixed(1) + '%</td></tr>';
+      }
+      html += '</tbody></table>';
+    }
+  }
+
+  if (data.top_sources && data.top_sources.length) {
+    html += '<div style="font-weight:600;margin:8px 0 4px;">📦 贡献最大的来源（文件 :: 表）</div>';
+    html += '<table class="excel-table"><thead><tr><th>来源</th><th>合计</th><th>数值行数</th><th>占比</th></tr></thead><tbody>';
+    for (const s of data.top_sources) {
+      html += '<tr><td>' + escapeHtml(s.source) + '</td><td>' + fmtMoney(s.sum) + '</td><td>' + s.count + '</td><td>' + s.share.toFixed(1) + '%</td></tr>';
+    }
+    html += '</tbody></table>';
+  }
+  return html;
+}
+
+/** 分析模式结果 → 结果中心条目（分类/相关性/找相关/趋势） */
+function analyzeDataToCenter(d, goal) {
+  if (!d) return null;
+  if (goal === 'category') {
+    const sumFields = [];
+    for (const st of d.stats || []) for (const s of st.sums || []) if (!sumFields.includes(s.field)) sumFields.push(s.field);
+    return {
+      modeName: '分析·分类统计',
+      title: '按「' + (d.category_field || '') + '」分类（' + (d.stats || []).length + ' 类）',
+      summary: '总行数 ' + d.total_rows + '，筛选：' + d.filter_desc,
+      sheet: {
+        name: '分类统计',
+        headers: ['分类', '行数', '占比(%)', ...sumFields.map(f => f + ' 求和')],
+        rows: (d.stats || []).map(st => [
+          st.category, st.row_count, st.percent.toFixed(1),
+          ...sumFields.map(f => { const it = st.sums.find(x => x.field === f); return it ? it.sum : ''; })
+        ]),
+      },
+    };
+  }
+  if (goal === 'corr') {
+    return {
+      modeName: '分析·相关性',
+      title: d.col_a + ' ↔ ' + d.col_b,
+      summary: d.pearson_r == null ? d.note : 'Pearson r = ' + d.pearson_r.toFixed(3) + '，样本 ' + d.pair_count + ' 行',
+      sheet: {
+        name: '相关性',
+        headers: ['列A', '列B', '样本行数', 'Pearson r', 'R²', '解读'],
+        rows: d.pearson_r == null ? [] : [[d.col_a, d.col_b, d.pair_count, d.pearson_r, d.r2, corrLabel(d.pearson_r)]],
+      },
+    };
+  }
+  if (goal === 'trend') {
+    return {
+      modeName: '分析·趋势',
+      title: '「' + d.value_field + '」趋势（' + (d.points || []).length + ' 个时间点）',
+      summary: d.note,
+      sheet: {
+        name: '趋势分析',
+        headers: ['时间/来源', '合计', '数值行数', '每行平均'],
+        rows: (d.points || []).map(p => [p.label, p.sum, p.count, p.avg]),
+      },
+    };
+  }
+  // corrTarget
+  return {
+    modeName: '分析·找相关',
+    title: '与「' + ((analyzeGuide && analyzeGuide.answers && analyzeGuide.answers.corrTarget) || '') + '」最相关的字段',
+    summary: '共 ' + (d.length || 0) + ' 个字段',
+    sheet: {
+      name: '相关字段',
+      headers: ['字段', 'r', 'R²', '样本行数', '解读'],
+      rows: (d || []).map(p => [p.field, p.pearson_r, p.r2, p.pair_count, corrLabel(p.pearson_r)]),
+    },
+  };
 }
 
 /** 相关系数的通俗解读（正/负 + 强弱） */
@@ -1635,6 +1778,8 @@ async function runRecommend() {
 
 /** 渲染建议结果：总体画像 → 建议清单 → 相关字段证据 → 分类洞察 → 注意事项 */
 function renderRecommend(box, d) {
+  const centerEntry = recommendDataToCenter(d);
+  if (centerEntry) saveToResultCenter(centerEntry);
   let html = '<div class="ana-note">🎯 目标指标：' + escapeHtml(d.target) +
     ' ｜ 有效数值行：' + d.target_valid_rows +
     ' ｜ 合计：' + fmtMoney(d.target_sum) +
@@ -1642,6 +1787,20 @@ function renderRecommend(box, d) {
 
   // 总体结论（分析师式的总结语）
   html += '<div style="margin:10px 0;padding:12px 14px;background:rgba(2,132,199,.08);border-left:4px solid #0284c7;border-radius:6px;font-size:22px;line-height:1.7;">📌 ' + escapeHtml(d.summary) + '</div>';
+
+  // 双向归因：指标上升时看什么 / 下降时查什么
+  if (d.rise_insights && d.rise_insights.length) {
+    html += '<div style="font-weight:600;margin:8px 0 4px;">📈 指标上升时（驱动因素）</div>';
+    html += '<div style="padding:10px 12px;background:rgba(16,185,129,.08);border-left:4px solid #10b981;border-radius:6px;font-size:21px;line-height:1.8;">';
+    for (const s of d.rise_insights) html += '· ' + escapeHtml(s) + '<br>';
+    html += '</div>';
+  }
+  if (d.fall_insights && d.fall_insights.length) {
+    html += '<div style="font-weight:600;margin:8px 0 4px;">📉 指标下降时（优先排查方向）</div>';
+    html += '<div style="padding:10px 12px;background:rgba(245,158,11,.08);border-left:4px solid #f59e0b;border-radius:6px;font-size:21px;line-height:1.8;">';
+    for (const s of d.fall_insights) html += '· ' + escapeHtml(s) + '<br>';
+    html += '</div>';
+  }
 
   // 提升建议清单（最可操作的部分）
   if (d.suggestions.length) {
@@ -1686,6 +1845,217 @@ function renderRecommend(box, d) {
   box.innerHTML = html;
 }
 
+/** 建议模式结果 → 结果中心条目（相关字段证据表 + 分类洞察表） */
+function recommendDataToCenter(d) {
+  if (!d) return null;
+  const sheets = [];
+  if (d.related_fields && d.related_fields.length) {
+    sheets.push({
+      name: '相关字段证据',
+      headers: ['字段', '方向', '强度', 'r', 'R²', '成对样本', '字段均值', '分析'],
+      rows: d.related_fields.map(f => [f.field, f.direction, f.strength, f.pearson_r, f.r2, f.pair_count, f.field_mean, f.advice]),
+    });
+  }
+  for (const ci of (d.category_insights || [])) {
+    sheets.push({
+      name: '分类洞察-' + ci.field,
+      headers: ['分类', '行数', '合计', '占比(%)', '每行均值'],
+      rows: (ci.top || []).map(t => [t.category, t.row_count, t.sum, t.share.toFixed(1), t.avg]),
+    });
+  }
+  if (!sheets.length) return null;
+  return {
+    modeName: '建议',
+    title: '目标指标：' + d.target,
+    summary: '有效数值行 ' + d.target_valid_rows + '，合计 ' + fmtMoney(d.target_sum),
+    sheet: sheets.length === 1 ? sheets[0] : {
+      name: '建议综合',
+      headers: ['内容'],
+      rows: [],
+    },
+    sheets,   // 多表：导出时用 sheets（见 exportCenterSelected）
+  };
+}
+
+
+// ============================================================
+// 结果中心（阶段A）：各模式结果自动汇总 → 勾选合并导出到同一个 Excel
+// ============================================================
+
+const resultCenterItems = [];   // { id, time, modeName, title, summary, sheet }
+const resultCenterSavedKeys = new Set();   // 去重：同一份结果重复渲染时不重复入中心
+let resultCenterSeq = 0;
+
+/** 把一份结果存入结果中心（重复渲染同一份结果会自动去重） */
+function saveToResultCenter(entry) {
+  if (!entry) return;
+  const sheets = entry.sheets && entry.sheets.length ? entry.sheets : (entry.sheet ? [entry.sheet] : []);
+  if (!sheets.length) return;
+  const key = entry.modeName + '|' + JSON.stringify(sheets);
+  if (resultCenterSavedKeys.has(key)) return;
+  resultCenterSavedKeys.add(key);
+  if (resultCenterSavedKeys.size > 500) resultCenterSavedKeys.clear();
+  resultCenterItems.unshift({
+    id: ++resultCenterSeq,
+    time: new Date(),
+    modeName: entry.modeName || '结果',
+    title: entry.title || '',
+    summary: entry.summary || '',
+    sheets,
+  });
+  if (resultCenterItems.length > 200) resultCenterItems.length = 200;
+  renderCenterList();
+}
+
+/** 渲染结果中心列表（勾选框 + 标题 + 摘要） */
+function renderCenterList() {
+  const list = document.getElementById('center-list');
+  if (!list) return;
+  if (!resultCenterItems.length) {
+    list.innerHTML = '<div class="placeholder">还没有结果。在查询 / 分析 / 建议 / 智能 / 文本 模式中完成一次操作后，结果会自动出现在这里。</div>';
+    return;
+  }
+  let html = '';
+  for (const item of resultCenterItems) {
+    html += '<div class="center-item" data-id="' + item.id + '">' +
+      '<label class="center-check"><input type="checkbox" class="center-item-check" data-id="' + item.id + '" /></label>' +
+      '<div class="center-body">' +
+        '<div class="center-head">' +
+          '<span class="center-mode">' + escapeHtml(item.modeName) + '</span>' +
+          '<span class="center-title">' + escapeHtml(item.title) + '</span>' +
+          '<span class="center-time">' + item.time.toLocaleTimeString('zh-CN', { hour12: false }) + '</span>' +
+        '</div>' +
+        '<div class="center-summary">' + escapeHtml(item.summary) + '</div>' +
+      '</div>' +
+    '</div>';
+  }
+  list.innerHTML = html;
+}
+
+/** 导出勾选的结果：每个结果写入同一个 Excel 的一个工作表 */
+async function exportCenterSelected() {
+  const checks = Array.from(document.querySelectorAll('.center-item-check:checked'));
+  if (!checks.length) { statusText.textContent = '⚠️ 请先勾选要导出的结果'; return; }
+  const ids = new Set(checks.map(c => parseInt(c.dataset.id, 10)));
+  const items = resultCenterItems.filter(it => ids.has(it.id));
+  const sheets = [];
+  for (const it of items) {
+    if (it.sheets && it.sheets.length > 1) {
+      // 一个结果含多个工作表（如建议模式：相关字段 + 分类洞察）：各自保留表名
+      for (const sh of it.sheets) sheets.push({ name: sh.name || '结果', headers: sh.headers, rows: sh.rows });
+    } else {
+      const sh = (it.sheets && it.sheets[0]) || { headers: [], rows: [] };
+      sheets.push({
+        name: (it.modeName.replace(/\s+/g, '') + '-' + it.title).slice(0, 31) || '结果',
+        headers: sh.headers,
+        rows: sh.rows,
+      });
+    }
+  }
+  // 工作表名去重：同名时自动加 -2、-3（Excel 不允许同名表）
+  const usedNames = new Set();
+  for (const sh of sheets) {
+    let base = (sh.name || '结果').slice(0, 31);
+    let name = base;
+    let n = 2;
+    while (usedNames.has(name)) {
+      const suffix = '-' + n;
+      name = base.slice(0, 31 - suffix.length) + suffix;
+      n++;
+    }
+    usedNames.add(name);
+    sh.name = name;
+  }
+  try {
+    statusText.textContent = '📥 正在导出...';
+    const selected = await invoke('plugin:dialog|save', {
+      options: {
+        title: '保存合并导出 Excel',
+        defaultPath: '结果中心导出.xlsx',
+        filters: [{ name: 'Excel 文件', extensions: ['xlsx'] }]
+      }
+    });
+    if (!selected) { statusText.textContent = '已取消导出'; return; }
+    const result = await invoke('export_results_to_excel', { sheets, outputPath: selected });
+    statusText.textContent = '✅ ' + result;
+  } catch (e) {
+    statusText.textContent = '❌ 导出失败: ' + e;
+  }
+}
+
+document.getElementById('center-export').addEventListener('click', exportCenterSelected);
+document.getElementById('center-select-all').addEventListener('click', () => {
+  const checks = document.querySelectorAll('.center-item-check');
+  const allChecked = checks.length > 0 && Array.from(checks).every(c => c.checked);
+  checks.forEach(c => { c.checked = !allChecked; });
+});
+document.getElementById('center-clear').addEventListener('click', () => {
+  if (!resultCenterItems.length) return;
+  if (!confirm('确定清空结果中心列表吗？')) return;
+  resultCenterItems.length = 0;
+  resultCenterSavedKeys.clear();
+  renderCenterList();
+});
+
+/** 普通搜索明细 → 工作表（列名自动收集，与高级模式表格一致） */
+function exactSheetFromResults(results, name) {
+  const allColumns = [];
+  const seen = new Set();
+  for (const r of results) {
+    for (const col of Object.keys(r.row_data || {})) {
+      if (!seen.has(col)) { seen.add(col); allColumns.push(col); }
+    }
+  }
+  return {
+    name,
+    headers: ['文件名', '工作表', '行号', '匹配列', ...allColumns],
+    rows: results.map(r => [
+      r.filename, r.sheet_name, r.row_number, r.matched_column,
+      ...allColumns.map(c => (r.row_data || {})[c] || '')
+    ]),
+  };
+}
+
+/** 聚合统计 → 工作表（求和 / 去重种类 / Σ合计 展平为行） */
+function aggregateSheet(aggregations) {
+  const rows = [];
+  for (const ag of aggregations) {
+    for (const s of (ag.sums || [])) rows.push([ag.keyword, '求和', s.field, s.sum, s.count]);
+    for (const dc of (ag.distinct_counts || [])) rows.push([ag.keyword, '去重种类', dc.field, dc.distinct_count, dc.total_count]);
+    if (ag.grand_total) rows.push([ag.keyword, 'Σ合计', '—', ag.grand_total.total, '']);
+  }
+  return { name: '聚合统计', headers: ['关键字', '类型', '字段', '值', '数值个数'], rows };
+}
+
+/** 查询模式结果 → 结果中心条目（判断/统计/聚合/明细） */
+function guideDataToCenter(d) {
+  if (d.presence_mode && d.presence) {
+    const yes = d.presence.filter(p => p.present === '是').length;
+    return { modeName: '查询·判断', title: '判断是否出现（' + d.presence.length + ' 项）', summary: '出现 ' + yes + ' 项 / 未出现 ' + (d.presence.length - yes) + ' 项', sheet: { name: '判断是否出现', headers: ['关键字', '是否出现'], rows: d.presence.map(p => [p.keyword, p.present]) } };
+  }
+  if (d.count_mode && d.counts) {
+    return { modeName: '查询·统计', title: '统计出现次数（' + d.counts.length + ' 项）', summary: '共统计 ' + d.counts.length + ' 个关键字', sheet: { name: '统计次数', headers: ['关键字', '次数'], rows: d.counts.map(c => [c.keyword, c.count]) } };
+  }
+  if (d.aggregate_mode && d.aggregations) {
+    return { modeName: '查询·聚合', title: '聚合统计（' + d.aggregations.length + ' 个关键字）', summary: '共统计 ' + d.aggregations.length + ' 个关键字', sheet: aggregateSheet(d.aggregations) };
+  }
+  const resultsList = d.multi_results || d.batch_results;
+  if (resultsList && resultsList.length) {
+    const allExact = resultsList.flatMap(r => r.exact_results || []);
+    if (allExact.length) {
+      return { modeName: '查询·明细', title: '搜索明细（' + allExact.length + ' 条）', summary: '精确匹配 ' + allExact.length + ' 条', sheet: exactSheetFromResults(allExact, '搜索明细') };
+    }
+  }
+  return null;
+}
+
+/** 智能模式搜索结果 → 结果中心（复用查询模式的转换逻辑，只改模式名） */
+function saveSearchDataToCenter(data, modeName) {
+  const entry = guideDataToCenter(data);
+  if (!entry) return;
+  entry.modeName = modeName;
+  saveToResultCenter(entry);
+}
 
 // ============================================================
 // 第五部分：文本搜索（原有功能）
@@ -1712,6 +2082,16 @@ function renderResults(results, keyword, useRegex) {
     });
     resultsList.appendChild(item);
   }
+  saveToResultCenter({
+    modeName: '文本搜索',
+    title: '「' + keyword + '」 ' + results.length + ' 条匹配',
+    summary: '共 ' + results.length + ' 条匹配',
+    sheet: {
+      name: '文本搜索',
+      headers: ['文件路径', '行号', '匹配内容', '大小'],
+      rows: results.map(r => [r.path, r.line_number, r.line_content, formatFileSize(r.file_size)]),
+    },
+  });
 }
 
 async function startSearch() {
@@ -1839,6 +2219,7 @@ function renderMultiKeywordResults(data, container) {
 
     target.appendChild(section);
   }
+  saveSearchDataToCenter(data, '智能·明细');
 }
 
 function buildExcelTable(results) {
@@ -1932,6 +2313,7 @@ function renderCountResults(data, container) {
   }
   table.appendChild(tbody);
   target.appendChild(table);
+  saveSearchDataToCenter(data, '智能·统计');
 }
 
 /// 渲染"判断是否出现"结果（两列：字段 | 是/否）
@@ -1984,6 +2366,7 @@ function renderPresenceResults(data, container) {
   }
   table.appendChild(tbody);
   target.appendChild(table);
+  saveSearchDataToCenter(data, '智能·判断');
 }
 
 /// 渲染聚合统计结果（求和、去重种类、合计）
@@ -2083,6 +2466,7 @@ function renderAggregateResults(data, container) {
     section.appendChild(wrap);
     target.appendChild(section);
   }
+  saveSearchDataToCenter(data, '智能·聚合');
 }
 
 /// 数字格式化：去掉多余小数尾
@@ -2326,6 +2710,7 @@ function renderBatchResults(data, container) {
 
     target.appendChild(section);
   }
+  saveSearchDataToCenter(data, '智能·批量明细');
 }
 
 async function startBatchSearch() {
@@ -2848,6 +3233,8 @@ function renderGuide() {
       html += '<div style="background:#fef2f2;border:1px solid #fca5a5;border-radius:8px;padding:14px;color:#991b1b;">❌ 搜索出错：' + escapeHtml(r.error) + '</div>';
     } else if (r.data) {
       const d = r.data;
+      const centerEntry = guideDataToCenter(d);
+      if (centerEntry) saveToResultCenter(centerEntry);
       // 通用顶部栏：导出 + 去重切换
       const dedupChecked = guide.answers._dedupKeywords === true;
       html += '<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;">';

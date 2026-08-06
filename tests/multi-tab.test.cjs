@@ -68,6 +68,7 @@ const panelText = makeEl('search-panel-text');
 const panelAnalyze = makeEl('analyze-panel');
 const panelAssistant = makeEl('assistant-panel');
 const panelRecommend = makeEl('recommend-panel');
+const panelCenter = makeEl('center-panel');
 // 查询模式全局状态桩（主程序里定义于更后面，这里按测试需要补一个）
 const guide = { step: 0, answers: {}, steps: [] };
 function renderGuide() {}

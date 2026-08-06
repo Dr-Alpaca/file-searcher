@@ -34,6 +34,10 @@
           <span class="sidebar-icon">💡</span>
           <span class="sidebar-label">建议模式</span>
         </button>
+        <button class="sidebar-item" data-target="center-panel" title="结果中心">
+          <span class="sidebar-icon">📚</span>
+          <span class="sidebar-label">结果中心</span>
+        </button>
         <div class="sidebar-divider"></div>
         <button class="sidebar-item" data-target="search-panel-text" title="文本搜索">
           <span class="sidebar-icon">📄</span>
@@ -233,6 +237,19 @@
           </div>
         </div>
         <div id="rec-result" class="ana-result"></div>
+      </div>
+    </section>
+
+    <!-- ============== 结果中心（各模式结果自动汇总，可合并导出多表 Excel） ============== -->
+    <section id="center-panel" class="search-panel" style="display:none;">
+      <div class="batch-section">
+        <div class="batch-header">📚 结果中心 — 查询 / 分析 / 建议 / 智能 / 文本 模式的结果自动汇总到这里；勾选多个可合并导出到同一个 Excel（每个结果一个工作表）</div>
+        <div class="center-toolbar">
+          <button id="center-select-all" class="btn btn-small">☑ 全选 / 取消</button>
+          <button id="center-clear" class="btn btn-small">🗑 清空列表</button>
+          <button id="center-export" class="btn btn-primary">📥 导出选中到 Excel（多表）</button>
+        </div>
+        <div id="center-list" class="ana-result"></div>
       </div>
     </section>
 
