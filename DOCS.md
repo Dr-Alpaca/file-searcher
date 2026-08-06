@@ -1170,6 +1170,23 @@ Excel 面板「添加目录」旁加「🗑 清空索引」按钮，调用 `clea
 
 ---
 
+
+## 四、财务分析框架补充（2026-08-07 二次联网：帆软九数云医药分析框架）
+
+### 1. 医疗机构财务分析五大维度（分析时按这五层递进）
+- **收入结构**：门诊 vs 住院收入占比？医保 vs 自费？是否依赖特定支付方（医保拨付周期长→现金流压力）？创收主力是诊疗服务/手术/药品/高值耗材？
+- **成本分析**：人工成本、药耗成本、运营成本占比？人效产出（人均接诊量、人均创收）？
+- **盈利能力**：毛利率、净利率、EBITDA 是否稳定？与同行/区域医院对比看盈利结构问题。
+- **现金流与偿债**：医院常"利润好、现金流紧"——应收账款（医保、商保支付周期）是否过长是关键。
+- **资产结构**：设备投入 vs 周转；医疗设备折旧是否吃掉账面利润。
+
+### 2. 财务分析的实用技巧（可移植到软件的建议模式）
+- **对比分析**：同类医院横向对比 + 自身近 3~5 年关键指标纵向趋势——"趋势分析"比单点绝对值更能发现问题。
+- **业务数据 × 财务数据交叉验证**：净利大涨但人均接诊量没变 → 怀疑靠药品加成/挂号费上涨等外部驱动；
+  收入下降要先拆"量"（人次/床日）与"价"（次均单价）两个因子——这正是相关性/趋势分析要回答的"归因"。
+- **可视化优先**：趋势图一眼看出异常（净利润 vs 现金流背离），软件结果中心可借鉴"图+表+结论"三段式。
+
+---
 # 附录B：AI 落地路线调研（2026-08-06，GitHub 成熟项目）
 
 > 调研目标：为软件引入"能处理人类问题、能自我训练"的智能层。以下项目均可本地部署，无云依赖。
@@ -1529,3 +1546,20 @@ Excel 面板「添加目录」旁加「🗑 清空索引」按钮，调用 `clea
   - `training/export_gguf.ps1`：训练完后 合并 LoRA → 转 GGUF → 复制到 `%LOCALAPPDATA%\com.filesearcher.app\knowledge\llm\`，软件重启即换上新模型。
 - **踩坑预登记**：LLaMA-Factory 版本迭代快，`examples/` 里 yaml 文件名随版本变（qwen2_5 → qwen3），开训前先
   `llamafactory-cli version` 对照官方 examples；DPO 语料必须同题正反对成对，否则训练器报数据错误。
+
+#### 九、Windows 实操细节补充（2026-08-07 三次联网：LlamaFactory QLoRA SFT 实操指南）
+- **真实机器已跑通**：Windows 11 + RTX 5060 Ti 16GB + Qwen2.5-0.5B-Instruct，QLoRA 4bit NF4 + 双量化
+  （`quantization_type: nf4` + `double_quantization: true`），可训练参数 8.8M/1.75%，峰值显存约 7.2GB——
+  说明 **1.5B 模型在 16GB 消费级显卡上 QLoRA 完全可行**（1.5B 预计 ~10GB 量级）。
+- **LoRA 超参**：`lora_rank: 16 / lora_alpha: 32（α≈2r）/ lora_dropout: 0.05 / lora_target: all / use_rslora: true`；
+  我们脚手架 rank 8/alpha 16 是"语料少"的保守档，语料上 5k+ 后按上面这套升级。
+- **数据量共识**：50 条 × 3 epoch 只能验证"训练链路跑通"，不能验证"学到知识"（未见过的 prompt 会严重退化）；
+  **真实效果提升要 5k~50k 条高质量数据 × 1~2 epoch**，并加 `val_size: 0.1` 做 eval + early stopping。
+- **合并与推理速度**：LoRA 不合并时每层 forward 多做两次低秩 matmul，推理慢约 5 倍；用
+  `llamafactory-cli export --model_name_or_path <base> --adapter_name_or_path <lora> --template qwen --export_dir <merged> --export_size 2` 合并回 base 后速度恢复。
+- **常见报错预登记**：
+  - Python 3.13+ / datasets 4.x：`Pickler._batch_setitems() takes 2 positional arguments but 3 were given`（pickle 签名变更），需 monkey patch 或降级 Python 3.11/3.12。
+  - `DISABLE_VERSION_CHECK=1` 可跳过 LlamaFactory 过严的依赖版本检查。
+  - 显存 OOM：降 batch 到 2/1 + `gradient_checkpointing: true` + `paged_optimizers: paged_adamw_8bit`。
+  - 老版 transformers 不认识 Qwen2.5 新字段：升级 transformers ≥ 5.6。
+- **结论**：训练脚手架参数表保持合理，但要在 README 里明确"最小有效数据量 5k 条"，避免用户拿几十条训完说没效果。

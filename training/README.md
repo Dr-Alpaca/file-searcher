@@ -49,3 +49,8 @@
   想要 Q4_K_M 可再用 llama.cpp 的 `llama-quantize.exe` 转一次（见 export_gguf.ps1 注释）。
 - **替换模型前先停软件**：`knowledge\llm\` 下的 GGUF 被运行时占用，替换前先关掉 file-searcher 进程；旧文件改名备份以便回滚。
 - **训练数据隐私**：语料只含问题与答案文本（无文件路径/患者名），训练/导出均在本地或自选云环境进行。
+- **50 条只能验证链路，不能验证效果**：小样本 × 3 epoch 只能证明「训练→保存→加载→推理」链路通了；真实效果要 5k~50k 条高质量语料 × 1~2 epoch，并加 val_size 做 eval + early stopping。
+- **Python 3.13+ 踩坑**：datasets 4.x 与新版 pickle 签名不兼容会报 `Pickler._batch_setitems() takes 2 positional arguments but 3 were given`，建议直接用 Python 3.11/3.12 装 LLaMA-Factory，省去 monkey patch。
+- **版本检查太严**：装完跑 train 报依赖 version mismatch，先设 `$env:DISABLE_VERSION_CHECK="1"`。
+- **LoRA 推理慢 5 倍是正常的**：adapter 未合并时每层多两次低秩 matmul；`llamafactory-cli export` 合并回 base 后速度恢复，export_gguf.ps1 第一步就是合并。
+- **显存 OOM**：batch 降到 2/1 + `gradient_checkpointing: true` + `paged_optimizers: paged_adamw_8bit`。
