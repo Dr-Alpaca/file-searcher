@@ -595,7 +595,7 @@ function removeTabAfterDetach(tabId) {
   tabs.splice(idx, 1);
   if (activeTabId === tabId) {
     if (tabs.length) focusTab(tabs[Math.min(idx, tabs.length - 1)].id);
-    else createTab('guide');   // 主窗口不留空：自动补一个默认标签
+    else createTab('template');   // 主窗口不留空：自动补一个默认标签(智慧入口)
   } else {
     renderTabs();
   }
@@ -874,10 +874,14 @@ function focusTab(tabId) {
   renderTabs();
 }
 
-/** 渲染"新建标签"下拉菜单：列出所有功能页（已开的可再开一个） */
+/** 渲染"新建标签"下拉菜单。
+ * 智慧入口改造后，入口只剩 模板模式(智慧入口) + 结果中心；
+ * 其它模式(查询/分析/建议/文本等)不再直接列入口，但功能保留——
+ * 从模板模式卡片进入引导后会在后台生成对应模式的标签页。 */
+const ENTRANCE_MODES = ['template', 'center'];
 function renderTabMenu() {
   tabMenuEl.innerHTML = '';
-  for (const mode of Object.keys(MODE_META)) {
+  for (const mode of ENTRANCE_MODES) {
     const meta = MODE_META[mode];
     const opened = tabs.filter(t => t.mode === mode).length;
     const item = document.createElement('button');
@@ -917,6 +921,15 @@ function captureTabState(tab) {
   } else if (tab.mode === 'analyze') {
     // 分析模式同样是问答式：状态全在 analyzeGuide 对象里
     s.analyze = { step: analyzeGuide.step, answers: JSON.parse(JSON.stringify(analyzeGuide.answers || {})) };
+  } else if (tab.mode === 'template' && typeof templateWizard !== 'undefined') {
+    // 模板模式（智慧入口）：存档 当前功能/视图/引导步骤与答案，切换标签不丢
+    s.controls = capturePanelControls(MODE_META[tab.mode].panel);
+    s.template = {
+      featureId: templateCurrentFeature,
+      view: templateView,
+      step: templateWizard.step,
+      answers: JSON.parse(JSON.stringify(templateWizard.answers || {})),
+    };
   } else {
     s.controls = capturePanelControls(MODE_META[tab.mode].panel);
     s.results = captureBoxes(tab.mode);
@@ -1025,9 +1038,25 @@ function restoreTabState(tab) {
     return;
   }
   const panel = MODE_META[tab.mode].panel;
+  if (tab.mode === 'template' && typeof templateWizard !== 'undefined') {
+    // 恢复智慧入口状态：新标签回到功能列表；旧标签回到离开时的引导/编辑器
+    if (s.template) {
+      templateCurrentFeature = s.template.featureId || null;
+      templateView = s.template.view || 'list';
+      templateWizard.step = s.template.step || 0;
+      templateWizard.answers = s.template.answers || {};
+    } else {
+      templateCurrentFeature = null;
+      templateView = 'list';
+      templateWizard.step = 0;
+      templateWizard.answers = {};
+    }
+  }
   restorePanelControls(panel, s.controls);
-  if (tab.mode === 'template' && typeof renderTemplateCards === 'function') {
-    renderTemplateCards();   // 模板文字恢复后同步刷新下方字段卡片
+  if (tab.mode === 'template') {
+    // 优先用智慧入口视图刷新；测试环境没有该函数时退化为字段卡片
+    if (typeof renderTemplateView === 'function') renderTemplateView();
+    else if (typeof renderTemplateCards === 'function') renderTemplateCards();
   }
   // 该标签在后台完成过操作：逐个重放（会重建盒子并重新绑定事件）
   let written = [];
@@ -1106,15 +1135,12 @@ function switchMode(mode) {
   } else if (mode === 'recommend') {
     statusText.textContent = '建议模式 - 输入想提升的指标，软件综合分析数据并给出提升建议';
   } else if (mode === 'template') {
-    statusText.textContent = '模板模式 - 每个功能一个模板窗口，填好后后台生成标签页自动执行';
-    if (templateCurrentFeature) {
-      document.getElementById('tpl-feature-list').style.display = 'none';
-      document.getElementById('tpl-editor').style.display = 'block';
-      renderTemplateCards();
-    } else {
-      document.getElementById('tpl-editor').style.display = 'none';
+    statusText.textContent = '智慧入口 - 选一个功能，按引导步骤填写，后台自动执行';
+    // 统一刷新三态视图（list / wizard / editor）
+    if (typeof renderTemplateView === 'function') renderTemplateView();
+    else {
       document.getElementById('tpl-feature-list').style.display = 'block';
-      renderTemplateFeatureList();
+      document.getElementById('tpl-editor').style.display = 'none';
     }
   } else if (mode === 'center') {
     statusText.textContent = '结果中心 - 各模式结果自动汇总，可勾选合并导出到同一个 Excel';
@@ -2619,7 +2645,9 @@ function renderTemplateFeatureList() {
   });
 }
 
-/** 进入某个功能的模板编辑窗口 */
+/** 进入某个功能：默认打开「逐步引导」界面（智慧入口），
+ *  没有引导定义的功能退回旧版模板文字编辑器。
+ *  模板文字草稿(templateDrafts)与引导草稿(templateWizardDrafts)各自独立保存。 */
 function openTemplateFeature(id) {
   const f = TEMPLATE_FEATURES.find(x => x.id === id);
   if (!f) return;
@@ -2627,17 +2655,36 @@ function openTemplateFeature(id) {
   document.getElementById('tpl-title').textContent = f.icon + ' ' + f.name + ' — ' + f.desc;
   const ta = document.getElementById('tpl-input');
   ta.value = templateDrafts[id] !== undefined ? templateDrafts[id] : f.skeleton;
-  document.getElementById('tpl-feature-list').style.display = 'none';
-  document.getElementById('tpl-editor').style.display = 'block';
-  renderTemplateCards();
+  if (TEMPLATE_GUIDES[id]) {
+    // 进入引导界面：恢复该功能的引导草稿（没有则从头开始，预填步骤默认值）
+    templateView = 'wizard';
+    templateWizard.featureId = id;
+    templateWizard.step = 0;
+    templateWizard.answers = templateWizardDrafts[id] ? JSON.parse(JSON.stringify(templateWizardDrafts[id])) : {};
+    for (const st of TEMPLATE_GUIDES[id].steps) {
+      if (st.default !== undefined && templateWizard.answers[st.key] === undefined) templateWizard.answers[st.key] = st.default;
+    }
+  } else {
+    templateView = 'editor';
+  }
+  renderTemplateView();
 }
 
-/** 返回功能列表（保存当前草稿） */
+/** 返回功能列表（分别保存 模板文字草稿 + 引导草稿） */
 function backTemplateFeatureList() {
   const ta = document.getElementById('tpl-input');
-  if (templateCurrentFeature) templateDrafts[templateCurrentFeature] = ta.value;
+  if (templateCurrentFeature) {
+    templateDrafts[templateCurrentFeature] = ta.value;
+    if (TEMPLATE_GUIDES[templateCurrentFeature]) {
+      templateWizardDrafts[templateCurrentFeature] = JSON.parse(JSON.stringify(templateWizard.answers || {}));
+    }
+  }
   templateCurrentFeature = null;
+  templateView = 'list';
+  templateWizard.step = 0;
+  templateWizard.featureId = null;
   document.getElementById('tpl-editor').style.display = 'none';
+  document.getElementById('tpl-wizard').style.display = 'none';
   document.getElementById('tpl-feature-list').style.display = 'block';
   renderTemplateFeatureList();
 }
@@ -3015,6 +3062,348 @@ async function runBackgroundTemplateTab(tab, parsed) {
     else tab.state.pending = [{ render: renderErr }];
   }
 }
+
+
+// ============================================================
+// 智慧入口引导界面（v2.11）：模板模式功能卡片 → 逐步引导
+// 每个功能在 TEMPLATE_GUIDES 里定义一串引导步骤；收集完答案后
+// 构造与 parseTemplateText 相同结构的 parsed 对象，复用
+// runBackgroundTemplateTab 在后台生成标签页自动执行（不跳转）。
+// 视图三态：list(功能列表) / wizard(引导，默认) / editor(旧版模板文字)
+// ============================================================
+
+/** 引导答案 → 数字（搜索深度等；填错/留空时用默认值） */
+function wizNum(v, dft) {
+  const n = parseInt(v, 10);
+  return isNaN(n) ? dft : n;
+}
+
+/** 模板面板当前视图：list=功能列表 / wizard=逐步引导 / editor=模板文字 */
+let templateView = 'list';
+/** 引导界面状态（当前功能、步骤、答案） */
+const templateWizard = { featureId: null, step: 0, answers: {} };
+/** 每个功能的引导草稿（返回列表再进入时保留已填内容） */
+const templateWizardDrafts = {};
+
+/**
+ * 每个功能的引导步骤定义。
+ * 步骤类型：dir=目录/文件输入 / number=数字 / text=单行文字 /
+ *          filter=筛选字段+筛选值(两个输入并排) / choice=选项 / confirm=确认页
+ * required: false 表示可选（默认必填）。
+ * build(answers) 生成 runBackgroundTemplateTab 需要的 parsed.answers 字段。
+ */
+const TEMPLATE_GUIDES = {
+  corr: {
+    mode: 'analyze', goal: 'corr', icon: '📈', title: '相关性分析',
+    desc: '看两个数值列有没有关系（如 营业额 ↔ 门诊人次）',
+    steps: [
+      { key: 'searchDir', label: '数据目录/文件', title: '数据在哪里？', desc: '选择或输入 Excel 文件夹 / 单个文件（如 D:\\医院数据\\2026年 或 xxx.xlsx）', type: 'dir' },
+      { key: 'searchDepth', label: '搜索深度', title: '搜索深度', desc: '0=不限，1=只搜根目录，2=再进一层…（文件越多建议先试 1）', type: 'number', default: '1' },
+      { key: 'corrA', label: '列 A', title: '比较：列 A', desc: '输入第一个数值列的名字', type: 'text', placeholder: '如：营业额 / 门诊收入' },
+      { key: 'corrB', label: '列 B', title: '比较：列 B', desc: '输入第二个数值列的名字', type: 'text', placeholder: '如：门诊人次' },
+      { key: 'confirm', title: '确认并后台运行', desc: '确认无误后点「后台运行」，软件会在新标签页执行，不打断当前页面', type: 'confirm' },
+    ],
+    build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 1), corrA: (a.corrA || '').trim(), corrB: (a.corrB || '').trim() }; },
+  },
+  corrTarget: {
+    mode: 'analyze', goal: 'corrTarget', icon: '🎯', title: '找相关字段',
+    desc: '给定一个指标，找出和它最相关的字段',
+    steps: [
+      { key: 'searchDir', label: '数据目录/文件', title: '数据在哪里？', desc: '选择或输入 Excel 文件夹 / 单个文件', type: 'dir' },
+      { key: 'searchDepth', label: '搜索深度', title: '搜索深度', desc: '0=不限，1=只搜根目录，2=再进一层…', type: 'number', default: '1' },
+      { key: 'corrTarget', label: '目标列', title: '目标指标是哪一列？', desc: '输入你想找相关字段的指标列名', type: 'text', placeholder: '如：营业额' },
+      { key: 'confirm', title: '确认并后台运行', desc: '确认无误后点「后台运行」', type: 'confirm' },
+    ],
+    build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 1), corrTarget: (a.corrTarget || '').trim() }; },
+  },
+  category: {
+    mode: 'analyze', goal: 'category', icon: '🧮', title: '快速分类统计',
+    desc: '按字段分组统计数量 / 占比 / 金额',
+    steps: [
+      { key: 'searchDir', label: '数据目录/文件', title: '数据在哪里？', desc: '选择或输入 Excel 文件夹 / 单个文件', type: 'dir' },
+      { key: 'searchDepth', label: '搜索深度', title: '搜索深度', desc: '0=不限，1=只搜根目录，2=再进一层…', type: 'number', default: '1' },
+      { key: 'filter', title: '筛选（可选）', desc: '只统计满足条件的行，如 医生=张三；不填则统计全部', type: 'filter' },
+      { key: 'categoryField', label: '分类字段', title: '按哪个字段分类？', desc: '输入要分组的字段名', type: 'text', placeholder: '如：病人类别 / 科室 / 收费项目' },
+      { key: 'categoryFields', label: '多字段透视（可选）', title: '需要按多个字段组合分类吗？（可选）', desc: '填了则按多个字段的组合分组，如 科室；病人类别 → 内科·医保', type: 'text', required: false, placeholder: '如：科室；病人类别（可留空）' },
+      { key: 'sumFields', label: '求和字段（可选）', title: '需要同时求和金额吗？（可选）', desc: '对匹配行按这些数值字段求和，逗号分隔', type: 'text', required: false, placeholder: '如：金额,押金（可留空）' },
+      { key: 'confirm', title: '确认并后台运行', desc: '确认无误后点「后台运行」', type: 'confirm' },
+    ],
+    build(a) {
+      return {
+        searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 1),
+        filterField: (a.filterField || '').trim(), filterValue: (a.filterValue || '').trim(),
+        categoryField: (a.categoryField || '').trim(), categoryFields: (a.categoryFields || '').trim(),
+        sumFields: (a.sumFields || '').trim(),
+      };
+    },
+  },
+  trend: {
+    mode: 'analyze', goal: 'trend', icon: '📊', title: '趋势分析',
+    desc: '看金额 / 数量随时间（月份）变化',
+    steps: [
+      { key: 'searchDir', label: '数据目录/文件', title: '数据在哪里？', desc: '选择或输入 Excel 文件夹 / 单个文件', type: 'dir' },
+      { key: 'searchDepth', label: '搜索深度', title: '搜索深度', desc: '0=不限，1=只搜根目录，2=再进一层…', type: 'number', default: '1' },
+      { key: 'trendField', label: '数值列', title: '看哪个数值列的趋势？', desc: '输入要统计的数值字段名（时间从文件名/表名推断）', type: 'text', placeholder: '如：金额 / 门诊收入 / 检查人次' },
+      { key: 'confirm', title: '确认并后台运行', desc: '确认无误后点「后台运行」', type: 'confirm' },
+    ],
+    build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 1), trendField: (a.trendField || '').trim() }; },
+  },
+  recommend: {
+    mode: 'recommend', goal: 'recommend', icon: '💡', title: '建议模式',
+    desc: '告诉软件想提升的指标，给出提升建议',
+    steps: [
+      { key: 'searchDir', label: '数据目录/文件', title: '数据在哪里？', desc: '选择或输入 Excel 文件夹 / 单个文件', type: 'dir' },
+      { key: 'searchDepth', label: '搜索深度', title: '搜索深度', desc: '建议填 0=不限，分析整个目录', type: 'number', default: '0' },
+      { key: 'target', label: '指标', title: '想提升哪个指标？', desc: '输入你想提升的数值列名', type: 'text', placeholder: '如：营业额' },
+      { key: 'confirm', title: '确认并后台运行', desc: '确认无误后点「后台运行」', type: 'confirm' },
+    ],
+    build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 0), target: (a.target || '').trim() }; },
+  },
+  presence: {
+    mode: 'guide', goal: 'presence', icon: '✅', title: '判断是否出现',
+    desc: '名单里的人 / 号是否在这些 Excel 里出现',
+    steps: [
+      { key: 'searchDir', label: '数据目录/文件', title: '数据在哪里？', desc: '选择或输入 Excel 文件夹 / 单个文件', type: 'dir' },
+      { key: 'searchDepth', label: '搜索深度', title: '搜索深度', desc: '0=不限，1=只搜根目录，2=再进一层…', type: 'number', default: '1' },
+      { key: 'keywords', label: '关键字', title: '要判断哪些关键字？', desc: '多个用分号分隔，逐一判断是否出现', type: 'text', placeholder: '如：张三；住院号12345' },
+      { key: 'confirm', title: '确认并后台运行', desc: '确认无误后点「后台运行」', type: 'confirm' },
+    ],
+    build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 1), keywords: (a.keywords || '').trim() }; },
+  },
+  count: {
+    mode: 'guide', goal: 'count', icon: '🔢', title: '统计出现次数',
+    desc: '每个关键字在这些 Excel 里出现多少行',
+    steps: [
+      { key: 'searchDir', label: '数据目录/文件', title: '数据在哪里？', desc: '选择或输入 Excel 文件夹 / 单个文件', type: 'dir' },
+      { key: 'searchDepth', label: '搜索深度', title: '搜索深度', desc: '0=不限，1=只搜根目录，2=再进一层…', type: 'number', default: '1' },
+      { key: 'keywords', label: '关键字', title: '要统计哪些关键字？', desc: '多个用分号分隔，逐一统计出现行数', type: 'text', placeholder: '如：张三；李四' },
+      { key: 'confirm', title: '确认并后台运行', desc: '确认无误后点「后台运行」', type: 'confirm' },
+    ],
+    build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 1), keywords: (a.keywords || '').trim() }; },
+  },
+  aggregate: {
+    mode: 'guide', goal: 'aggregate', icon: '📊', title: '聚合统计',
+    desc: '对匹配行求和 / 合计 / 去重',
+    steps: [
+      { key: 'searchDir', label: '数据目录/文件', title: '数据在哪里？', desc: '选择或输入 Excel 文件夹 / 单个文件', type: 'dir' },
+      { key: 'searchDepth', label: '搜索深度', title: '搜索深度', desc: '0=不限，1=只搜根目录，2=再进一层…', type: 'number', default: '1' },
+      { key: 'keywords', label: '关键字', title: '按哪些关键字聚合？', desc: '多个用分号分隔，每个关键字一组统计', type: 'text', placeholder: '如：内科；外科' },
+      { key: 'sumFields', label: '求和字段（可选）', title: '需要求和金额吗？（可选）', desc: '对匹配行按这些数值字段求和，逗号分隔', type: 'text', required: false, placeholder: '如：金额（可留空）' },
+      { key: 'confirm', title: '确认并后台运行', desc: '确认无误后点「后台运行」', type: 'confirm' },
+    ],
+    build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 1), keywords: (a.keywords || '').trim(), sumFields: (a.sumFields || '').trim() }; },
+  },
+  search: {
+    mode: 'guide', goal: 'search', icon: '📄', title: '普通搜索',
+    desc: '查看匹配的每一条明细记录',
+    steps: [
+      { key: 'searchDir', label: '数据目录/文件', title: '数据在哪里？', desc: '选择或输入 Excel 文件夹 / 单个文件', type: 'dir' },
+      { key: 'searchDepth', label: '搜索深度', title: '搜索深度', desc: '0=不限，1=只搜根目录，2=再进一层…', type: 'number', default: '1' },
+      { key: 'keywords', label: '关键字', title: '搜索什么关键字？', desc: '多个用分号分隔，分别搜索', type: 'text', placeholder: '如：张三' },
+      { key: 'confirm', title: '确认并后台运行', desc: '确认无误后点「后台运行」', type: 'confirm' },
+    ],
+    build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 1), keywords: (a.keywords || '').trim() }; },
+  },
+  text: {
+    mode: 'text', goal: 'text', icon: '🔍', title: '文本搜索',
+    desc: '在 txt / md / 代码等文本文件里搜文字',
+    steps: [
+      { key: 'searchDir', label: '数据目录', title: '在哪里搜索？', desc: '选择或输入文本文件所在的目录', type: 'dir' },
+      { key: 'searchDepth', label: '搜索深度', title: '搜索深度', desc: '0=不限，3=进入 3 层子目录…', type: 'number', default: '3' },
+      { key: 'keywords', label: '关键字', title: '搜索什么文字？', desc: '输入要搜索的关键字', type: 'text', placeholder: '如：检查报告' },
+      { key: 'confirm', title: '确认并后台运行', desc: '确认无误后点「后台运行」', type: 'confirm' },
+    ],
+    build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 3), keywords: (a.keywords || '').trim() }; },
+  },
+};
+
+/** 按 当前功能+视图 刷新模板面板（list / wizard / editor） */
+function renderTemplateView() {
+  const list = document.getElementById('tpl-feature-list');
+  const wiz = document.getElementById('tpl-wizard');
+  const ed = document.getElementById('tpl-editor');
+  if (!templateCurrentFeature) {
+    list.style.display = 'block'; wiz.style.display = 'none'; ed.style.display = 'none';
+    renderTemplateFeatureList();
+  } else if (templateView === 'editor') {
+    list.style.display = 'none'; wiz.style.display = 'none'; ed.style.display = 'block';
+    renderTemplateCards();
+  } else {
+    list.style.display = 'none'; wiz.style.display = 'block'; ed.style.display = 'none';
+    renderTemplateWizard();
+  }
+}
+
+/** 确认页摘要：逐行列出已填写的字段 */
+function buildWizardSummary(g, a) {
+  const rows = [];
+  for (const st of g.steps) {
+    if (st.type === 'confirm') continue;
+    if (st.type === 'filter') {
+      const f = (a.filterField || '').trim(), v = (a.filterValue || '').trim();
+      if (f || v) rows.push('<strong>筛选：</strong>' + escapeHtml(f + (f && v ? ' = ' : '') + v));
+      continue;
+    }
+    const v = a[st.key];
+    if (v === undefined || v === null || String(v).trim() === '') continue;
+    rows.push('<strong>' + escapeHtml(st.label || st.title) + '：</strong>' + escapeHtml(String(v)));
+  }
+  return rows.length ? rows.join('<br>') : '还没有填写任何内容';
+}
+
+/** 渲染当前引导步骤 */
+function renderTemplateWizard() {
+  const g = TEMPLATE_GUIDES[templateCurrentFeature];
+  const wrap = document.getElementById('tpl-wizard');
+  if (!g || !wrap) return;
+  const s = g.steps[templateWizard.step];
+  if (!s) return;
+  const a = templateWizard.answers;
+
+  // 顶部标题
+  const titleEl = document.getElementById('tpl-wizard-title');
+  if (titleEl) titleEl.textContent = g.icon + ' ' + g.title + ' — ' + g.desc;
+
+  // 进度条（复用查询模式的 guide-dot 样式）
+  const progress = document.getElementById('tpl-wizard-progress');
+  if (progress) {
+    progress.innerHTML = g.steps.map((st, i) => {
+      const cur = i < templateWizard.step ? 'done' : i === templateWizard.step ? 'active' : '';
+      const line = i < g.steps.length - 1 ? '<div class="guide-step-line' + (i < templateWizard.step ? ' done' : '') + '"></div>' : '';
+      return '<div class="guide-dot ' + cur + '" title="' + escapeHtml(st.title) + '">' + (i + 1) + '</div>' + line;
+    }).join('');
+  }
+
+  // 步骤内容
+  const content = document.getElementById('tpl-wizard-content');
+  let html = '<div class="guide-card"><h4>' + escapeHtml(s.title) + '</h4><p>' + escapeHtml(s.desc || '') + '</p>';
+  if (s.type === 'choice') {
+    html += '<div class="guide-options">';
+    for (const o of (s.options || [])) {
+      const sel = a[s.key] === o.value ? ' selected' : '';
+      html += '<div class="guide-option' + sel + '" data-value="' + escapeHtml(o.value) + '">' + escapeHtml(o.label) +
+        '<br><small style="font-weight:400;font-size:18px;color:var(--text-muted);">' + escapeHtml(o.desc || '') + '</small></div>';
+    }
+    html += '</div>';
+  } else if (s.type === 'dir') {
+    html += '<div class="guide-row">' +
+      '<input type="text" id="tpl-wiz-dir" placeholder="选择或输入 Excel 目录 / 文件路径..." value="' + escapeHtml(a.searchDir || '') + '" />' +
+      '<button class="btn btn-small" id="tpl-wiz-browse-dir">📁 浏览目录</button>' +
+      '<button class="btn btn-small" id="tpl-wiz-browse-file">📄 选择文件</button></div>';
+  } else if (s.type === 'number') {
+    html += '<input type="number" id="tpl-wiz-' + s.key + '" value="' + escapeHtml(String(a[s.key] !== undefined ? a[s.key] : (s.default || '1'))) + '" min="0" max="20" style="width:160px;" />';
+  } else if (s.type === 'text') {
+    html += '<input type="text" id="tpl-wiz-' + s.key + '" placeholder="' + escapeHtml(s.placeholder || '') + '" value="' + escapeHtml(a[s.key] || '') + '" />';
+  } else if (s.type === 'filter') {
+    html += '<div class="guide-row">' +
+      '<input type="text" id="tpl-wiz-filter-field" placeholder="筛选字段，如：医生（可留空）" value="' + escapeHtml(a.filterField || '') + '" />' +
+      '<input type="text" id="tpl-wiz-filter-value" placeholder="筛选值，如：张三（可留空）" value="' + escapeHtml(a.filterValue || '') + '" /></div>';
+  } else if (s.type === 'confirm') {
+    html += '<div class="guide-summary">' + buildWizardSummary(g, a) + '</div>';
+    html += '<div style="margin-top:10px;font-size:19px;color:var(--text-muted);">点击「🚀 后台运行」后，软件会在新标签页执行，完成后可到结果中心查看汇总。</div>';
+  }
+  html += '</div>';
+  content.innerHTML = html;
+
+  // ---- 绑定当前步骤的输入 / 选项事件 ----
+  if (s.type === 'choice') {
+    content.querySelectorAll('.guide-option').forEach(el => {
+      el.addEventListener('click', () => { a[s.key] = el.dataset.value; renderTemplateWizard(); });
+    });
+  } else if (s.type === 'dir') {
+    const dirInput = document.getElementById('tpl-wiz-dir');
+    if (dirInput) dirInput.addEventListener('input', () => { a.searchDir = dirInput.value; });
+    const btnDir = document.getElementById('tpl-wiz-browse-dir');
+    if (btnDir) btnDir.addEventListener('click', async () => {
+      const selected = await invoke('plugin:dialog|open', { options: { directory: true, title: '选择数据目录' } });
+      if (selected) { a.searchDir = selected; renderTemplateWizard(); }
+    });
+    const btnFile = document.getElementById('tpl-wiz-browse-file');
+    if (btnFile) btnFile.addEventListener('click', async () => {
+      const selected = await invoke('plugin:dialog|open', { options: { title: '选择 Excel 文件' } });
+      if (selected) { a.searchDir = selected; renderTemplateWizard(); }
+    });
+  } else if (s.type === 'number' || s.type === 'text') {
+    const el = document.getElementById('tpl-wiz-' + s.key);
+    if (el) el.addEventListener('input', () => { a[s.key] = el.value; });
+  } else if (s.type === 'filter') {
+    const f = document.getElementById('tpl-wiz-filter-field');
+    const v = document.getElementById('tpl-wiz-filter-value');
+    if (f) f.addEventListener('input', () => { a.filterField = f.value; });
+    if (v) v.addEventListener('input', () => { a.filterValue = v.value; });
+  }
+
+  // ---- 导航按钮状态 ----
+  const prevBtn = document.getElementById('tpl-wizard-prev');
+  const nextBtn = document.getElementById('tpl-wizard-next');
+  const resetBtn = document.getElementById('tpl-wizard-reset');
+  if (prevBtn) prevBtn.style.visibility = templateWizard.step > 0 ? 'visible' : 'hidden';
+  if (nextBtn) nextBtn.textContent = (s.type === 'confirm' || templateWizard.step >= g.steps.length - 1) ? '🚀 后台运行' : '下一步 ➡';
+  if (resetBtn) resetBtn.style.visibility = (templateWizard.step > 0 || Object.keys(a).length > 0) ? 'visible' : 'hidden';
+}
+
+function templateWizardPrev() {
+  if (templateWizard.step > 0) { templateWizard.step--; renderTemplateWizard(); }
+}
+
+function templateWizardReset() {
+  const g = TEMPLATE_GUIDES[templateCurrentFeature];
+  templateWizard.step = 0;
+  templateWizard.answers = {};
+  if (g) for (const st of g.steps) {
+    if (st.default !== undefined) templateWizard.answers[st.key] = st.default;
+  }
+  renderTemplateWizard();
+}
+
+function templateWizardNext() {
+  const g = TEMPLATE_GUIDES[templateCurrentFeature];
+  if (!g) return;
+  const s = g.steps[templateWizard.step];
+  const a = templateWizard.answers;
+  const missing = (key) => !String(a[key] || '').trim();
+  if (s.type === 'dir' && missing('searchDir')) { statusText.textContent = '⚠️ 请先填写数据目录或文件'; return; }
+  if (s.type === 'text' && s.required !== false && missing(s.key)) { statusText.textContent = '⚠️ 请填写：' + s.title; return; }
+  if (s.type === 'number') {
+    const n = parseInt(a[s.key], 10);
+    if (isNaN(n) || n < 0) { statusText.textContent = '⚠️ 深度请填 0~20 的数字（0=不限）'; return; }
+  }
+  if (s.type === 'confirm' || templateWizard.step >= g.steps.length - 1) { runTemplateWizard(); return; }
+  templateWizard.step++;
+  renderTemplateWizard();
+}
+
+/** 引导界面收集完毕 → 构造 parsed → 后台生成标签页执行（不跳转） */
+async function runTemplateWizard() {
+  const g = TEMPLATE_GUIDES[templateCurrentFeature];
+  if (!g) return;
+  // 保存本次引导草稿，返回列表再进入时保留
+  templateWizardDrafts[templateCurrentFeature] = JSON.parse(JSON.stringify(templateWizard.answers || {}));
+  const parsed = { mode: g.mode, goal: g.goal, answers: g.build(templateWizard.answers) };
+  const tab = createTab(parsed.mode, { background: true });
+  if (!tab) { statusText.textContent = '⚠️ 创建后台标签失败'; return; }
+  statusText.textContent = '⚡ 正在后台生成「' + MODE_META[parsed.mode].name + '」标签页并执行...';
+  try {
+    await runBackgroundTemplateTab(tab, parsed);
+    statusText.textContent = '✅ 已在后台生成「' + MODE_META[parsed.mode].name + '」标签页并执行完成，切过去即可查看';
+  } catch (e) {
+    statusText.textContent = '❌ 后台执行失败: ' + e;
+  }
+}
+
+// 引导界面静态按钮（HTML 里固定存在，只需绑定一次）
+const tplWizBack = document.getElementById('tpl-wizard-back');
+if (tplWizBack) tplWizBack.addEventListener('click', backTemplateFeatureList);
+const tplWizPrev = document.getElementById('tpl-wizard-prev');
+if (tplWizPrev) tplWizPrev.addEventListener('click', templateWizardPrev);
+const tplWizNext = document.getElementById('tpl-wizard-next');
+if (tplWizNext) tplWizNext.addEventListener('click', templateWizardNext);
+const tplWizReset = document.getElementById('tpl-wizard-reset');
+if (tplWizReset) tplWizReset.addEventListener('click', templateWizardReset);
+const tplWizToEditor = document.getElementById('tpl-wizard-to-editor');
+if (tplWizToEditor) tplWizToEditor.addEventListener('click', () => { templateView = 'editor'; renderTemplateView(); });
+const tplEdToWizard = document.getElementById('tpl-editor-to-wizard');
+if (tplEdToWizard) tplEdToWizard.addEventListener('click', () => { templateView = 'wizard'; renderTemplateWizard(); });
 
 // ============================================================
 // 第五部分：文本搜索（原有功能）
@@ -4428,8 +4817,8 @@ document.getElementById('guide-reset').addEventListener('click', () => {
   if (confirm('确定要清空所有已填条件，重新开始吗？')) guide.reset();
 });
 
-// 启动时默认打开「查询模式」标签
-openTab('guide');
+// 启动时默认打开「智慧入口」(模板模式)——入口已从查询模式改为模板模式
+openTab('template');
 
 // 启动分离窗口支持：主窗口注册"并入"监听；分离窗口认领自己的标签数据
 initDetachedWindow();

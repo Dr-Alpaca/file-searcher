@@ -100,24 +100,24 @@ function check(name, actual, expected) {
 
 console.log('== 多标签页逻辑测试（多实例版） ==');
 
-// ---- 1. 打开第一个查询标签 ----
-T.openTab('guide');
+// ---- 1. 打开第一个标签（智慧入口：默认模板模式） ----
+T.openTab('template');
 check('初始：1 个标签', T.tabs.length, 1);
-check('初始：标签是查询模式', T.tabs[0].mode, 'guide');
+check('初始：标签是模板模式(智慧入口)', T.tabs[0].mode, 'template');
 check('初始：activeTabId 指向它', T.activeTabId, T.tabs[0].id);
 check('初始：标签栏渲染 1 个', T.tabListEl.children.length, 1);
 
-// ---- 2. 同模式多开：再新建一个查询标签 ----
+// ---- 2. 同模式多开：智慧入口(模板) + 新建一个查询标签 ----
 T.createTab('guide');
 check('新建查询：2 个标签', T.tabs.length, 2);
-check('新建查询：两个都是查询模式', T.tabs.map(t => t.mode), ['guide', 'guide']);
+check('新建查询：模式为 [模板(智慧入口), 查询]', T.tabs.map(t => t.mode), ['template', 'guide']);
 check('新建查询：激活新标签', T.activeTabId, T.tabs[1].id);
-check('标题带序号（第 2 个含 "(2)"）', T.tabListEl.children.map(c => c.children.find(ch => ch.className === 'tab-label').textContent.includes('(2)')), [false, true]);
+check('单开查询标签：不带序号（同模式仅 1 个）', T.tabListEl.children.map(c => c.children.find(ch => ch.className === 'tab-label').textContent.includes('(')), [false, false]);
 
 // ---- 3. openTab 对已开模式只聚焦不新建 ----
 T.openTab('guide');
 check('openTab 已开：仍 2 个标签', T.tabs.length, 2);
-check('openTab 已开：聚焦第一个', T.activeTabId, T.tabs[0].id);
+check('openTab 已开：聚焦第一个查询标签', T.activeTabId, T.tabs.find(t => t.mode === 'guide').id);
 
 // ---- 4. 新建文本搜索模式 ----
 T.createTab('text');
@@ -142,11 +142,12 @@ check('关闭非激活：剩 1 个', T.tabs.length, 1);
 T.closeTab(T.activeTabId);
 check('最后一个不可关闭：仍 1 个', T.tabs.length, 1);
 
-// ---- 8. 新建标签菜单：同模式多开显示"已开×N" ----
-T.createTab('guide');   // guide x2
+// ---- 8. 新建标签菜单（智慧入口：只列 模板模式 + 结果中心；其它模式入口隐藏但功能保留） ----
+T.createTab('guide');   // 再开一个查询标签（入口隐藏，不影响打开）
 T.renderTabMenu();
-check('菜单：查询模式显示已开×2', T.tabMenuEl.children.some(c => c.innerHTML.includes('已开×2')), true);
-check('菜单：未开的文本搜索无徽标', T.tabMenuEl.children.some(c => c.innerHTML.includes('文本搜索') && !c.innerHTML.includes('已开')), true);
+check('菜单：只列 模板模式 + 结果中心 2 项', T.tabMenuEl.children.length, 2);
+check('菜单：不列查询模式', T.tabMenuEl.children.some(c => c.innerHTML.includes('查询模式')), false);
+check('菜单：模板模式无徽标（当前未开）', T.tabMenuEl.children.some(c => c.innerHTML.includes('模板模式') && !c.innerHTML.includes('已开')), true);
 
 // ---- 9. 查询标签状态存档 / 恢复 ----
 T.focusTab(T.tabs[0].id);
@@ -333,12 +334,12 @@ check('拖出判定：阈值 0 时贴边即进入', T.shouldDetachTab(130, 131, 
   check('分离移除：原标签已不在列表', T.tabs.some(t => t.id === actId), false);
 }
 {
-  // 清到只剩一个再移除 → 自动新建默认查询标签
+  // 清到只剩一个再移除 → 自动新建默认标签（智慧入口=模板模式）
   while (T.tabs.length > 1) T.removeTabAfterDetach(T.tabs[T.tabs.length - 1].id);
   const onlyId = T.tabs[0].id;
   T.removeTabAfterDetach(onlyId);
   check('分离移除最后一个：自动补默认标签', T.tabs.length, 1);
-  check('分离移除最后一个：默认是查询模式', T.tabs[0].mode, 'guide');
+  check('分离移除最后一个：默认是模板模式(智慧入口)', T.tabs[0].mode, 'template');
 }
 
 console.log('');

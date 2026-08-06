@@ -23,34 +23,13 @@
     <aside id="sidebar">
       <div class="sidebar-logo">⚡</div>
       <nav class="sidebar-nav">
-        <button class="sidebar-item active" data-target="guide-panel" title="查询模式">
-          <span class="sidebar-icon">🧭</span>
-          <span class="sidebar-label">查询模式</span>
-        </button>
-        <button class="sidebar-item" data-target="analyze-panel" title="分析模式">
-          <span class="sidebar-icon">📊</span>
-          <span class="sidebar-label">分析模式</span>
-        </button>
-        <button class="sidebar-item" data-target="assistant-panel" title="智能模式">
-          <span class="sidebar-icon">🤖</span>
-          <span class="sidebar-label">智能模式</span>
-        </button>
-        <button class="sidebar-item" data-target="recommend-panel" title="建议模式">
-          <span class="sidebar-icon">💡</span>
-          <span class="sidebar-label">建议模式</span>
-        </button>
-        <button class="sidebar-item" data-target="template-panel" title="模板模式">
+        <button class="sidebar-item active" data-target="template-panel" title="智慧入口 — 从功能卡片进入，填写后后台自动执行">
           <span class="sidebar-icon">📋</span>
-          <span class="sidebar-label">模板模式</span>
+          <span class="sidebar-label">智慧入口</span>
         </button>
-        <button class="sidebar-item" data-target="center-panel" title="结果中心">
+        <button class="sidebar-item" data-target="center-panel" title="结果中心 — 所有模式的结果自动汇总">
           <span class="sidebar-icon">📚</span>
           <span class="sidebar-label">结果中心</span>
-        </button>
-        <div class="sidebar-divider"></div>
-        <button class="sidebar-item" data-target="search-panel-text" title="文本搜索">
-          <span class="sidebar-icon">📄</span>
-          <span class="sidebar-label">文本搜索</span>
         </button>
       </nav>
       <div class="sidebar-footer">
@@ -266,7 +245,7 @@
     <section id="template-panel" class="search-panel" style="display:none;">
       <!-- 视图1：功能模板列表 -->
       <div id="tpl-feature-list" class="batch-section">
-        <div class="batch-header">📋 模板模式 — 软件每个功能都有一个模板窗口：选一个功能点进去，填好「数据 / 字段」就能后台自动执行（不打断当前页面）</div>
+        <div class="batch-header">📋 智慧入口 — 每个功能一个引导窗口：点卡片进入，按步骤填好「数据 / 字段」就能后台自动执行（不打断当前页面，结果自动进结果中心）</div>
         <div id="tpl-feature-grid" class="tpl-feature-grid"></div>
       </div>
       <!-- 视图2：功能模板编辑 -->
@@ -282,9 +261,26 @@
         <div class="center-toolbar" style="margin-top:10px;">
           <button id="tpl-example" class="btn btn-small">📋 填入示例</button>
           <button id="tpl-run" class="btn btn-primary">🚀 后台生成并执行</button>
+          <button id="tpl-editor-to-wizard" class="btn btn-small">🧭 改用引导填写</button>
           <span style="font-size:19px;color:var(--text-muted);align-self:center;">点下方字段卡片可定位到对应文字进行补充</span>
         </div>
         <div id="tpl-cards" class="ana-result"></div>
+      </div>
+      <!-- 视图3：功能逐步引导（智慧入口主流程，默认视图） -->
+      <div id="tpl-wizard" class="batch-section" style="display:none;">
+        <div class="batch-row" style="margin-bottom:10px;gap:12px;align-items:center;">
+          <button id="tpl-wizard-back" class="btn btn-small">⬅ 返回功能列表</button>
+          <span id="tpl-wizard-title" style="font-size:21px;font-weight:600;color:var(--text-primary);"></span>
+          <span style="flex:1;"></span>
+          <button id="tpl-wizard-to-editor" class="btn btn-small">✍️ 直接编辑模板文字</button>
+        </div>
+        <div id="tpl-wizard-progress" style="display:flex;gap:8px;margin-bottom:16px;padding:0 8px;"></div>
+        <div id="tpl-wizard-content" style="min-height:220px;padding:8px;"></div>
+        <div id="tpl-wizard-nav" style="display:flex;justify-content:center;gap:12px;margin-top:16px;padding:8px;">
+          <button id="tpl-wizard-prev" class="btn btn-small" style="visibility:hidden;">⬅ 上一步</button>
+          <button id="tpl-wizard-next" class="btn btn-primary">下一步 ➡</button>
+          <button id="tpl-wizard-reset" class="btn btn-small" style="visibility:hidden;">🔄 重新填写</button>
+        </div>
       </div>
     </section>
 

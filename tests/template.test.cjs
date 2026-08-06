@@ -39,7 +39,7 @@ const localStorage = { getItem() { return null; }, setItem() {} };
 const statusText = makeEl('status-text');
 function escapeHtml(text) { return String(text).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 
-const evalCode = src.slice(start, end) + '\n;globalThis.__tplTest = { parseTemplateText, detectTemplateGoal, extractTemplatePathAndDepth, splitTemplateCompare, splitTemplateFilter, renderTemplateCards, TEMPLATE_FEATURES, openTemplateFeature, backTemplateFeatureList, renderTemplateFeatureList, get templateDrafts() { return templateDrafts; }, get templateCurrentFeature() { return templateCurrentFeature; } };';
+const evalCode = src.slice(start, end) + '\n;globalThis.__tplTest = { parseTemplateText, detectTemplateGoal, extractTemplatePathAndDepth, splitTemplateCompare, splitTemplateFilter, renderTemplateCards, TEMPLATE_FEATURES, openTemplateFeature, backTemplateFeatureList, renderTemplateFeatureList, TEMPLATE_GUIDES, renderTemplateView, renderTemplateWizard, templateWizardPrev, templateWizardNext, templateWizardReset, buildWizardSummary, wizNum, get templateDrafts() { return templateDrafts; }, get templateCurrentFeature() { return templateCurrentFeature; }, get templateView() { return templateView; }, set templateView(v) { templateView = v; }, get templateWizard() { return templateWizard; }, get templateWizardDrafts() { return templateWizardDrafts; } };';
 eval(evalCode);
 const T = globalThis.__tplTest;
 if (!T) { console.error('❌ 模板测试句柄未导出'); process.exit(1); }
@@ -142,6 +142,61 @@ check('再次进入：草稿恢复', document.getElementById('tpl-input').value.
 T.openTemplateFeature('category');
 check('切换功能：不串草稿', document.getElementById('tpl-input').value.includes('分类字段：'), true);
 check('切换功能：骨架含分类字段行', document.getElementById('tpl-input').value.includes('分类字段：'), true);
+
+// ---- 9. 智慧入口引导界面：步骤定义 ----
+check('引导：10 个功能都有引导步骤', T.TEMPLATE_FEATURES.every(f => T.TEMPLATE_GUIDES[f.id]), true);
+check('引导：每个引导都有 mode/goal/steps', Object.values(T.TEMPLATE_GUIDES).every(g => g.mode && g.goal && Array.isArray(g.steps) && g.steps.length >= 3), true);
+check('引导：每步有 key/title/type', Object.values(T.TEMPLATE_GUIDES).every(g => g.steps.every(st => st.key && st.title && st.type)), true);
+check('引导：最后一步都是 confirm', Object.values(T.TEMPLATE_GUIDES).every(g => g.steps[g.steps.length - 1].type === 'confirm'), true);
+check('引导：每步 key 不重复', Object.values(T.TEMPLATE_GUIDES).every(g => new Set(g.steps.map(st => st.key)).size === g.steps.length), true);
+
+// ---- 10. 引导界面：进入默认 wizard 视图 + 步骤流转与校验 ----
+T.openTemplateFeature('corr');
+check('进入引导：视图为 wizard', T.templateView, 'wizard');
+check('进入引导：wizard 显示、editor 隐藏', document.getElementById('tpl-wizard').style.display, 'block');
+check('进入引导：默认深度预填 1', T.templateWizard.answers.searchDepth, '1');
+T.templateWizardPrev();   // 已是最前一步，不应报错
+T.templateWizardNext();   // 没填数据目录 → 应被拦截
+check('校验：缺数据目录被拦截', statusText.textContent.includes('数据目录'), true);
+T.templateWizard.answers.searchDir = 'D:\\医院数据\\2026年';
+T.templateWizardNext();
+check('流转：进入深度步骤', T.templateWizard.step, 1);
+T.templateWizardNext();
+check('流转：进入列A步骤', T.templateWizard.step, 2);
+T.templateWizardNext();
+check('校验：缺列A被拦截', statusText.textContent.includes('列 A'), true);
+T.templateWizard.answers.corrA = '营业额';
+T.templateWizardNext();
+check('流转：进入列B步骤', T.templateWizard.step, 3);
+T.templateWizard.answers.corrB = '门诊人次';
+T.templateWizardNext();
+check('流转：到达确认页', T.templateWizard.step, 4);
+
+// ---- 11. 引导草稿：返回列表再进入保留 ----
+T.backTemplateFeatureList();
+T.openTemplateFeature('corr');
+check('引导草稿：再次进入保留列A', T.templateWizard.answers.corrA, '营业额');
+check('引导草稿：目录保留', T.templateWizard.answers.searchDir, 'D:\\医院数据\\2026年');
+
+// ---- 12. build() 映射：各功能生成后台执行所需的答案字段 ----
+const b = (id, ans) => T.TEMPLATE_GUIDES[id].build(ans);
+check('build corr：深度转数字', b('corr', { searchDir: 'D:\\x', searchDepth: '0', corrA: 'A', corrB: 'B' }), { searchDir: 'D:\\x', searchDepth: 0, corrA: 'A', corrB: 'B' });
+check('build corr：深度留空默认 1', b('corr', { searchDir: 'D:\\x', corrA: 'A', corrB: 'B' }).searchDepth, 1);
+check('build category：字段齐全', b('category', { searchDir: 'D:\\x', searchDepth: '2', filterField: '医生', filterValue: '张三', categoryField: '病人类别', categoryFields: '', sumFields: '金额' }), { searchDir: 'D:\\x', searchDepth: 2, filterField: '医生', filterValue: '张三', categoryField: '病人类别', categoryFields: '', sumFields: '金额' });
+check('build recommend：深度默认 0', b('recommend', { searchDir: 'D:\\x', target: '营业额' }).searchDepth, 0);
+check('build text：深度默认 3', b('text', { searchDir: 'D:\\x', keywords: '报告' }).searchDepth, 3);
+check('build presence：关键字', b('presence', { searchDir: 'D:\\x', searchDepth: '1', keywords: '张三；李四' }).keywords, '张三；李四');
+check('build search：路径去空格', b('search', { searchDir: '  D:\\x  ', searchDepth: '1', keywords: '张三' }).searchDir, 'D:\\x');
+
+// ---- 13. 视图切换：wizard ⇄ editor ⇄ list ----
+T.templateView = 'editor';
+T.renderTemplateView();
+check('切到 editor：editor 显示', document.getElementById('tpl-editor').style.display, 'block');
+T.templateView = 'wizard';
+T.renderTemplateView();
+check('切回 wizard：wizard 显示', document.getElementById('tpl-wizard').style.display, 'block');
+T.backTemplateFeatureList();
+check('返回列表：list 显示', document.getElementById('tpl-feature-list').style.display, 'block');
 
 console.log('\n结果：' + passed + ' 通过，' + failed + ' 失败');
 process.exit(failed > 0 ? 1 : 0);
