@@ -71,7 +71,7 @@ const statusStats = document.getElementById('status-stats');
 // ============================================================
 
 let isSearching = false;
-let currentMode = 'excel'; // 'excel' | 'text'
+let currentMode = 'guide'; // guide | analyze | assistant | recommend | text
 let lastExcelResults = null; // 缓存上次搜索结果，用于导出
 
 // ============================================================
@@ -182,7 +182,6 @@ btnClearIndex.addEventListener('click', () => clearAllIndexes(btnClearIndex));
 const sidebarItems = document.querySelectorAll('.sidebar-item');
 const panelMap = {
   'guide-panel': 'guide',
-  'search-panel-excel': 'advanced',
   'analyze-panel': 'analyze',
   'assistant-panel': 'assistant',
   'recommend-panel': 'recommend',
@@ -192,7 +191,6 @@ const panelMap = {
 // 每个模式的元信息（标签栏 / 新建菜单展示用）
 const MODE_META = {
   guide:     { name: '引导模式', icon: '🧭', panel: guidePanel },
-  advanced:  { name: '高级模式', icon: '📋', panel: panelExcel },
   analyze:   { name: '分析模式', icon: '📊', panel: panelAnalyze },
   assistant: { name: '智能助手', icon: '🤖', panel: panelAssistant },
   recommend: { name: '建议模式', icon: '💡', panel: panelRecommend },
@@ -211,7 +209,6 @@ let activeTabId = null;   // 当前激活的标签 id
 
 // 每个模式的结果容器：切换标签时把这些盒子的内容整体"搬走/搬回"（保留事件绑定）
 const MODE_RESULT_BOXES = {
-  advanced:  ['excel-results-list'],
   text:      ['results-list'],
   analyze:   [],
   assistant: ['assistant-result'],
@@ -461,8 +458,8 @@ function captureBoxes(mode) {
     while (el.firstChild) frag.appendChild(el.firstChild);
     out[id] = { frag, display: el.style.display };
   }
-  // 高级/文本共用结果面板：额外存 data-mode（决定显示哪个结果列表）
-  if (mode === 'advanced' || mode === 'text') {
+  // 文本模式结果面板：额外存 data-mode（决定显示哪个结果列表）
+  if (mode === 'text') {
     const rp = document.getElementById('results-panel');
     out['results-panel-mode'] = { value: rp.dataset.mode };
   }
@@ -567,15 +564,15 @@ function switchMode(mode) {
     item.classList.toggle('active', m === mode);
   });
   // 切换面板显隐
-  const panels = { guide: guidePanel, advanced: panelExcel, analyze: panelAnalyze, assistant: panelAssistant, recommend: panelRecommend, text: panelText };
+  const panels = { guide: guidePanel, analyze: panelAnalyze, assistant: panelAssistant, recommend: panelRecommend, text: panelText };
   currentMode = mode;
   for (const k of Object.keys(panels)) panels[k].style.display = (k === mode) ? 'block' : 'none';
-  // 结果面板只在 高级/文本 模式显示；其它模式内容都在面板内滚动，避免下方出现空占位
+  // 结果面板只在 文本 模式显示；其它模式内容都在面板内滚动，避免下方出现空占位
   const rp = document.getElementById('results-panel');
-  rp.style.display = (mode === 'advanced' || mode === 'text') ? 'flex' : 'none';
+  rp.style.display = (mode === 'text') ? 'flex' : 'none';
   rp.dataset.mode = (mode === 'text') ? 'text' : 'excel';
   // 无结果面板的模式：活动面板占满剩余高度，状态栏贴底，去掉状态栏下方的空白区
-  document.getElementById('main').classList.toggle('panel-fill', mode !== 'advanced' && mode !== 'text');
+  document.getElementById('main').classList.toggle('panel-fill', mode !== 'text');
   statusStats.textContent = '';
   if (mode === 'guide') {
     statusText.textContent = '引导模式 - 按步骤完成搜索';
@@ -584,8 +581,6 @@ function switchMode(mode) {
     }
     renderGuide();
     updateGuideNav();
-  } else if (mode === 'advanced') {
-    statusText.textContent = '就绪 - 输入关键字搜索 Excel';
   } else if (mode === 'analyze') {
     statusText.textContent = '分析模式 - 一问一答完成分类统计 / 相关性分析';
     if (typeof analyzeGuide !== 'undefined' && analyzeGuide.answers._results && analyzeGuide.answers._results.data) {
@@ -742,6 +737,10 @@ function applyAssistantStep(step) {
   if (a.tab) {
     openTab(a.tab);
   }
+  if (a.search) {
+    assistantRunSearch(a.search);
+    return;
+  }
   (a.fills || []).forEach(([id, v]) => setFieldValue(id, v));
   if (a.focus) {
     const el = document.getElementById(a.focus);
@@ -754,6 +753,85 @@ function applyAssistantStep(step) {
     }
     const el = document.getElementById(a.click);
     if (el) el.click();
+  }
+}
+
+// 助手直接执行 Excel 搜索：不用打开高级模式，结果直接显示在助手面板
+async function assistantRunSearch(opts) {
+  const box = document.getElementById('assistant-result');
+  if (!box) return;
+  box.style.display = 'block';
+  box.classList.add('assistant-search-result');
+  box.dataset.opOwner = String(activeTabId);   // 标记结果归属的标签（后台完成时转存）
+  box.innerHTML = '<div class="placeholder">🔎 正在搜索，请稍候...</div>';
+  statusText.textContent = '🔎 正在搜索...';
+  const dirs = (opts.dirs || []).filter(Boolean);
+  const keywords = String(opts.keywords || '').split(/[;；\r\n]+/).map(s => s.trim()).filter(s => s.length > 0);
+  try {
+    if (keywords.length === 0) {
+      box.innerHTML = '<div class="placeholder">⚠️ 缺少关键字：请说明要搜索/判断/统计的关键字（多个用分号分隔）</div>';
+      statusText.textContent = '⚠️ 缺少关键字，请补充后重试';
+      return;
+    }
+    if (dirs.length === 0) {
+      box.innerHTML = '<div class="placeholder">⚠️ 缺少搜索目录：请在问题里带上 Excel 文件夹路径（如 D:\\医院数据\\2026年）</div>';
+      statusText.textContent = '⚠️ 缺少搜索目录，请补充后重试';
+      return;
+    }
+    const config = {
+      keywords,
+      root_dirs: dirs,
+      enable_associative: false,
+      associative_columns: '',
+      case_sensitive: false,
+      max_results: 5000,
+      use_index: true,
+      search_columns: opts.searchCols || '',
+      search_sheets: opts.searchSheets || '',
+      search_depth: parseInt(opts.depth, 10) || 0,
+      enable_count: !!opts.count,
+      enable_presence: !!opts.presence,
+      enable_aggregate: !!opts.aggregate,
+      sum_fields: opts.sumFields || '',
+      distinct_fields: opts.distinctFields || '',
+      total_fields: opts.totalFields || '',
+      link_source_col: opts.linkSourceCol || '',
+      link_target_col: opts.linkTargetCol || '',
+      link_threshold: parseFloat(opts.linkThreshold) || 0.5,
+      dedup_keywords: true,
+    };
+    let data;
+    if (opts.batch) {
+      config.source_file = opts.batch.sourceFile;
+      config.source_sheet = opts.batch.sourceSheet || '';
+      config.cell_range = opts.batch.cellRange;
+      data = await invoke('batch_search_excel', { config });
+    } else {
+      data = await invoke('search_excel', { config });
+    }
+    lastExcelResults = data;
+    if (opts.batch) {
+      if (stashBackgroundResult(box, () => renderBatchResults(data, box), ['assistant-result'])) return;
+      renderBatchResults(data, box);
+    } else if (data.presence_mode) {
+      if (stashBackgroundResult(box, () => renderPresenceResults(data, box), ['assistant-result'])) return;
+      renderPresenceResults(data, box);
+    } else if (data.aggregate_mode) {
+      if (stashBackgroundResult(box, () => renderAggregateResults(data, box), ['assistant-result'])) return;
+      renderAggregateResults(data, box);
+    } else if (data.count_mode) {
+      if (stashBackgroundResult(box, () => renderCountResults(data, box), ['assistant-result'])) return;
+      renderCountResults(data, box);
+    } else {
+      if (stashBackgroundResult(box, () => renderMultiKeywordResults(data, box), ['assistant-result'])) return;
+      renderMultiKeywordResults(data, box);
+    }
+    statusText.textContent = '✅ 搜索完成，结果已在智能助手中显示';
+  } catch (e) {
+    if (!stashBackgroundResult(box, () => { box.innerHTML = `<div class="placeholder">❌ ${escapeHtml(String(e))}</div>`; }, ['assistant-result'])) {
+      box.innerHTML = `<div class="placeholder">❌ ${escapeHtml(String(e))}</div>`;
+      statusText.textContent = `❌ 搜索出错: ${e}`;
+    }
   }
 }
 
@@ -840,15 +918,11 @@ const ASSISTANT_RULES = [
       const kw = assistantExtractKeyword(q);
       const path = assistantExtractPath(q);
       const steps = [];
-      steps.push({ text: '打开「📋 高级模式」', action: { tab: 'advanced' } });
-      if (kw) {
-        steps.push({ text: '关键字框已填：' + kw + '（多个用分号分隔）', action: { fills: [['input-excel-keywords', kw]] } });
+      if (kw && path) {
+        steps.push({ text: `判断「${kw}」是否出现在：${path}（可多个关键字用分号分隔，如：${kw};另一个名字）`, action: { search: { keywords: kw, dirs: [path], presence: true } } });
       } else {
-        steps.push({ text: '在关键字框输入名单（多个用分号分隔，如住院号）', action: { focus: 'input-excel-keywords' } });
+        steps.push({ text: '请告诉我：① 要判断的名单/关键字（多个用分号分隔） ② Excel 文件夹路径（如 D:\\医院数据\\2026年）', action: { focus: 'assistant-question' } });
       }
-      if (path) steps.push({ text: '目录已填：' + path, action: { fills: [['input-excel-root', path]] } });
-      steps.push({ text: '勾选「判断是否出现」（自动取消 统计次数/聚合）', action: { fills: [['chk-enable-presence', true], ['chk-enable-count', false], ['chk-enable-aggregate', false]] } });
-      steps.push({ text: '点「🔎 搜索 Excel」', action: { click: 'btn-excel-search' } });
       return steps;
     },
   },
@@ -861,15 +935,11 @@ const ASSISTANT_RULES = [
       const kw = assistantExtractKeyword(q);
       const path = assistantExtractPath(q);
       const steps = [];
-      steps.push({ text: '打开「📋 高级模式」', action: { tab: 'advanced' } });
-      if (kw) {
-        steps.push({ text: '关键字框已填：' + kw, action: { fills: [['input-excel-keywords', kw]] } });
+      if (kw && path) {
+        steps.push({ text: `统计「${kw}」在 ${path} 中出现多少次`, action: { search: { keywords: kw, dirs: [path], count: true } } });
       } else {
-        steps.push({ text: '在关键字框输入要统计的名字/号码（多个用分号分隔）', action: { focus: 'input-excel-keywords' } });
+        steps.push({ text: '请告诉我：① 要统计次数的关键字（多个用分号分隔） ② Excel 文件夹路径', action: { focus: 'assistant-question' } });
       }
-      if (path) steps.push({ text: '目录已填：' + path, action: { fills: [['input-excel-root', path]] } });
-      steps.push({ text: '勾选「统计出现次数」（自动取消 判断是否出现/聚合）', action: { fills: [['chk-enable-count', true], ['chk-enable-presence', false], ['chk-enable-aggregate', false]] } });
-      steps.push({ text: '点「🔎 搜索 Excel」', action: { click: 'btn-excel-search' } });
       return steps;
     },
   },
@@ -883,13 +953,11 @@ const ASSISTANT_RULES = [
       const kw = assistantExtractKeyword(q);
       const money = assistantExtractNumericField(q, 'money');
       const steps = [];
-      steps.push({ text: '打开「📋 高级模式」', action: { tab: 'advanced' } });
-      if (kw) steps.push({ text: '关键字框已填：' + kw, action: { fills: [['input-excel-keywords', kw]] } });
-      else steps.push({ text: '在关键字框输入匹配条件（如 科室名，多个用分号分隔）', action: { focus: 'input-excel-keywords' } });
-      if (path) steps.push({ text: '目录已填：' + path, action: { fills: [['input-excel-root', path]] } });
-      steps.push({ text: '勾选「聚合统计」', action: { fills: [['chk-enable-aggregate', true], ['chk-enable-presence', false], ['chk-enable-count', false]] } });
-      steps.push({ text: '求和字段填「' + (money || '金额') + '」；去重字段可按需填（如 姓名,住院号）', action: { fills: [['input-sum-fields', money || '金额'], ['input-distinct-fields', '姓名,住院号']] } });
-      steps.push({ text: '点「🔎 搜索 Excel」', action: { click: 'btn-excel-search' } });
+      if (kw && path) {
+        steps.push({ text: `对「${kw}」匹配的行做聚合统计：求和「${money || '金额'}」、去重「姓名,住院号」`, action: { search: { keywords: kw, dirs: [path], aggregate: true, sumFields: money || '金额', distinctFields: '姓名,住院号' } } });
+      } else {
+        steps.push({ text: '请告诉我：① 匹配条件/关键字（多个用分号分隔） ② Excel 文件夹路径 ③（可选）要统计的金额字段', action: { focus: 'assistant-question' } });
+      }
       return steps;
     },
   },
@@ -900,10 +968,9 @@ const ASSISTANT_RULES = [
     explain: '当关键字很多（成百上千）时，从某个 Excel 的指定区域读取关键字，再逐一到目标文件里搜索。',
     build(q) {
       const steps = [];
-      steps.push({ text: '打开「📋 高级模式」', action: { tab: 'advanced' } });
-      steps.push({ text: '在「搜索批量关键字」区填：源文件 + 工作表 + 单元格范围（如 G1:G10000）', action: { focus: 'input-source-file' } });
-      steps.push({ text: '在下方目录区选择要搜索的 Excel 文件夹', action: { focus: 'input-excel-root' } });
-      steps.push({ text: '点「🔎 批量搜索」', action: { click: 'btn-batch-search' } });
+      steps.push({ text: '打开「🧭 引导模式」，第 1 步选「📋 区域内的所有关键字」', action: { tab: 'guide' } });
+      steps.push({ text: '按提示填：关键字所在源文件 + 工作表 + 单元格范围（如 G1:G110000）', action: {} });
+      steps.push({ text: '再填要搜索的 Excel 文件夹/文件，走完剩余步骤即可', action: {} });
       return steps;
     },
   },
@@ -947,12 +1014,11 @@ const ASSISTANT_RULES = [
       const kw = assistantExtractKeyword(q);
       const path = assistantExtractPath(q);
       const steps = [];
-      steps.push({ text: '打开「📋 高级模式」', action: { tab: 'advanced' } });
-      if (kw) steps.push({ text: '关键字框已填：' + kw + '（多个用分号分隔）', action: { fills: [['input-excel-keywords', kw]] } });
-      else steps.push({ text: '在关键字框输入要搜索的关键字（如 张三 / 住院号12345）', action: { focus: 'input-excel-keywords' } });
-      if (path) steps.push({ text: '目录已填：' + path, action: { fills: [['input-excel-root', path]] } });
-      steps.push({ text: '确认目录区已选好 Excel 文件夹', action: { focus: 'input-excel-root' } });
-      steps.push({ text: '点「🔎 搜索 Excel」', action: { click: 'btn-excel-search' } });
+      if (kw && path) {
+        steps.push({ text: `搜索「${kw}」在 ${path} 中的匹配明细（多个关键字用分号分隔，如：${kw};另一个）`, action: { search: { keywords: kw, dirs: [path] } } });
+      } else {
+        steps.push({ text: '请告诉我：① 要搜索的关键字（多个用分号分隔） ② Excel 文件夹路径', action: { focus: 'assistant-question' } });
+      }
       return steps;
     },
   },
@@ -968,7 +1034,7 @@ const ASSISTANT_RULES = [
     build(q) {
       const steps = [];
       steps.push({ text: '先完成一次搜索或统计，得到结果', action: {} });
-      steps.push({ text: '在结果区点「📥 导出 Excel」（引导/高级模式）', action: {} });
+      steps.push({ text: '在结果区点「📥 导出 Excel」（引导模式 / 智能助手）', action: {} });
       steps.push({ text: '选择保存位置即可', action: {} });
       return steps;
     },
@@ -980,8 +1046,7 @@ const ASSISTANT_RULES = [
     explain: '首次搜索某个目录会自动建索引；索引过期会自动增量更新。如果感觉搜索慢或数据对不上，可以手动重建。',
     build(q) {
       const steps = [];
-      steps.push({ text: '打开「📋 高级模式」', action: { tab: 'advanced' } });
-      steps.push({ text: '在目录区点「🗑 清空索引」（下次搜索自动重建）', action: { click: 'btn-clear-index' } });
+      steps.push({ text: '点「🗑 清空索引」（下次搜索自动重建）', action: { click: 'btn-clear-index' } });
       return steps;
     },
   },
@@ -1042,7 +1107,6 @@ function renderAssistantResult(q, res) {
     html += '<div style="margin-top:8px;font-size:21px;">我暂时没听懂你的意思 😅 可以换一种更直白的说法（比如带「统计/搜索/是否出现/相关」这些词），或者点下方示例试试。</div>';
     html += '<div style="margin-top:10px;font-size:21px;color:var(--text-secondary);">也可以直接打开对应页面：'
       + '<button class="btn btn-small" data-tab="guide">🧭 引导模式</button> '
-      + '<button class="btn btn-small" data-tab="advanced">📋 高级模式</button> '
       + '<button class="btn btn-small" data-tab="analyze">📊 分析模式</button></div>';
     box.innerHTML = html;
     box.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => openTab(b.dataset.tab)));
@@ -1060,7 +1124,7 @@ function renderAssistantResult(q, res) {
   });
   html += '</ol>';
   html += '<div style="margin-top:10px;"><button id="btn-assistant-run-all" class="btn btn-primary">⚡ 一键自动执行全部</button></div>';
-  html += '<div style="margin-top:6px;font-size:19px;color:var(--text-muted);">自动执行 = 帮你切换页面并填好内容；可在目标页面直接修改再确认。</div>';
+  html += '<div style="margin-top:6px;font-size:19px;color:var(--text-muted);">自动执行 = 自动切换页面/填写内容，或直接在后台运行搜索，结果会显示在这里。</div>';
   box.innerHTML = html;
   box.querySelectorAll('[data-step]').forEach(b => b.addEventListener('click', () => {
     const s = steps[parseInt(b.dataset.step, 10)];
@@ -1679,10 +1743,11 @@ async function startSearch() {
 // 第六部分：Excel 搜索
 // ============================================================
 
-function renderMultiKeywordResults(data) {
+function renderMultiKeywordResults(data, container) {
   // 确保 Excel 模式（data-mode 控制显隐，渲染时确认是 excel 模式）
-  document.getElementById('results-panel').dataset.mode = 'excel';
-  excelResultsList.innerHTML = '';
+  const target = container || excelResultsList;
+  if (!container) document.getElementById('results-panel').dataset.mode = 'excel';
+  target.innerHTML = '';
 
   const { multi_results, total_keywords, stats } = data;
 
@@ -1693,7 +1758,7 @@ function renderMultiKeywordResults(data) {
     <button class="btn btn-small btn-export-excel">📥 导出 Excel</button>
     <button class="btn btn-small btn-export-word">📝 导出 Word 报告</button>
   `;
-  excelResultsList.appendChild(exportBar);
+  target.appendChild(exportBar);
 
   exportBar.querySelector('.btn-export-excel').addEventListener('click', () => {
     const allExact = multi_results.flatMap(r => r.exact_results);
@@ -1716,7 +1781,7 @@ function renderMultiKeywordResults(data) {
     <div class="summary-item">🔗 关联匹配：<strong>${stats.associative_matches}</strong> 条</div>
     <div class="summary-item">⏱ 耗时：<strong>${(stats.elapsed_ms / 1000).toFixed(2)}</strong> 秒</div>
   `;
-  excelResultsList.appendChild(summary);
+  target.appendChild(summary);
 
   // 按关键字分组显示
   for (const result of multi_results) {
@@ -1757,7 +1822,7 @@ function renderMultiKeywordResults(data) {
       }
     }
 
-    excelResultsList.appendChild(section);
+    target.appendChild(section);
   }
 }
 
@@ -1804,15 +1869,16 @@ function buildExcelTable(results) {
 }
 
 /// 渲染统计结果（两列：字段 | 次数）
-function renderCountResults(data) {
-  document.getElementById('results-panel').dataset.mode = 'excel';
-  excelResultsList.innerHTML = '';
+function renderCountResults(data, container) {
+  const target = container || excelResultsList;
+  if (!container) document.getElementById('results-panel').dataset.mode = 'excel';
+  target.innerHTML = '';
   lastExcelResults = data;
 
   const exportBar = document.createElement('div');
   exportBar.className = 'export-bar';
   exportBar.innerHTML = `<button class="btn btn-small btn-export-excel">📥 导出 Excel</button>`;
-  excelResultsList.appendChild(exportBar);
+  target.appendChild(exportBar);
 
   exportBar.querySelector('.btn-export-excel').addEventListener('click', async () => {
     try {
@@ -1829,7 +1895,7 @@ function renderCountResults(data) {
   const summary = document.createElement('div');
   summary.className = 'excel-summary';
   summary.innerHTML = `<div class="summary-item">📊 统计完成 — <strong>${data.counts.length}</strong> 个字段</div>`;
-  excelResultsList.appendChild(summary);
+  target.appendChild(summary);
 
   const table = document.createElement('table');
   table.className = 'excel-table';
@@ -1850,20 +1916,21 @@ function renderCountResults(data) {
     tbody.appendChild(tr);
   }
   table.appendChild(tbody);
-  excelResultsList.appendChild(table);
+  target.appendChild(table);
 }
 
 /// 渲染"判断是否出现"结果（两列：字段 | 是/否）
-function renderPresenceResults(data) {
-  document.getElementById('results-panel').dataset.mode = 'excel';
-  excelResultsList.innerHTML = '';
+function renderPresenceResults(data, container) {
+  const target = container || excelResultsList;
+  if (!container) document.getElementById('results-panel').dataset.mode = 'excel';
+  target.innerHTML = '';
   lastExcelResults = data;
 
   // 导出按钮
   const exportBar = document.createElement('div');
   exportBar.className = 'export-bar';
   exportBar.innerHTML = `<button class="btn btn-small btn-export-excel">📥 导出 Excel</button>`;
-  excelResultsList.appendChild(exportBar);
+  target.appendChild(exportBar);
   exportBar.querySelector('.btn-export-excel').addEventListener('click', async () => {
     try {
       statusText.textContent = '📥 正在导出...';
@@ -1879,7 +1946,7 @@ function renderPresenceResults(data) {
   const summary = document.createElement('div');
   summary.className = 'excel-summary';
   summary.innerHTML = `<div class="summary-item">🔍 判断完成 — <strong>${data.presence.length}</strong> 个字段</div>`;
-  excelResultsList.appendChild(summary);
+  target.appendChild(summary);
 
   const table = document.createElement('table');
   table.className = 'excel-table';
@@ -1901,20 +1968,21 @@ function renderPresenceResults(data) {
     tbody.appendChild(tr);
   }
   table.appendChild(tbody);
-  excelResultsList.appendChild(table);
+  target.appendChild(table);
 }
 
 /// 渲染聚合统计结果（求和、去重种类、合计）
-function renderAggregateResults(data) {
-  document.getElementById('results-panel').dataset.mode = 'excel';
-  excelResultsList.innerHTML = '';
+function renderAggregateResults(data, container) {
+  const target = container || excelResultsList;
+  if (!container) document.getElementById('results-panel').dataset.mode = 'excel';
+  target.innerHTML = '';
   lastExcelResults = data;
 
   // 导出按钮
   const exportBar = document.createElement('div');
   exportBar.className = 'export-bar';
   exportBar.innerHTML = `<button class="btn btn-small btn-export-excel">📥 导出 Excel</button>`;
-  excelResultsList.appendChild(exportBar);
+  target.appendChild(exportBar);
   exportBar.querySelector('.btn-export-excel').addEventListener('click', async () => {
     try {
       statusText.textContent = '📥 正在导出...';
@@ -1998,7 +2066,7 @@ function renderAggregateResults(data) {
       wrap.innerHTML = '<div class="placeholder">未指定求和/去重/合计字段</div>';
     }
     section.appendChild(wrap);
-    excelResultsList.appendChild(section);
+    target.appendChild(section);
   }
 }
 
@@ -2166,10 +2234,11 @@ async function startExcelSearch() {
 // 第七部分：批量搜索
 // ============================================================
 
-function renderBatchResults(data) {
+function renderBatchResults(data, container) {
   // 确保 Excel 模式（data-mode 控制显隐，渲染时确认是 excel 模式）
-  document.getElementById('results-panel').dataset.mode = 'excel';
-  excelResultsList.innerHTML = '';
+  const target = container || excelResultsList;
+  if (!container) document.getElementById('results-panel').dataset.mode = 'excel';
+  target.innerHTML = '';
 
   const { batch_results, total_keywords, stats } = data;
 
@@ -2180,7 +2249,7 @@ function renderBatchResults(data) {
     <button class="btn btn-small btn-export-excel">📥 导出 Excel</button>
     <button class="btn btn-small btn-export-word">📝 导出 Word 报告</button>
   `;
-  excelResultsList.appendChild(exportBar);
+  target.appendChild(exportBar);
 
   exportBar.querySelector('.btn-export-excel').addEventListener('click', () => {
     // 合并所有结果
@@ -2203,7 +2272,7 @@ function renderBatchResults(data) {
     <div class="summary-item">🔗 关联匹配：<strong>${stats.associative_matches}</strong> 条</div>
     <div class="summary-item">⏱ 耗时：<strong>${(stats.elapsed_ms / 1000).toFixed(2)}</strong> 秒</div>
   `;
-  excelResultsList.appendChild(summary);
+  target.appendChild(summary);
 
   // 按关键字分组显示
   for (const batch of batch_results) {
@@ -2240,7 +2309,7 @@ function renderBatchResults(data) {
       }
     }
 
-    excelResultsList.appendChild(section);
+    target.appendChild(section);
   }
 }
 
@@ -2483,7 +2552,7 @@ setupListeners();
 setTimeout(() => { try { guide.start(); } catch (e) { console.error('引导模式初始化失败:', e); } }, 50);
 
 statusText.textContent = '就绪 - 输入关键字搜索 Excel';
-console.log('Flash Searcher v2.9.8 已加载');
+console.log('Flash Searcher v2.9.9 已加载');
 
 // ============================================================
 // 引导式提问界面

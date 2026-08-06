@@ -117,10 +117,10 @@ T.openTab('guide');
 check('openTab 已开：仍 2 个标签', T.tabs.length, 2);
 check('openTab 已开：聚焦第一个', T.activeTabId, T.tabs[0].id);
 
-// ---- 4. 新建高级模式 ----
-T.createTab('advanced');
-check('新建高级：3 个标签', T.tabs.length, 3);
-check('新建高级：激活高级', T.tabs.find(t => t.id === T.activeTabId).mode, 'advanced');
+// ---- 4. 新建文本搜索模式 ----
+T.createTab('text');
+check('新建文本：3 个标签', T.tabs.length, 3);
+check('新建文本：激活文本', T.tabs.find(t => t.id === T.activeTabId).mode, 'text');
 
 // ---- 5. 关闭当前激活标签 → 焦点转移 ----
 const closedId = T.activeTabId;

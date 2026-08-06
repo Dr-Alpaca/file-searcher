@@ -785,8 +785,9 @@ input[type="number"] {
 
 #status-bar {
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-end;
   align-items: center;
+  gap: 16px;
   padding: 8px 28px;
   background: var(--bg-surface);
   font-size:19px;
@@ -797,13 +798,23 @@ input[type="number"] {
   flex-shrink: 0;
 }
 #status-bar #status-text {
-  color: var(--text-primary);
+  color: var(--text-secondary);
   font-weight: 500;
 }
 
 #status-stats {
   color: var(--success);
   font-weight: 500;
+}
+
+/* 高级模式面板已从 UI 移除：功能保留但永不显示 */
+#search-panel-excel {
+  display: none !important;
+}
+
+/* 智能助手直接展示搜索结果：去掉 420px 高度限制，让结果随面板整体滚动 */
+.assistant-search-result {
+  max-height: none;
 }
 
 /* ============ 第十部分：结果面板 ============ */
