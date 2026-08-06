@@ -154,6 +154,15 @@ await invoke('plugin:dialog|save', { options: { ... } });
 - 仅 A 有 / 仅 B 有的文件（含行数）
 - 两边同名文件的：行数差异、仅 A 有/仅 B 有的工作表、仅 A 有/仅 B 有的列名
 
+### 工具2.5：智能列名对应建议（`analyze_column_map`，阶段3）
+
+双目录对比完成后自动运行：对两边"对不上"的列名给出对应建议（置信度 + 依据），
+解决"B 的「费用金额」其实等于 A 的「金额」"这类问题。
+
+实现为本地"小模型"引擎：列名归一化（全角→半角、去括号/空白）+ 医院财务同义词词典
+（金额/费用、姓名/患者姓名、住院号/病案号、科室/department 等 16 组）+ 中文重叠/编辑距离相似度。
+纯规则、无网络依赖、开箱即用；后续可无缝替换为 ONNX 嵌入模型打分。
+
 ### 工具3：相关性分析（`analyze_correlation` / `analyze_correlation_target`）
 
 辅助判断"营业额下降跟什么有关"：
@@ -188,6 +197,14 @@ await invoke('plugin:dialog|save', { options: { ... } });
 
 ---
 
+## 测试
+
+- 测试记录与用例清单见 [测试记录.md](测试记录.md)
+- 后端：`cargo test --release`（analyze 模块含 8 个单元测试）
+- 智能助手意图：`node tests/assistant-intents.test.cjs`（33 例）
+
+---
+
 ## Rust 后端 — 入口 ([src-tauri/src/lib.rs](src-tauri/src/lib.rs))
 
 ### 注册的 Tauri 命令
@@ -203,6 +220,7 @@ await invoke('plugin:dialog|save', { options: { ... } });
 | `analyze_compare_dirs` | `analyze_compare_dirs()` | 双目录/文件对比（文件/表/列差异） |
 | `analyze_correlation` | `analyze_correlation()` | 两列数值 Pearson 相关系数 |
 | `analyze_correlation_target` | `analyze_correlation_target()` | 找与目标列最相关的字段 |
+| `analyze_column_map` | `analyze_column_map()` | 智能列名对应建议（同义词+相似度） |
 
 ### 数据结构
 

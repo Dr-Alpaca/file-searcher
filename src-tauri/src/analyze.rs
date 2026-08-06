@@ -670,6 +670,278 @@ pub fn correlation_target(db_path: &str, cfg: &CorrelationTargetConfig) -> Resul
     Ok(results)
 }
 
+
+// ------------------------------------------------------------
+// 4. 智能列名对应建议（阶段3：本地"小模型"——同义词+相似度引擎）
+//    解决"同样的数据两边字段对不上"：B 的「费用金额」很可能就是 A 的「金额」。
+//    纯算法实现（归一化 + 同义词词典 + 字符/编辑距离相似度），
+//    不依赖网络和神经网络，开箱即用；后续可替换成 ONNX 嵌入模型做语义匹配。
+// ------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct ColumnMapConfig {
+    pub dir_a: String,
+    pub dir_b: String,
+    pub search_depth: Option<usize>,
+    pub threshold: Option<f64>,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct ColumnSuggestion {
+    pub col_a: String,
+    pub col_b: String,
+    pub score: f64,
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct ColumnMapResult {
+    /// 两边完全一致的列（显示为 A列 = B列）
+    pub exact_common: Vec<String>,
+    /// 建议对应关系（按置信度降序）
+    pub suggestions: Vec<ColumnSuggestion>,
+}
+
+/// 列名同义词组：同一组内互相视为"同义词"（置信度 0.88）
+/// 覆盖医院财务常见叫法，中英文都收
+const COLUMN_SYNONYMS: &[&[&str]] = &[
+    &["金额", "费用", "收费金额", "费用金额", "收费", "费用额", "money", "amount"],
+    &["姓名", "病人姓名", "患者姓名", "病人", "患者", "name"],
+    &["住院号", "住院id", "住院编号", "病案号", "病历号", "住院号id", "inpatientno", "admissionno"],
+    &["科室", "科室名称", "所在科室", "department", "dept"],
+    &["日期", "时间", "就诊日期", "入院日期", "出院日期", "date", "day"],
+    &["性别", "gender", "sex"],
+    &["年龄", "age"],
+    &["身份证", "身份证号", "证件号", "身份证号码", "证件号码", "idcard", "idcardno", "idnumber"],
+    &["电话", "联系电话", "手机", "手机号", "电话号码", "tel", "phone", "mobile"],
+    &["地址", "家庭住址", "住址", "address"],
+    &["数量", "件数", "个数", "count", "qty", "num"],
+    &["单价", "price", "unitprice"],
+    &["合计", "总计", "总金额", "总额", "total", "grandtotal"],
+    &["医保", "医保类型", "医保类别", "医保支付", "医疗类别", "结算类别"],
+    &["自费", "自付", "个人支付", "个人自付"],
+    &["发票号", "发票号码", "票据号", "invoice", "invoiceno"],
+];
+
+/// 列名归一化：全角→半角、小写、去掉空白/下划线/连字符、去掉括号注释
+/// 例："金额（元）" -> "金额"；"住院号 ID" -> "住院号id"
+fn norm_col(s: &str) -> String {
+    let mut half = String::new();
+    for c in s.trim().chars() {
+        // 全角字符（FF01~FF5E）转半角
+        let c2 = if ('\u{FF01}'..='\u{FF5E}').contains(&c) {
+            char::from_u32(c as u32 - 0xFEE0).unwrap_or(c)
+        } else {
+            c
+        };
+        half.push(c2);
+    }
+    let lower = half.to_lowercase();
+    let mut out = String::new();
+    let mut in_paren = false;
+    for c in lower.chars() {
+        if c == '(' || c == '（' {
+            in_paren = true;
+            continue;
+        }
+        if c == ')' || c == '）' {
+            in_paren = false;
+            continue;
+        }
+        if in_paren {
+            continue;
+        }
+        if c.is_whitespace() || c == '_' || c == '-' {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// 两个归一化后的列名是否属于同一同义词组，返回组名
+fn synonym_group(a: &str, b: &str) -> Option<String> {
+    for g in COLUMN_SYNONYMS {
+        let in_a = g.iter().any(|s| norm_col(s) == a);
+        let in_b = g.iter().any(|s| norm_col(s) == b);
+        if in_a && in_b {
+            return Some(g[0].to_string());
+        }
+    }
+    None
+}
+
+/// 中文字符重叠相似度：2*公共字符数 / 两串长度和
+fn char_similarity(a: &str, b: &str) -> f64 {
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+    if a_chars.is_empty() || b_chars.is_empty() {
+        return 0.0;
+    }
+    let mut used = vec![false; b_chars.len()];
+    let mut common = 0usize;
+    for ca in &a_chars {
+        for (j, cb) in b_chars.iter().enumerate() {
+            if !used[j] && ca == cb {
+                common += 1;
+                used[j] = true;
+                break;
+            }
+        }
+    }
+    2.0 * common as f64 / (a_chars.len() + b_chars.len()) as f64
+}
+
+/// 编辑距离（字节级 DP，适用于 ASCII 列名）
+fn levenshtein(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut cur = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let cost = if ca == cb { 0 } else { 1 };
+            let v = (prev[j + 1] + 1).min(cur[j] + 1).min(prev[j] + cost);
+            cur.push(v);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// 两列名的综合相似度：完全一致 1.0 > 同义词 0.88 > 字符/编辑距离相似
+fn column_similarity(a: &str, b: &str) -> (f64, String) {
+    let na = norm_col(a);
+    let nb = norm_col(b);
+    if na == nb {
+        return (1.0, "完全一致".to_string());
+    }
+    if na.is_empty() || nb.is_empty() {
+        return (0.0, "无法比较".to_string());
+    }
+    if let Some(g) = synonym_group(&na, &nb) {
+        return (0.88, format!("同义词（≈{}）", g));
+    }
+    let s = if na.is_ascii() && nb.is_ascii() {
+        let m = na.chars().count().max(nb.chars().count()) as f64;
+        if m == 0.0 {
+            0.0
+        } else {
+            1.0 - levenshtein(&na, &nb) as f64 / m
+        }
+    } else {
+        char_similarity(&na, &nb)
+    };
+    (s, "字符相似".to_string())
+}
+
+fn distinct_columns(conn: &Connection) -> Result<Vec<String>, String> {
+    let mut stmt = conn
+        .prepare("SELECT DISTINCT col_name FROM cells WHERE col_name <> ''")
+        .map_err(|e| format!("读取列名失败: {}", e))?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|e| format!("读取列名失败: {}", e))?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r.map_err(|e| format!("读取列名失败: {}", e))?);
+    }
+    Ok(out)
+}
+
+/// 计算 A/B 两边的列名对应建议
+pub fn column_map(db_a: &str, db_b: &str, threshold: f64) -> Result<ColumnMapResult, String> {
+    let conn_a = open_conn(db_a)?;
+    let conn_b = open_conn(db_b)?;
+    let cols_a = distinct_columns(&conn_a)?;
+    let cols_b = distinct_columns(&conn_b)?;
+
+    // 归一化后完全一致的列
+    let norm_b: HashMap<String, String> = cols_b.iter().map(|c| (norm_col(c), c.clone())).collect();
+    let mut exact_common: Vec<String> = Vec::new();
+    let mut a_only: Vec<String> = Vec::new();
+    let mut b_only: Vec<String> = Vec::new();
+    for a in &cols_a {
+        let na = norm_col(a);
+        if let Some(bname) = norm_b.get(&na) {
+            exact_common.push(format!("{} = {}", a, bname));
+        } else {
+            a_only.push(a.clone());
+        }
+    }
+    for b in &cols_b {
+        if !cols_a.iter().any(|a| norm_col(a) == norm_col(b)) {
+            b_only.push(b.clone());
+        }
+    }
+    exact_common.sort();
+    a_only.sort();
+    b_only.sort();
+
+    // 贪心一对一：先给 A 的每列找最好的 B 候选，再给剩余的 B 列找 A
+    let mut used_a: HashSet<String> = HashSet::new();
+    let mut used_b: HashSet<String> = HashSet::new();
+    let mut suggestions: Vec<ColumnSuggestion> = Vec::new();
+
+    for a in &a_only {
+        let mut best: Option<(String, f64, String)> = None;
+        for b in &b_only {
+            if used_b.contains(b) {
+                continue;
+            }
+            let (s, reason) = column_similarity(a, b);
+            if s >= threshold && (best.is_none() || s > best.as_ref().unwrap().1) {
+                best = Some((b.clone(), s, reason));
+            }
+        }
+        if let Some((b, s, reason)) = best {
+            used_a.insert(a.clone());
+            used_b.insert(b.clone());
+            suggestions.push(ColumnSuggestion {
+                col_a: a.clone(),
+                col_b: b.clone(),
+                score: s,
+                reason,
+            });
+        }
+    }
+    for b in &b_only {
+        if used_b.contains(b) {
+            continue;
+        }
+        let mut best: Option<(String, f64, String)> = None;
+        for a in &a_only {
+            if used_a.contains(a) {
+                continue;
+            }
+            let (s, reason) = column_similarity(a, b);
+            if s >= threshold && (best.is_none() || s > best.as_ref().unwrap().1) {
+                best = Some((a.clone(), s, reason));
+            }
+        }
+        if let Some((a, s, reason)) = best {
+            used_a.insert(a.clone());
+            used_b.insert(b.clone());
+            suggestions.push(ColumnSuggestion {
+                col_a: a.clone(),
+                col_b: b.clone(),
+                score: s,
+                reason,
+            });
+        }
+    }
+    // 按置信度降序
+    suggestions.sort_by(|x, y| {
+        y.score
+            .partial_cmp(&x.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    Ok(ColumnMapResult {
+        exact_common,
+        suggestions,
+    })
+}
 // ------------------------------------------------------------
 // 单元测试
 // ------------------------------------------------------------
@@ -864,5 +1136,84 @@ mod tests {
         let name2 = resolve_col_name(&conn, "病人类别").unwrap();
         assert_eq!(name2, "病人类别");
         let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn test_column_map_synonyms_and_exact() {
+        let db_a = tmp_db("map_a.db");
+        let db_b = tmp_db("map_b.db");
+        let _ = std::fs::remove_file(&db_a);
+        let _ = std::fs::remove_file(&db_b);
+        // A 的列：金额、姓名、住院号、科室、医保
+        let conn = make_db(
+            &db_a,
+            &[
+                ("a.xlsx", "a.xlsx", "1月", 1, "金额", "100", 0),
+                ("a.xlsx", "a.xlsx", "1月", 1, "姓名", "张三", 1),
+                ("a.xlsx", "a.xlsx", "1月", 1, "住院号", "1", 2),
+                ("a.xlsx", "a.xlsx", "1月", 1, "科室", "内科", 3),
+                ("a.xlsx", "a.xlsx", "1月", 1, "医保", "是", 4),
+            ],
+        );
+        drop(conn);
+        // B 的列：费用金额、患者姓名、病案号、department、医保（医保为完全一致）
+        let conn = make_db(
+            &db_b,
+            &[
+                ("b.xlsx", "b.xlsx", "1月", 1, "费用金额", "200", 0),
+                ("b.xlsx", "b.xlsx", "1月", 1, "患者姓名", "李四", 1),
+                ("b.xlsx", "b.xlsx", "1月", 1, "病案号", "2", 2),
+                ("b.xlsx", "b.xlsx", "1月", 1, "department", "外科", 3),
+                ("b.xlsx", "b.xlsx", "1月", 1, "医保", "否", 4),
+            ],
+        );
+        drop(conn);
+
+        let res = column_map(&db_a, &db_b, 0.5).unwrap();
+        // 完全一致：医保
+        assert!(res.exact_common.iter().any(|c| c == "医保 = 医保"), "exact: {:?}", res.exact_common);
+        // 同义词建议
+        let m = |a: &str| res.suggestions.iter().find(|s| s.col_a == a);
+        let s = m("金额").expect("金额应有建议");
+        assert_eq!(s.col_b, "费用金额");
+        assert!(s.score >= 0.8);
+        assert!(s.reason.contains("同义词"));
+        assert_eq!(m("姓名").unwrap().col_b, "患者姓名");
+        assert_eq!(m("住院号").unwrap().col_b, "病案号");
+        assert_eq!(m("科室").unwrap().col_b, "department");
+        let _ = std::fs::remove_file(&db_a);
+        let _ = std::fs::remove_file(&db_b);
+    }
+
+    #[test]
+    fn test_column_map_char_similarity_and_threshold() {
+        let db_a = tmp_db("map_ca.db");
+        let db_b = tmp_db("map_cb.db");
+        let _ = std::fs::remove_file(&db_a);
+        let _ = std::fs::remove_file(&db_b);
+        // 家庭住址 vs 详细住址：不在同义词组，字符重叠 住址 → 0.5
+        let conn = make_db(&db_a, &[("a.xlsx", "a.xlsx", "1月", 1, "家庭住址", "x", 0)]);
+        drop(conn);
+        let conn = make_db(&db_b, &[("b.xlsx", "b.xlsx", "1月", 1, "详细住址", "y", 0)]);
+        drop(conn);
+
+        let res = column_map(&db_a, &db_b, 0.5).unwrap();
+        assert_eq!(res.suggestions.len(), 1);
+        assert_eq!(res.suggestions[0].reason, "字符相似");
+        assert!((res.suggestions[0].score - 0.5).abs() < 1e-9, "score={}", res.suggestions[0].score);
+
+        // 阈值提高到 0.6 → 不再建议
+        let res2 = column_map(&db_a, &db_b, 0.6).unwrap();
+        assert_eq!(res2.suggestions.len(), 0);
+        let _ = std::fs::remove_file(&db_a);
+        let _ = std::fs::remove_file(&db_b);
+    }
+
+    #[test]
+    fn test_norm_col() {
+        assert_eq!(norm_col("金额（元）"), "金额");
+        assert_eq!(norm_col("住院号 ID"), "住院号id");
+        assert_eq!(norm_col(" 姓名 "), "姓名");
+        assert_eq!(norm_col("ＡＢＣ"), "abc");
     }
 }

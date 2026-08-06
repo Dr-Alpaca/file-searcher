@@ -1557,6 +1557,21 @@ fn analyze_correlation(
     analyze::correlation(&db_path, &config)
 }
 
+/// 智能列名对应建议：比较两边列名，找出"可能对应但名字不同"的列（本地同义词+相似度引擎）
+#[tauri::command]
+fn analyze_column_map(
+    app_handle: tauri::AppHandle,
+    config: analyze::ColumnMapConfig,
+) -> Result<analyze::ColumnMapResult, String> {
+    let depth = config.search_depth.unwrap_or(0);
+    if config.dir_a.trim().is_empty() || config.dir_b.trim().is_empty() {
+        return Err("请填写目录 A 和目录 B".into());
+    }
+    let db_a = ensure_analysis_index(&app_handle, &[config.dir_a.clone()], depth)?;
+    let db_b = ensure_analysis_index(&app_handle, &[config.dir_b.clone()], depth)?;
+    analyze::column_map(&db_a, &db_b, config.threshold.unwrap_or(0.5))
+}
+
 /// 找出与目标列最相关的字段
 #[tauri::command]
 fn analyze_correlation_target(
@@ -1574,7 +1589,7 @@ pub fn run() {
         // 注册插件：系统对话框（浏览文件夹时使用）
         .plugin(tauri_plugin_dialog::init())
         // 注册命令：把 search_files 函数暴露给前端
-        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes, analyze_category_stats, analyze_compare_dirs, analyze_correlation, analyze_correlation_target])
+        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes, analyze_category_stats, analyze_compare_dirs, analyze_correlation, analyze_correlation_target, analyze_column_map])
         // 加载配置并运行
         .run(tauri::generate_context!())
         // 如果出错，直接崩溃并显示错误信息

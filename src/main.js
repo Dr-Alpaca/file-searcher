@@ -225,7 +225,8 @@ function assistantExtractPath(q) {
 }
 
 function assistantExtractKeyword(q) {
-  let m = q.match(/(?:找|搜|搜索|查|查询|检索)[:：\s]*([^\s，。；;]{1,30})/);
+  // 优先匹配"搜索/查找/查一下…"后面的词，停在 的/标点 前
+  let m = q.match(/(?:搜索|查找|查询|检索|查一下|搜一下|找一下|查查|搜|查|找)[:：\s]*([^\s，。；;的]{1,30})/);
   if (m && m[1].trim().length > 0) return m[1].trim();
   m = q.match(/[“"']([^”"']{1,30})[”"']/);
   if (m) return m[1].trim();
@@ -237,10 +238,20 @@ function assistantExtractKeyword(q) {
 function assistantExtractFilter(q) {
   const known = ['医生', '科室', '病人类别', '性别', '年龄', '病种', '疾病', '支付方式', '医保类型', '结算方式', '收费项目'];
   for (const f of known) {
-    let m = q.match(new RegExp(f + '\\s*(?:为|是|叫|=|：|:)\\s*([^\\s，。；;]{1,20})'));
+    let m = q.match(new RegExp(f + '\\s*(?:为|是|叫|=|：|:)\\s*([^\\s，。；;的]{1,20})'));
     if (m) return { field: f, value: m[1].trim() };
     m = q.match(new RegExp('([^\\s，。；;]{2,8})的' + f));
     if (m) return { field: f, value: m[1].trim() };
+  }
+  // 特例：口语"张三医生" → 医生=张三（避免把"每个科室"这类误判为筛选）
+  const m = q.match(/([^\s，。；;]{2,6})医生/);
+  if (m && !['每个', '各', '该', '这些', '那些', '一个'].includes(m[1])) {
+    let v = m[1].trim();
+    // 剥掉前面的动词（如"统计张三医生" → "张三"）
+    for (const verb of ['统计', '查看', '看看', '查询', '搜索', '查', '找', '看']) {
+      if (v.startsWith(verb)) { v = v.slice(verb.length); break; }
+    }
+    if (v.length >= 1) return { field: '医生', value: v };
   }
   return null;
 }
@@ -315,11 +326,15 @@ async function assistantRunAll(steps) {
 }
 
 // ---- 意图规则 ----
+// 打分机制：命中关键词按「长度」加分（更具体的词权重大），
+// 每个规则可带 custom(q) 额外加权（如"每个科室的数量"→分类统计）；
+// 得分最高的规则胜出；全部为 0 则走"没听懂"兜底。
+// 规则可随时扩充：改关键词、加 custom、或新增规则对象即可。
 const ASSISTANT_RULES = [
   {
     id: 'category_stats',
     title: '快速分类统计',
-    keywords: ['分类', '分几类', '每类', '占比', '归类', '分成几类', '多少类'],
+    keywords: ['分类', '分几类', '每类', '占比', '归类', '分成几类', '多少类', '有哪些', '怎么分', '分组', '多少种'],
     custom(q) {
       // "每个科室/病人类别……数量/人数/多少" 也按分类统计处理
       const known = ['病人类别', '科室', '病种', '疾病', '性别', '年龄', '支付方式', '医保类型', '结算方式', '收费项目', '项目名称', '项目类别', '类别'];
@@ -351,7 +366,7 @@ const ASSISTANT_RULES = [
   {
     id: 'presence',
     title: '判断是否出现',
-    keywords: ['是否出现', '有没有', '出现过', '在不在', '是否在', '名单里'],
+    keywords: ['是否出现', '有没有', '出现过', '在不在', '是否在', '找到没', '出现过没有'],
     explain: '判断一批关键字（名单/住院号）在 Excel 里是否出现，输出每个关键字的 是/否 清单。',
     build(q) {
       const kw = assistantExtractKeyword(q);
@@ -372,7 +387,7 @@ const ASSISTANT_RULES = [
   {
     id: 'count',
     title: '统计出现次数',
-    keywords: ['出现多少次', '出现几次', '次数', '统计几次'],
+    keywords: ['出现多少次', '出现几次', '次数', '统计几次', '几回', '多少次'],
     explain: '统计每个关键字在 Excel 里出现多少行（次数）。',
     build(q) {
       const kw = assistantExtractKeyword(q);
@@ -393,7 +408,7 @@ const ASSISTANT_RULES = [
   {
     id: 'aggregate',
     title: '聚合统计（求和/合计/去重）',
-    keywords: ['合计', '汇总', '加总', '求和', '平均', '总收入', '总金额'],
+    keywords: ['合计', '汇总', '加总', '求和', '平均', '总收入', '总金额', '总额', '总费用', '收费', '费用', '收入'],
     explain: '对匹配行做求和、去重统计、合计。例如：统计每个科室的总金额、统计住院号有多少种。',
     build(q) {
       const path = assistantExtractPath(q);
@@ -413,7 +428,7 @@ const ASSISTANT_RULES = [
   {
     id: 'batch_search',
     title: '批量搜索（从 Excel 范围读关键字）',
-    keywords: ['批量', '名单', '从文件读', '读关键字', '范围里的'],
+    keywords: ['批量', '名单', '从文件读', '读关键字', '范围里的', '一大批', '好多'],
     explain: '当关键字很多（成百上千）时，从某个 Excel 的指定区域读取关键字，再逐一到目标文件里搜索。',
     build(q) {
       const steps = [];
@@ -427,7 +442,7 @@ const ASSISTANT_RULES = [
   {
     id: 'compare_dirs',
     title: '双目录/文件对比',
-    keywords: ['对比', '比较', '差异', '对不上', '哪里不同', '哪个文件夹'],
+    keywords: ['对比', '比较', '差异', '对不上', '哪里不同', '哪个文件夹', '不一样', '差别', '核对', '对一下'],
     explain: '比较两个目录（或两个文件）的文件、工作表、列名差异，快速定位「同样的数据两边字段对不上」的问题。',
     build(q) {
       const paths = q.match(/[A-Za-z]:[\\/][^\s,，。;；'"]+/g) || [];
@@ -447,7 +462,12 @@ const ASSISTANT_RULES = [
   {
     id: 'correlation',
     title: '相关性分析',
-    keywords: ['相关', '关系', '有关', '原因', '为什么', '下降', '影响因素', '跟什么'],
+    keywords: ['相关', '关系', '有关', '原因', '为什么', '下降', '影响因素', '跟什么', '关联', '有关系', '因素', '趋势', '走向'],
+    custom(q) {
+      // "什么因素/影响/原因" 之类问法优先走相关性
+      if (['因素', '影响', '原因', '为什么', '下降', '趋势', '走向'].some(k => q.includes(k))) return 3;
+      return 0;
+    },
     explain: '分析两列数值的关系（相关系数 r），或找出与目标列（如营业额）最相关的字段，辅助判断「营业额下降跟什么有关」。',
     build(q) {
       const path = assistantExtractPath(q);
@@ -469,7 +489,7 @@ const ASSISTANT_RULES = [
   {
     id: 'search_detail',
     title: '普通搜索（查看明细）',
-    keywords: ['搜索', '查找', '查询', '记录', '明细', '搜一下', '找一下'],
+    keywords: ['搜索', '查找', '查询', '记录', '明细', '搜一下', '找一下', '查一下', '查查', '看看', '找找', '调一下'],
     explain: '在 Excel 里查找包含关键字的每一行明细，可导出 Excel/Word。',
     build(q) {
       const kw = assistantExtractKeyword(q);
@@ -487,7 +507,7 @@ const ASSISTANT_RULES = [
   {
     id: 'export',
     title: '导出结果',
-    keywords: ['导出', '保存结果', '下载结果', '存成'],
+    keywords: ['导出', '保存结果', '下载结果', '存成', '保存', '另存', '存到'],
     custom(q) {
       if (q.includes('导出') && (q.includes('结果') || q.includes('Excel') || q.includes('文件') || q.includes('保存'))) return 3;
       return 0;
@@ -504,7 +524,7 @@ const ASSISTANT_RULES = [
   {
     id: 'index',
     title: '索引维护',
-    keywords: ['索引', '重建', '清空索引', '卡', '慢'],
+    keywords: ['索引', '重建', '清空索引', '卡', '慢', '变慢', '很慢'],
     explain: '首次搜索某个目录会自动建索引；索引过期会自动增量更新。如果感觉搜索慢或数据对不上，可以手动重建。',
     build(q) {
       const steps = [];
@@ -695,6 +715,12 @@ async function runAnalyzeCompare() {
     const data = await invoke('analyze_compare_dirs', { config });
     renderCompareResult(box, data);
     statusText.textContent = '✅ 对比完成';
+    // 阶段3：对比完成后自动做"智能列名对应建议"（本地同义词+相似度引擎）
+    const mapBox = document.getElementById('ana-map-result');
+    if (mapBox) { mapBox.style.display = 'none'; mapBox.innerHTML = ''; }
+    if (data.common_files.length > 0) {
+      loadColumnMapSuggestions(a, b, config.search_depth);
+    }
   } catch (e) {
     box.innerHTML = '<div style="color:#dc2626;">❌ ' + escapeHtml(String(e)) + '</div>';
     statusText.textContent = '❌ 对比失败';
@@ -725,6 +751,42 @@ function renderCompareResult(box, data) {
         + '<td>' + f.sheets_only_b.map(escapeHtml).join('<br>') + '</td>'
         + '<td>' + f.cols_only_a.map(escapeHtml).join('<br>') + '</td>'
         + '<td>' + f.cols_only_b.map(escapeHtml).join('<br>') + '</td></tr>';
+    }
+    html += '</tbody></table>';
+  }
+  box.innerHTML = html;
+}
+
+// ---------- 工具2.5: 智能列名对应建议（阶段3） ----------
+// 原理：本地同义词词典 + 字符重叠/编辑距离相似度，无网络依赖；
+// 用于把 B 里"费用金额/患者姓名/病案号"这样的列，自动对应回 A 的"金额/姓名/住院号"。
+async function loadColumnMapSuggestions(dirA, dirB, depth) {
+  const box = document.getElementById('ana-map-result');
+  if (!box) return;
+  box.style.display = 'block';
+  box.innerHTML = '<div class="placeholder">💡 正在智能匹配两边列名（同义词+相似度）...</div>';
+  try {
+    const d = await invoke('analyze_column_map', {
+      config: { dir_a: dirA, dir_b: dirB, search_depth: depth, threshold: 0.5 }
+    });
+    renderColumnMap(box, d);
+  } catch (e) {
+    box.innerHTML = '<div style="color:#dc2626;">❌ 列名匹配失败：' + escapeHtml(String(e)) + '</div>';
+  }
+}
+
+function renderColumnMap(box, d) {
+  let html = '<div style="font-weight:600;">💡 智能列名对应建议（同义词+字符相似度，仅供核对）</div>';
+  if (d.exact_common.length > 0) {
+    const shown = d.exact_common.slice(0, 20).map(escapeHtml).join('、');
+    html += '<div class="ana-note" style="margin-top:4px;">两边完全一致的列（' + d.exact_common.length + ' 个）：' + shown + (d.exact_common.length > 20 ? '…' : '') + '</div>';
+  }
+  if (!d.suggestions.length) {
+    html += '<div class="ana-note" style="margin-top:4px;">没有发现明显可对应的列名（可能需要人工核对）。</div>';
+  } else {
+    html += '<table class="excel-table" style="margin-top:6px;"><thead><tr><th>A 的列</th><th>B 的列</th><th>置信度</th><th>依据</th></tr></thead><tbody>';
+    for (const s of d.suggestions) {
+      html += '<tr><td>' + escapeHtml(s.col_a) + '</td><td>' + escapeHtml(s.col_b) + '</td><td>' + (s.score * 100).toFixed(0) + '%</td><td>' + escapeHtml(s.reason) + '</td></tr>';
     }
     html += '</tbody></table>';
   }
