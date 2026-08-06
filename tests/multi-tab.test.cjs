@@ -3,7 +3,7 @@
 // 运行方式：node tests/multi-tab.test.cjs
 // 说明：从 src/main.js 抽取"多标签页 + 模式切换"代码段，
 //       用最小 DOM 桩在 Node 里执行，验证：
-//       开/关/聚焦/新建菜单 + 同模式多开（引导模式 x2）
+//       开/关/聚焦/新建菜单 + 同模式多开（查询模式 x2）
 //       + 标签状态存档/恢复 + 后台结果归属（stashBackgroundResult）
 // ============================================================
 const fs = require('fs');
@@ -68,11 +68,11 @@ const panelText = makeEl('search-panel-text');
 const panelAnalyze = makeEl('analyze-panel');
 const panelAssistant = makeEl('assistant-panel');
 const panelRecommend = makeEl('recommend-panel');
-// 引导模式全局状态桩（主程序里定义于更后面，这里按测试需要补一个）
+// 查询模式全局状态桩（主程序里定义于更后面，这里按测试需要补一个）
 const guide = { step: 0, answers: {}, steps: [] };
 function renderGuide() {}
 function updateGuideNav() {}
-// 分析模式（引导式）全局状态桩
+// 分析模式（问答式）全局状态桩
 const analyzeGuide = { step: 0, answers: {}, steps: [] };
 function renderAnalyzeGuide() {}
 function updateAnalyzeNav() {}
@@ -98,18 +98,18 @@ function check(name, actual, expected) {
 
 console.log('== 多标签页逻辑测试（多实例版） ==');
 
-// ---- 1. 打开第一个引导标签 ----
+// ---- 1. 打开第一个查询标签 ----
 T.openTab('guide');
 check('初始：1 个标签', T.tabs.length, 1);
-check('初始：标签是引导模式', T.tabs[0].mode, 'guide');
+check('初始：标签是查询模式', T.tabs[0].mode, 'guide');
 check('初始：activeTabId 指向它', T.activeTabId, T.tabs[0].id);
 check('初始：标签栏渲染 1 个', T.tabListEl.children.length, 1);
 
-// ---- 2. 同模式多开：再新建一个引导标签 ----
+// ---- 2. 同模式多开：再新建一个查询标签 ----
 T.createTab('guide');
-check('新建引导：2 个标签', T.tabs.length, 2);
-check('新建引导：两个都是引导模式', T.tabs.map(t => t.mode), ['guide', 'guide']);
-check('新建引导：激活新标签', T.activeTabId, T.tabs[1].id);
+check('新建查询：2 个标签', T.tabs.length, 2);
+check('新建查询：两个都是查询模式', T.tabs.map(t => t.mode), ['guide', 'guide']);
+check('新建查询：激活新标签', T.activeTabId, T.tabs[1].id);
 check('标题带序号（第 2 个含 "(2)"）', T.tabListEl.children.map(c => c.children.find(ch => ch.className === 'tab-label').textContent.includes('(2)')), [false, true]);
 
 // ---- 3. openTab 对已开模式只聚焦不新建 ----
@@ -143,14 +143,14 @@ check('最后一个不可关闭：仍 1 个', T.tabs.length, 1);
 // ---- 8. 新建标签菜单：同模式多开显示"已开×N" ----
 T.createTab('guide');   // guide x2
 T.renderTabMenu();
-check('菜单：引导模式显示已开×2', T.tabMenuEl.children.some(c => c.innerHTML.includes('已开×2')), true);
+check('菜单：查询模式显示已开×2', T.tabMenuEl.children.some(c => c.innerHTML.includes('已开×2')), true);
 check('菜单：未开的文本搜索无徽标', T.tabMenuEl.children.some(c => c.innerHTML.includes('文本搜索') && !c.innerHTML.includes('已开')), true);
 
-// ---- 9. 引导标签状态存档 / 恢复 ----
+// ---- 9. 查询标签状态存档 / 恢复 ----
 T.focusTab(T.tabs[0].id);
 guide.step = 3;
 guide.answers = { searchType: 'single', keyword: '张三' };
-T.createTab('text');   // 切走：触发对当前引导标签的存档
+T.createTab('text');   // 切走：触发对当前查询标签的存档
 check('切走时已存档 step', T.tabs[0].state && T.tabs[0].state.guide.step, 3);
 check('切走时已存档 answers', T.tabs[0].state && T.tabs[0].state.guide.answers.keyword, '张三');
 T.focusTab(T.tabs[0].id);
@@ -189,7 +189,7 @@ if (!stashed3) ghostRender();   // 真实代码里：stash 返回 false 就继�
 check('前台完成：立即渲染', ghostRendered, true);
 
 // ---- 13. 标签重命名（标题逻辑） ----
-// 此时 tabs = [引导, 文本(1), 文本(2)]
+// 此时 tabs = [查询, 文本(1), 文本(2)]
 const renameTarget = T.tabs.find(t => t.mode === 'text');
 check('默认标题带序号：文本搜索 (1)', T.tabDisplayName(renameTarget), '文本搜索 (1)');
 T.tabs[0].title = '我的搜索';
@@ -198,7 +198,7 @@ check('自定义标题生效', T.tabDisplayName(T.tabs[0]), '我的搜索');
 check('标签栏显示自定义标题', T.tabListEl.children[0].children.find(ch => ch.className === 'tab-label').textContent, '我的搜索');
 delete T.tabs[0].title;
 T.renderTabs();
-check('删除标题后恢复默认', T.tabDisplayName(T.tabs[0]), '引导模式 (1)');
+check('删除标题后恢复默认', T.tabDisplayName(T.tabs[0]), '查询模式 (1)');
 check('同模式序号不受自定义标题影响', T.tabDisplayName(T.tabs.find(t => t.mode === 'text')), '文本搜索 (1)');
 
 // ---- 14. 重命名提交 / 取消逻辑 ----

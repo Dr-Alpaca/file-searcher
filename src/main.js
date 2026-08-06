@@ -190,7 +190,7 @@ const panelMap = {
 
 // 每个模式的元信息（标签栏 / 新建菜单展示用）
 const MODE_META = {
-  guide:     { name: '引导模式', icon: '🧭', panel: guidePanel },
+  guide:     { name: '查询模式', icon: '🧭', panel: guidePanel },
   analyze:   { name: '分析模式', icon: '📊', panel: panelAnalyze },
   assistant: { name: '智能模式', icon: '🤖', panel: panelAssistant },
   recommend: { name: '建议模式', icon: '💡', panel: panelRecommend },
@@ -198,7 +198,7 @@ const MODE_META = {
 };
 
 // ---- 多标签页状态：tabs 记录所有标签，每个标签 = { id, mode, state } ----
-// 支持"同一个模式开多个标签"（如两个引导搜索）：面板 DOM 是单实例，
+// 支持"同一个模式开多个标签"（如两个查询搜索）：面板 DOM 是单实例，
 // 切换标签时把当前标签的表单/结果"存档"进 state，再"读档"目标标签。
 const tabListEl = document.getElementById('tab-list');
 const tabAddEl = document.getElementById('tab-add');
@@ -226,7 +226,7 @@ function tabDisplayName(tab) {
   return meta.name;
 }
 
-/** 渲染标签栏（同模式多标签时标题加序号：引导模式 / 引导模式 (2)） */
+/** 渲染标签栏（同模式多标签时标题加序号：查询模式 / 查询模式 (2)） */
 function renderTabs() {
   tabListEl.innerHTML = '';
   for (const tab of tabs) {
@@ -332,7 +332,7 @@ function openTab(mode) {
   createTab(mode);
 }
 
-/** 新建标签（允许与已开标签同模式——比如同时开两个引导搜索） */
+/** 新建标签（允许与已开标签同模式——比如同时开两个查询搜索） */
 function createTab(mode) {
   if (!MODE_META[mode]) return;
   const id = nextTabId++;
@@ -404,14 +404,14 @@ document.addEventListener('click', (e) => {
 // 标签状态存档 / 恢复（多实例的核心）
 // ============================================================
 
-/** 存档一个标签：引导模式存 step+answers；其它模式存表单控件 + 结果盒子节点 */
+/** 存档一个标签：查询模式存 step+answers；其它模式存表单控件 + 结果盒子节点 */
 function captureTabState(tab) {
   const s = { mode: tab.mode };
   if (tab.mode === 'guide') {
-    // 引导模式的全部状态都在 guide 对象里（step + answers，含搜索结果数据）
+    // 查询模式的全部状态都在 guide 对象里（step + answers，含搜索结果数据）
     s.guide = { step: guide.step, answers: JSON.parse(JSON.stringify(guide.answers || {})) };
   } else if (tab.mode === 'analyze') {
-    // 分析模式同样是引导式：状态全在 analyzeGuide 对象里
+    // 分析模式同样是问答式：状态全在 analyzeGuide 对象里
     s.analyze = { step: analyzeGuide.step, answers: JSON.parse(JSON.stringify(analyzeGuide.answers || {})) };
   } else {
     s.controls = capturePanelControls(MODE_META[tab.mode].panel);
@@ -496,7 +496,7 @@ function restoreTabState(tab) {
       guide.step = 0;
       guide.answers = {};
     }
-    guide._ownerTab = tab.id;   // 标记引导面板当前属于哪个标签（异步结果按此归属）
+    guide._ownerTab = tab.id;   // 标记查询面板当前属于哪个标签（异步结果按此归属）
     renderGuide();
     updateGuideNav();
     return;
@@ -575,7 +575,7 @@ function switchMode(mode) {
   document.getElementById('main').classList.toggle('panel-fill', mode !== 'text');
   statusStats.textContent = '';
   if (mode === 'guide') {
-    statusText.textContent = '引导模式 - 按步骤完成搜索';
+    statusText.textContent = '查询模式 - 按步骤完成搜索';
     if (typeof guide !== 'undefined' && guide.answers._results && guide.answers._results.data) {
       guide.step = guide.steps.length - 1;
     }
@@ -717,7 +717,7 @@ function setFieldValue(id, value) {
     'guide-input-search-cols': 'searchCols',
     'guide-input-search-sheets': 'searchSheets',
   };
-  // 分析模式（引导式）的答案映射：元素可能不在当前步骤，直接写入 answers，渲染时会回填
+  // 分析模式（问答式）的答案映射：元素可能不在当前步骤，直接写入 answers，渲染时会回填
   const analyzeKeyMap = {
     'ana-guide-goal': 'goal',
     'ana-cat-dir': 'searchDir',
@@ -742,7 +742,7 @@ function setFieldValue(id, value) {
     el.value = value;
     el.dispatchEvent(new Event('input', { bubbles: true }));
   }
-  // 引导模式的元素可能不在当前步骤：直接写入 answers，渲染时会回填
+  // 查询模式的元素可能不在当前步骤：直接写入 answers，渲染时会回填
   if (keyMap[id]) guide.answers[keyMap[id]] = value;
   if (analyzeKeyMap[id]) analyzeGuide.answers[analyzeKeyMap[id]] = value;
 }
@@ -983,7 +983,7 @@ const ASSISTANT_RULES = [
     explain: '当关键字很多（成百上千）时，从某个 Excel 的指定区域读取关键字，再逐一到目标文件里搜索。',
     build(q) {
       const steps = [];
-      steps.push({ text: '打开「🧭 引导模式」，第 1 步选「📋 区域内的所有关键字」', action: { tab: 'guide' } });
+      steps.push({ text: '打开「🧭 查询模式」，第 1 步选「📋 区域内的所有关键字」', action: { tab: 'guide' } });
       steps.push({ text: '按提示填：关键字所在源文件 + 工作表 + 单元格范围（如 G1:G110000）', action: {} });
       steps.push({ text: '再填要搜索的 Excel 文件夹/文件，走完剩余步骤即可', action: {} });
       return steps;
@@ -1049,7 +1049,7 @@ const ASSISTANT_RULES = [
     build(q) {
       const steps = [];
       steps.push({ text: '先完成一次搜索或统计，得到结果', action: {} });
-      steps.push({ text: '在结果区点「📥 导出 Excel」（引导模式 / 智能模式）', action: {} });
+      steps.push({ text: '在结果区点「📥 导出 Excel」（查询模式 / 智能模式）', action: {} });
       steps.push({ text: '选择保存位置即可', action: {} });
       return steps;
     },
@@ -1121,7 +1121,7 @@ function renderAssistantResult(q, res) {
   if (!res.rule) {
     html += '<div style="margin-top:8px;font-size:21px;">我暂时没听懂你的意思 😅 可以换一种更直白的说法（比如带「统计/搜索/是否出现/相关」这些词），或者点下方示例试试。</div>';
     html += '<div style="margin-top:10px;font-size:21px;color:var(--text-secondary);">也可以直接打开对应页面：'
-      + '<button class="btn btn-small" data-tab="guide">🧭 引导模式</button> '
+      + '<button class="btn btn-small" data-tab="guide">🧭 查询模式</button> '
       + '<button class="btn btn-small" data-tab="analyze">📊 分析模式</button></div>';
     box.innerHTML = html;
     box.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => openTab(b.dataset.tab)));
@@ -1160,7 +1160,7 @@ document.getElementById('btn-assistant-ask').addEventListener('click', () => {
 renderAssistantExamples();
 
 // ============================================================
-// 分析模式（医院财务，引导式问答）：像引导模式一样一问一答
+// 分析模式（医院财务，问答式分析）：像查询模式一样一问一答
 //   提供三类分析：快速分类统计 / 相关性分析 / 找相关字段
 //   （双目录/文件对比功能已移除）
 // ============================================================
@@ -1176,7 +1176,7 @@ document.querySelectorAll('.ana-browse-dir').forEach(btn => {
   });
 });
 
-// analyzeGuide 与引导模式同构：
+// analyzeGuide 与查询模式同构：
 //   step    - 当前步骤索引
 //   answers - 用户答案（key=步骤key, value=答案）。特殊键：
 //              _results - 分析结果 {loading, error, data}
@@ -1362,7 +1362,7 @@ function renderAnalyzeGuide() {
   const s = analyzeGuide.steps[analyzeGuide.step];
   if (!s) { console.error('analyzeGuide.step 无效:', analyzeGuide.step); return; }
 
-  // 进度条（复用引导模式的样式类）
+  // 进度条（复用查询模式的样式类）
   let idx = 0;
   document.getElementById('ana-progress').innerHTML = analyzeGuide.steps.map((st, i) => {
     if (st.condition && !st.condition()) return '';
@@ -2563,16 +2563,16 @@ setupListeners();
 // 启动提示
 // ============================================================
 
-// 默认显示引导模式（延迟一帧确保 DOM 就绪）
-setTimeout(() => { try { guide.start(); } catch (e) { console.error('引导模式初始化失败:', e); } }, 50);
+// 默认显示查询模式（延迟一帧确保 DOM 就绪）
+setTimeout(() => { try { guide.start(); } catch (e) { console.error('查询模式初始化失败:', e); } }, 50);
 
 statusText.textContent = '就绪 - 输入关键字搜索 Excel';
 console.log('Flash Searcher v2.9.9 已加载');
 
 // ============================================================
-// 引导式提问界面
+// 问答式提问界面
 // ============================================================
-// 引导式提问界面
+// 问答式提问界面
 // ============================================================
 // guide 对象管理 7 步问答流程：
 //   step    - 当前步骤索引
@@ -3073,7 +3073,7 @@ function updateGuideNav() {
   skipBtn.onclick = () => guide.skip();
 }
 
-// 引导模式切换
+// 查询模式切换
 
 // 上一步/下一步/重新开始
 document.getElementById('guide-prev').addEventListener('click', () => guide.prev());
@@ -3082,5 +3082,5 @@ document.getElementById('guide-reset').addEventListener('click', () => {
   if (confirm('确定要清空所有已填条件，重新开始吗？')) guide.reset();
 });
 
-// 启动时默认打开「引导模式」标签
+// 启动时默认打开「查询模式」标签
 openTab('guide');
