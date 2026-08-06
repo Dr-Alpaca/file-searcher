@@ -2438,8 +2438,9 @@ document.getElementById('rec-ai-question')?.addEventListener('keydown', (e) => {
 const lastFeedback = {};
 
 /** 解读成功后调用：显示对应来源的反馈栏，记录本次问题+答案 */
-function showFeedbackBar(source, question, answer) {
-  lastFeedback[source] = { question, answer };
+function showFeedbackBar(source, question, answer, history) {
+  // history：当前轮之前的对话历史（V3 7.6 追问），随反馈一起存进语料库供 sharegpt 导出
+  lastFeedback[source] = { question, answer, history: history || [] };
   const bar = document.getElementById(source === 'kb' ? 'llm-feedback' : 'rec-ai-feedback');
   const msg = document.getElementById(source === 'kb' ? 'llm-feedback-msg' : 'rec-ai-feedback-msg');
   if (bar) bar.style.display = 'flex';
@@ -2452,7 +2453,7 @@ async function sendFeedback(source, rating) {
   if (!fb || !fb.answer) return;
   const msg = document.getElementById(source === 'kb' ? 'llm-feedback-msg' : 'rec-ai-feedback-msg');
   try {
-    const tip = await invoke('feedback_log', { source, question: fb.question, answer: fb.answer, rating });
+    const tip = await invoke('feedback_log', { source, question: fb.question, answer: fb.answer, rating, history: fb.history || [] });
     if (msg) msg.textContent = '✅ ' + tip;
     try { statusText.textContent = '✅ ' + tip; } catch (_) {}
   } catch (e) {
@@ -2478,6 +2479,7 @@ const feedbackStatsEl = document.getElementById('feedback-stats');
 const feedbackExportMsg = document.getElementById('feedback-export-msg');
 const feedbackExportAlpacaBtn = document.getElementById('feedback-export-alpaca-btn');
 const feedbackExportDpoBtn = document.getElementById('feedback-export-dpo-btn');
+const feedbackExportSharegptBtn = document.getElementById('feedback-export-sharegpt-btn');
 
 /** 刷新语料统计：总条数 / 👍 / 👎 / 来源分布（kb=知识库、rec=建议模式） */
 async function refreshFeedbackStats() {
@@ -2506,7 +2508,9 @@ async function exportFeedback(kind) {
   try {
     const msg = kind === 'dpo'
       ? await invoke('feedback_export_dpo', { outDir: String(selected) })
-      : await invoke('feedback_export_alpaca', { outDir: String(selected) });
+      : kind === 'sharegpt'
+        ? await invoke('feedback_export_sharegpt', { outDir: String(selected) })
+        : await invoke('feedback_export_alpaca', { outDir: String(selected) });
     if (feedbackExportMsg) { feedbackExportMsg.style.color = '#10b981'; feedbackExportMsg.textContent = msg; }
     try { statusText.textContent = '✅ ' + msg.split('\n')[0]; } catch (_) {}
     await refreshFeedbackStats();
@@ -2517,6 +2521,7 @@ async function exportFeedback(kind) {
 
 if (feedbackExportAlpacaBtn) feedbackExportAlpacaBtn.addEventListener('click', () => exportFeedback('alpaca'));
 if (feedbackExportDpoBtn) feedbackExportDpoBtn.addEventListener('click', () => exportFeedback('dpo'));
+if (feedbackExportSharegptBtn) feedbackExportSharegptBtn.addEventListener('click', () => exportFeedback('sharegpt'));
 refreshFeedbackStats();
 
 /** 建议模式结果 → 结果中心条目（相关字段证据表 + 分类洞察表） */
@@ -5498,6 +5503,33 @@ async function listenLlmProgress() {
 }
 
 // 智能解读：知识库召回 top-6 字段 → 本地小模型生成财务解读
+// 多轮追问（V3 7.6）：每个知识库解读区独立维护对话历史（WeakMap 以结果容器为键，
+// 多标签页各自有独立面板 DOM，互不串扰）
+const llmConversations = new WeakMap();
+function getLlmConv() {
+  if (!llmResult) return [];
+  if (!llmConversations.has(llmResult)) llmConversations.set(llmResult, []);
+  return llmConversations.get(llmResult);
+}
+
+// 对话历史 → 展示 HTML（纯函数，便于测试：tests/llm-multiturn.test.cjs）
+function llmConvHtml(conv) {
+  const blocks = [];
+  for (const m of conv) {
+    if (m && m.role === 'user') {
+      blocks.push('<div style="margin-top:8px;"><span style="font-weight:600;color:#3b82f6;">🧑 问：</span><span>' + escapeHtml(m.content || '') + '</span></div>');
+    } else if (m && m.role === 'assistant') {
+      blocks.push('<div style="margin-top:6px;background:var(--bg-secondary,#f1f5f9);border-radius:6px;padding:8px 10px;white-space:pre-wrap;line-height:1.7;"><span style="font-weight:600;color:#10b981;">🤖 答：</span>' + escapeHtml(m.content || '') + '</div>');
+    }
+  }
+  return blocks.join('\n');
+}
+
+// 反馈时取"当前轮之前"的历史（去掉末尾 user/assistant，避免把刚答完的这轮重复带进语料）
+function llmConvPrior(conv) {
+  return conv.length >= 2 ? conv.slice(0, conv.length - 2) : [];
+}
+
 async function llmInterpret() {
   if (!llmQuestion || !llmInterpretBtn) return;
   const q = llmQuestion.value.trim();
@@ -5505,24 +5537,38 @@ async function llmInterpret() {
     llmResult.innerHTML = '<div style="color:var(--text-muted);font-size:19px;">请先输入你想分析的问题，例如：为什么这个月营业额下降了？</div>';
     return;
   }
+  const conv = getLlmConv();
   llmInterpretBtn.disabled = true;
   llmProgress.style.display = 'block';
   llmProgressBar.style.width = '0%';
   llmProgressText.textContent = '⏳ 正在启动本地模型并检索知识库（首次约 30~60 秒，请耐心等待）...';
-  llmResult.innerHTML = '<div style="color:var(--text-muted);font-size:19px;">🤖 正在分析，请稍候...</div>';
+  llmResult.innerHTML = (conv.length ? llmConvHtml(conv) : '') + '<div style="color:var(--text-muted);font-size:19px;margin-top:8px;">🤖 正在分析，请稍候...</div>';
   try {
-    const answer = await invoke('llm_interpret', { question: q, limit: 6, semantic: true, rerank: false });
-    llmResult.innerHTML = escapeHtml(answer);
+    // 多轮追问：把历史对话一并交给本地模型（后端只保留最近 3 轮）
+    const answer = await invoke('llm_interpret', { question: q, history: conv, limit: 6, semantic: true, rerank: false });
+    conv.push({ role: 'user', content: q }, { role: 'assistant', content: answer });
+    llmResult.innerHTML = llmConvHtml(conv);
     llmProgressBar.style.width = '100%';
     llmProgressText.textContent = '✅ 解读完成（完全在本机离线完成，未上传任何数据）';
-    // V3 7.3：解读成功后显示 👍/👎，收集满意答案进本地语料库
-    showFeedbackBar('kb', q, answer);
+    // V3 7.3：解读成功后显示 👍/👎，收集满意答案进本地语料库（含上一轮对话供 sharegpt 导出）
+    showFeedbackBar('kb', q, answer, llmConvPrior(conv));
     await refreshLlmStatus();
   } catch (e) {
-    llmResult.innerHTML = '<div style="color:#dc2626;font-size:19px;">❌ 解读失败: ' + escapeHtml(e?.message || e) + '</div>';
+    llmResult.innerHTML = (conv.length ? llmConvHtml(conv) : '') + '<div style="color:#dc2626;font-size:19px;margin-top:8px;">❌ 解读失败: ' + escapeHtml(e?.message || e) + '</div>';
   } finally {
     llmInterpretBtn.disabled = false;
   }
+}
+
+// 新对话：清空当前知识库对话历史与结果区
+function llmNewConversation() {
+  if (llmResult) {
+    llmConversations.set(llmResult, []);
+    llmResult.innerHTML = '<div style="color:var(--text-muted);font-size:19px;">已开始新对话——直接输入新问题开始分析吧</div>';
+  }
+  const bar = document.getElementById('llm-feedback');
+  if (bar) bar.style.display = 'none';
+  if (llmQuestion) llmQuestion.value = '';
 }
 
 if (llmDownloadBtn) llmDownloadBtn.addEventListener('click', llmDownload);
@@ -5531,6 +5577,8 @@ if (llmImportBtn) llmImportBtn.addEventListener('click', llmImport);
 if (llmResetBtn) llmResetBtn.addEventListener('click', llmReset);
 if (llmInterpretBtn) llmInterpretBtn.addEventListener('click', llmInterpret);
 if (llmQuestion) llmQuestion.addEventListener('keydown', (e) => { if (e.key === 'Enter') llmInterpret(); });
+const llmNewBtn = document.getElementById('llm-new-btn');
+if (llmNewBtn) llmNewBtn.addEventListener('click', llmNewConversation);
 
 // 初始化：检测本地模型状态 + 监听进度事件
 refreshLlmStatus();

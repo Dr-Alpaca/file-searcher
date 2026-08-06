@@ -35,6 +35,7 @@
    - ✅ 7.4 语料反哺（2026-08-07 完成）：知识库④区新增「语料反哺」区——反馈统计（总条数/👍/👎/来源分布）+「💾 导出微调语料（alpaca）」+「🧬 导出 DPO 偏好对」两个按钮；alpaca=rating1 的满意反馈转 LLaMA-Factory 单轮格式、DPO=同一问题同时有赞踩才组 chosen/rejected 偏好对；命令 feedback_export_alpaca / feedback_export_dpo（spawn_blocking）；版本 2.14.2；Rust 单测 45（44 通过+1 忽略）+ 前端 37/73/78 全绿 + CDP 端到端（写3条→导出 alpaca 2 条/DPO 1 对→磁盘校验→清理）
    - ✅ 7.5 训练管线脚手架（2026-08-07 完成）：training/ 目录新增 V4 微调脚手架——README 三步流程（软件导出语料→LLaMA-Factory 微调→GGUF 导回）、dataset_info.json（登记 feedback_alpaca/feedback_dpo）、sft_lora_qwen25_15b.yaml + dpo_lora_qwen25_15b.yaml（Qwen2.5-1.5B LoRA/QLoRA 开箱配置）、export_gguf.ps1（合并→GGUF→复制进 %LOCALAPPDATA%\com.filesearcher.app\knowledge\llm\）；DOCS.md 5.6 补实操核验（Datawhale base-llm 第12章 webui/train/Stage选DPO/dpo_zh_demo + 官方 pref_beta 0.1/pref_loss sigmoid）
    - ✅ 7.6 软件内导入微调模型（2026-08-07 完成，版本 2.14.3）：V4 闭环入口——④区新增「📥 导入微调模型」（选 GGUF→复制进 llm 目录→切换激活模型→重启服务）与「↩ 恢复默认模型」；active_model.json 持久化激活模型、坏配置自动回退默认；llm_status/ensure_server 跟随激活模型（自定义模型按 GGUF 魔数判有效）；命令 llm_import_model / llm_reset_model；Rust 单测 47 + 前端 198 全绿 + CDP 端到端（导入真实模型→UI 显示微调标记→解读用新模型启动→恢复默认→清理）
+   - ✅ 7.7 知识库多轮追问（2026-08-07 完成，版本 2.14.4）：④区改对话式问答——每标签页独立历史（WeakMap）、解读成功才入史、🔄 新对话按钮；后端 chat_completion_messages 多轮消息 + build_interpret_messages（system+最近3轮+当前带字段）+ parse_history_pairs 还原；反馈语料升级 conversation 字段 + feedback_export_sharegpt 多轮导出（语料反哺区💬按钮，dataset_info 登记 feedback_sharegpt）；Rust 单测 51 + 前端 210 全绿 + CDP 端到端（两轮追问上下文连贯→带历史反馈落盘→sharegpt 导出 4 轮内容正确→清理）
 8. 🔄 完成后不停：继续联网学习（embedding/微调/表格智能新论文与项目）并整理笔记；开发智能版本；V4 剩余环节=在有 GPU 的机器上用 training/ 脚手架跑真实微调（软件侧导出→训练→软件内导入 的闭环已全部打通，见 7.5/7.6）
 
 ---

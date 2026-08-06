@@ -37,7 +37,7 @@
         </button>
       </nav>
       <div class="sidebar-footer">
-        <div id="sidebar-version">v2.14.3</div>
+        <div id="sidebar-version">v2.14.4</div>
         <button id="sidebar-toggle" class="sidebar-toggle" title="收起侧边栏">«</button>
       </div>
     </aside>
@@ -50,7 +50,7 @@
         <div class="topbar-brand">
           <span class="topbar-logo">⚡</span>
           <span class="topbar-title">Flash Searcher</span>
-          <span class="topbar-version" id="app-version">v2.14.3</span>
+          <span class="topbar-version" id="app-version">v2.14.4</span>
         </div>
         <div class="topbar-actions">
           <button id="btn-theme-toggle" class="topbar-btn" title="切换深色 / 浅色主题">🌙 深色模式</button>
@@ -371,6 +371,7 @@
             <div class="search-input-row">
               <input type="text" id="llm-question" placeholder="输入你想分析的问题，例如：这个月营业额为什么下降了？门诊和住院哪个是主要收入来源？" style="flex:1;padding:8px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:21px;font-family:var(--font-sans);outline:none;" />
               <button id="llm-interpret-btn" class="btn btn-primary">🤖 智能解读</button>
+              <button id="llm-new-btn" class="btn btn-small" title="清空当前对话，开始一轮新问答（多轮追问功能）">🔄 新对话</button>
             </div>
           </div>
         </div>
@@ -389,6 +390,7 @@
           <span id="feedback-stats" style="font-size:19px;color:var(--text-muted);">正在统计...</span>
           <button id="feedback-export-alpaca-btn" class="btn btn-small">💾 导出微调语料（alpaca）</button>
           <button id="feedback-export-dpo-btn" class="btn btn-small">🧬 导出 DPO 偏好对</button>
+          <button id="feedback-export-sharegpt-btn" class="btn btn-small" title="把带上下文的满意反馈导出为多轮对话，供 LLaMA-Factory sharegpt 微调">💬 导出多轮对话（sharegpt）</button>
         </div>
         <div id="feedback-export-msg" style="font-size:19px;color:var(--text-secondary);margin-top:6px;white-space:pre-wrap;line-height:1.6;"></div>
       </div>
@@ -538,7 +540,7 @@
 
   <!-- 版本号查询参数：WebView2 会缓存 tauri:// 协议的 JS 模块，改前端代码后必须同步递增，
        否则 CDP 验证/真机运行会一直加载旧版 main.js（2026-08-07 踩坑：改代码后页面行为不变） -->
-  <script type="module" src="main.js?v=20260807-75"></script>
+  <script type="module" src="main.js?v=20260807-76"></script>
   <script>
     window.addEventListener('error', function(e) {
       var bar = document.getElementById('status-text');

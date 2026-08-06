@@ -2095,6 +2095,7 @@ async fn llm_download(
 async fn llm_interpret(
     app_handle: tauri::AppHandle,
     question: String,
+    history: Option<Vec<serde_json::Value>>,
     limit: Option<usize>,
     semantic: Option<bool>,
     rerank: Option<bool>,
@@ -2107,6 +2108,8 @@ async fn llm_interpret(
     let limit = limit.unwrap_or(6);
     let use_semantic = semantic.unwrap_or(true);
     let use_rerank = rerank.unwrap_or(false);
+    // 多轮追问（V3 7.6）：把前端扁平消息列表还原成 (问题, 回答) 历史轮次
+    let history_pairs = knowledge::parse_history_pairs(history.unwrap_or_default());
     let inner = tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
         let mut progress = |msg: &str, done: u64, total: u64| {
             let _ = app_handle.emit(
@@ -2118,6 +2121,7 @@ async fn llm_interpret(
             &db_path,
             &data_dir,
             &question,
+            &history_pairs,
             limit,
             use_semantic,
             use_rerank,
@@ -2195,12 +2199,15 @@ fn feedback_log(
     question: String,
     answer: String,
     rating: u8,
+    history: Option<Vec<serde_json::Value>>,
 ) -> Result<String, String> {
     let data_dir = app_handle
         .path()
         .app_local_data_dir()
         .map_err(|e| format!("无法获取应用数据目录: {}", e))?;
-    knowledge::log_feedback(&data_dir, &source, &question, &answer, rating)
+    // 多轮追问（V3 7.6）：带上历史轮次，供 sharegpt 多轮微调导出
+    let history_pairs = knowledge::parse_history_pairs(history.unwrap_or_default());
+    knowledge::log_feedback(&data_dir, &source, &question, &answer, rating, &history_pairs)
 }
 
 /// 反馈语料统计（前端状态展示用）：已收集条数 + 文件大小
@@ -2228,6 +2235,26 @@ async fn feedback_export_alpaca(
     let out_dir = std::path::PathBuf::from(out_dir);
     let inner = tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
         knowledge::feedback_export_alpaca(&data_dir, &out_dir)
+    })
+    .await
+    .map_err(|e| format!("语料导出后台任务失败: {}", e))?;
+    inner
+}
+
+/// 导出多轮对话微调语料（sharegpt 格式，V3 7.6）：把 rating=1 的满意反馈
+/// 连同历史轮次（conversation 字段）转成 LLaMA-Factory sharegpt 格式 JSON。
+#[tauri::command]
+async fn feedback_export_sharegpt(
+    app_handle: tauri::AppHandle,
+    out_dir: String,
+) -> Result<String, String> {
+    let data_dir = app_handle
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("无法获取应用数据目录: {}", e))?;
+    let out_dir = std::path::PathBuf::from(out_dir);
+    let inner = tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+        knowledge::feedback_export_sharegpt(&data_dir, &out_dir)
     })
     .await
     .map_err(|e| format!("语料导出后台任务失败: {}", e))?;
@@ -2327,7 +2354,7 @@ pub fn run() {
             Ok(())
         })
         // 注册命令：把 search_files 函数暴露给前端
-        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, export_results_to_excel, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes, analyze_category_stats, analyze_trend, analyze_correlation, analyze_correlation_target, analyze_recommendations, kb_learn, kb_status, kb_query, kb_clear, kb_vectorize, kb_model_status, kb_load_rerank, kb_rerank_status, llm_status, llm_download, llm_interpret, llm_recommendations, llm_import_model, llm_reset_model, feedback_log, feedback_stats, feedback_export_alpaca, feedback_export_dpo, create_detached_window, claim_detached_payload])
+        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, export_results_to_excel, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes, analyze_category_stats, analyze_trend, analyze_correlation, analyze_correlation_target, analyze_recommendations, kb_learn, kb_status, kb_query, kb_clear, kb_vectorize, kb_model_status, kb_load_rerank, kb_rerank_status, llm_status, llm_download, llm_interpret, llm_recommendations, llm_import_model, llm_reset_model, feedback_log, feedback_stats, feedback_export_alpaca, feedback_export_dpo, feedback_export_sharegpt, create_detached_window, claim_detached_payload])
         // 加载配置并运行；用 build+run 回调的方式挂"退出清理"钩子
         .build(tauri::generate_context!())
         // 如果出错，直接崩溃并显示错误信息

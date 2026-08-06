@@ -1,12 +1,25 @@
 {
   "feedback_alpaca": {
     "file_name": "feedback_alpaca.json",
-    "columns": { "prompt": "instruction", "query": "input", "response": "output" },
+    "columns": {
+      "prompt": "instruction",
+      "query": "input",
+      "response": "output"
+    },
     "formatting": "alpaca"
   },
   "feedback_dpo": {
     "file_name": "feedback_dpo.json",
-    "columns": { "prompt": "instruction", "query": "input", "response": "chosen", "rejected": "rejected" },
+    "columns": {
+      "prompt": "instruction",
+      "query": "input",
+      "response": "chosen",
+      "rejected": "rejected"
+    },
     "formatting": "alpaca"
+  },
+  "feedback_sharegpt": {
+    "file_name": "feedback_sharegpt.json",
+    "formatting": "sharegpt"
   }
 }

@@ -2731,11 +2731,21 @@ pub fn shutdown_llm() {
     }
 }
 
-/// 调用本地模型补全接口（OpenAI 兼容 /v1/chat/completions）
+/// 调用本地模型补全接口（OpenAI 兼容 /v1/chat/completions，单轮版）
 fn chat_completion(port: u16, prompt: &str) -> Result<String, String> {
+    chat_completion_messages(port, &[("user".to_string(), prompt.to_string())])
+}
+
+/// 多轮版（V3 7.6 追问用）：messages 为 (role, content) 列表，直接映射 OpenAI messages。
+/// 本地模型服务（llamafile / llama-server）原生支持多轮 messages，无需额外处理。
+fn chat_completion_messages(port: u16, messages: &[(String, String)]) -> Result<String, String> {
+    let msgs: Vec<serde_json::Value> = messages
+        .iter()
+        .map(|(role, content)| serde_json::json!({ "role": role, "content": content }))
+        .collect();
     let body = serde_json::json!({
         "model": "local",
-        "messages": [{ "role": "user", "content": prompt }],
+        "messages": msgs,
         "temperature": 0.3,
         "max_tokens": 700,
         "stream": false,
@@ -2789,12 +2799,39 @@ fn build_interpret_prompt(question: &str, matches: &[KbMatch]) -> String {
     )
 }
 
+/// 组装多轮对话消息（V3 7.6 追问）：
+/// system 设定人设 → 最近最多 3 轮问答（每条 user/assistant 一对）→ 当前问题（带字段清单）。
+/// 历史轮次只带纯问答（不带字段清单，避免上下文爆炸）；只有当前轮才附加检索结果。
+fn build_interpret_messages(
+    question: &str,
+    matches: &[KbMatch],
+    history: &[(String, String)],
+) -> Vec<(String, String)> {
+    let mut msgs: Vec<(String, String)> = Vec::new();
+    msgs.push((
+        "system".to_string(),
+        "你是医院财务分析助手，擅长从 Excel 字段中找出指标间的关系，并用大白话解释给财务人员听。\
+         回答要通俗、先给结论再用要点展开、不要编造数值；如果用户追问，结合上一轮回答继续。"
+            .to_string(),
+    ));
+    // 最近 3 轮（3 对 = 6 条消息）历史，保持时间顺序（注意这里迭代的是"问答对"）
+    let recent: Vec<&(String, String)> = history.iter().rev().take(3).collect();
+    for (q, a) in recent.iter().rev() {
+        msgs.push(("user".to_string(), q.clone()));
+        msgs.push(("assistant".to_string(), a.clone()));
+    }
+    // 当前轮：带上知识库检索到的字段清单
+    msgs.push(("user".to_string(), build_interpret_prompt(question, matches)));
+    msgs
+}
+
 /// 智能解读主流程：确保服务 → 知识库召回 top-N 字段 → 本地模型生成财务解读。
 /// use_semantic=true 时走与 kb_query 完全一致的语义召回（m3/普通稠密 + 可选精排）。
 pub fn interpret(
     db_path: &str,
     data_dir: &std::path::Path,
     question: &str,
+    history: &[(String, String)],
     limit: usize,
     use_semantic: bool,
     use_rerank: bool,
@@ -2871,13 +2908,13 @@ pub fn interpret(
         );
     }
 
-    // 2. 拼提示词（只取 top-N 字段，控制上下文长度）
+    // 2. 拼多轮消息（历史对话 + 只取 top-N 字段，控制上下文长度）
     let top = &matches[..limit.min(matches.len())];
-    let prompt = build_interpret_prompt(question, top);
+    let messages = build_interpret_messages(question, top, history);
 
-    // 3. 本地模型生成解读
+    // 3. 本地模型生成解读（system + 最近对话 + 当前问题）
     progress("本地模型正在思考并生成解读...", 0, 0);
-    chat_completion(port, &prompt)
+    chat_completion_messages(port, &messages)
 }
 
 /// V3 建议模式解读：把「建议模式」算好的精确分析结果（JSON）交给本地小模型，
@@ -2955,6 +2992,35 @@ pub struct FeedbackStats {
     pub rec: usize,   // 来源：建议模式 AI 解读
 }
 
+/// 把前端传来的扁平消息列表 [{role, content}, ...] 成对还原成 [(用户问题, 助手回答)]。
+/// 只保留"用户问题后紧跟助手回答"的完整轮次；末尾没有回答的问题（当前轮）自动丢弃；
+/// 最多保留最近 3 轮，防止上下文过长。供 llm_interpret / feedback_log 共用（V3 7.6）。
+pub fn parse_history_pairs(history: Vec<serde_json::Value>) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut i = 0;
+    while i + 1 < history.len() {
+        let is_user = history[i].get("role").and_then(|r| r.as_str()) == Some("user");
+        let is_assistant = history[i + 1].get("role").and_then(|r| r.as_str()) == Some("assistant");
+        if is_user && is_assistant {
+            if let (Some(q), Some(a)) = (
+                history[i].get("content").and_then(|c| c.as_str()),
+                history[i + 1].get("content").and_then(|c| c.as_str()),
+            ) {
+                if !q.trim().is_empty() && !a.trim().is_empty() {
+                    pairs.push((q.trim().to_string(), a.trim().to_string()));
+                }
+            }
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    if pairs.len() > 3 {
+        pairs.drain(..pairs.len() - 3);
+    }
+    pairs
+}
+
 /// 追加一条反馈到语料库。
 /// rating：1=满意（👍），0=不满意（👎）。
 /// 返回当前累计条数提示语（前端直接展示）。
@@ -2964,6 +3030,7 @@ pub fn log_feedback(
     question: &str,
     answer: &str,
     rating: u8,
+    history: &[(String, String)],
 ) -> Result<String, String> {
     // 空问题/空答案不记录，避免语料里混进无意义行
     if question.trim().is_empty() || answer.trim().is_empty() {
@@ -2973,13 +3040,23 @@ pub fn log_feedback(
     std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建反馈目录: {}", e))?;
     // 时间戳：本地时间 ISO8601（微调时可按时间排序/去重）
     let ts = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%:z").to_string();
-    let rec = serde_json::json!({
+    let mut rec = serde_json::json!({
         "ts": ts,
         "source": source,
         "question": question.trim(),
         "answer": answer.trim(),
         "rating": rating,
     });
+    // 多轮追问时带上上一轮对话（[[q,a],...]，最多 3 轮），供 sharegpt 多轮微调导出；
+    // 空历史不写该字段，保持与老语料格式兼容
+    if !history.is_empty() {
+        let turns: Vec<serde_json::Value> = history
+            .iter()
+            .take(6)
+            .map(|(q, a)| serde_json::json!([q, a]))
+            .collect();
+        rec["conversation"] = serde_json::Value::Array(turns);
+    }
     let mut line = serde_json::to_string(&rec).map_err(|e| format!("反馈序列化失败: {}", e))?;
     line.push('\n');
     let file = dir.join("feedback.jsonl");
@@ -3185,6 +3262,78 @@ pub fn feedback_export_dpo(
     Ok(format!(
         "✅ 已导出 {} 对 DPO 偏好数据（LLaMA-Factory 可用）\n{}",
         pairs.len(),
+        out_path.display()
+    ))
+}
+
+/// 导出多轮对话微调语料（sharegpt 格式，V3 7.6）：
+/// 每条满意反馈（rating=1）生成一条多轮对话；带 conversation 字段（追问收集的历史轮次）时
+/// 先拼历史再拼当前轮，否则退化为单轮。写入 out_dir/feedback_sharegpt_<时间戳>.json。
+/// LLaMA-Factory 登记：{"feedback_sharegpt": {"file_name": "feedback_sharegpt.json", "formatting": "sharegpt"}}
+pub fn feedback_export_sharegpt(
+    data_dir: &std::path::Path,
+    out_dir: &std::path::Path,
+) -> Result<String, String> {
+    let file = feedback_dir(data_dir).join("feedback.jsonl");
+    let content = match std::fs::read_to_string(&file) {
+        Ok(c) => c,
+        Err(_) => return Err("还没有收集到任何反馈语料（先对 AI 解读点👍/👎再导出）".into()),
+    };
+    let mut samples: Vec<serde_json::Value> = Vec::new();
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        // 只要满意反馈（正样本）做 SFT；不满意反馈留给 DPO 导出
+        if v.get("rating").and_then(|r| r.as_u64()) != Some(1) {
+            continue;
+        }
+        let Some(question) = v.get("question").and_then(|q| q.as_str()) else {
+            continue;
+        };
+        let Some(answer) = v.get("answer").and_then(|a| a.as_str()) else {
+            continue;
+        };
+        if question.trim().is_empty() || answer.trim().is_empty() {
+            continue;
+        }
+        let mut conversations: Vec<serde_json::Value> = Vec::new();
+        // 历史轮次（conversation 字段是 [[q,a],[q,a],...]）
+        if let Some(arr) = v.get("conversation").and_then(|c| c.as_array()) {
+            for turn in arr {
+                if let Some(t) = turn.as_array() {
+                    if t.len() == 2 {
+                        if let (Some(q), Some(a)) = (t[0].as_str(), t[1].as_str()) {
+                            if !q.trim().is_empty() && !a.trim().is_empty() {
+                                conversations.push(serde_json::json!({"from": "human", "value": q.trim()}));
+                                conversations.push(serde_json::json!({"from": "gpt", "value": a.trim()}));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // 当前这一轮
+        conversations.push(serde_json::json!({"from": "human", "value": question.trim()}));
+        conversations.push(serde_json::json!({"from": "gpt", "value": answer.trim()}));
+        samples.push(serde_json::json!({ "conversations": conversations }));
+    }
+    if samples.is_empty() {
+        return Err("没有可导出的满意反馈（👍）——请先对 AI 解读点👍，语料攒够后再导出".into());
+    }
+    std::fs::create_dir_all(out_dir).map_err(|e| format!("无法创建导出目录: {}", e))?;
+    let ts = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
+    let out_path = out_dir.join(format!("feedback_sharegpt_{}.json", ts));
+    let json_text =
+        serde_json::to_string_pretty(&samples).map_err(|e| format!("语料序列化失败: {}", e))?;
+    std::fs::write(&out_path, json_text).map_err(|e| format!("写入导出文件失败: {}", e))?;
+    Ok(format!(
+        "✅ 已导出 {} 条多轮对话为 sharegpt 微调语料（LLaMA-Factory 可直接用）\n{}",
+        samples.len(),
         out_path.display()
     ))
 }
@@ -3550,10 +3699,10 @@ mod tests {
         assert_eq!(s0.bytes, 0);
 
         // 写两条（来源不同：kb / rec），返回提示语应带累计条数
-        let r1 = log_feedback(&dir, "kb", "这个月营业额为什么下降了？", "因为门诊人次下降…", 1)
+        let r1 = log_feedback(&dir, "kb", "这个月营业额为什么下降了？", "因为门诊人次下降…", 1, &[])
             .expect("写入第一条应成功");
         assert!(r1.contains("第 1 条反馈"), "提示语应含累计条数: {}", r1);
-        let r2 = log_feedback(&dir, "rec", "预算有限先抓哪一类？", "建议优先抓白内障…", 0)
+        let r2 = log_feedback(&dir, "rec", "预算有限先抓哪一类？", "建议优先抓白内障…", 0, &[])
             .expect("写入第二条应成功");
         assert!(r2.contains("第 2 条反馈"), "提示语应含累计条数: {}", r2);
 
@@ -3579,8 +3728,8 @@ mod tests {
         assert_eq!(v2["rating"], 0);
 
         // 空问题/空答案不记录
-        assert!(log_feedback(&dir, "kb", "", "答案", 1).is_err());
-        assert!(log_feedback(&dir, "kb", "问题", "  ", 1).is_err());
+        assert!(log_feedback(&dir, "kb", "", "答案", 1, &[]).is_err());
+        assert!(log_feedback(&dir, "kb", "问题", "  ", 1, &[]).is_err());
         let s_after = feedback_stats(&dir).expect("统计应成功");
         assert_eq!(s_after.count, 2, "空内容不应写入");
 
@@ -3597,9 +3746,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&out);
 
         // 同一问题两评（一赞一踩）→ 能组 DPO；另一条只有赞 → 只进 SFT
-        log_feedback(&dir, "kb", "营业额为什么降了？", "因为门诊人次下降。", 1).unwrap();
-        log_feedback(&dir, "kb", "营业额为什么降了？", "数字口径看错了。", 0).unwrap();
-        log_feedback(&dir, "rec", "先抓哪一类？", "建议优先白内障。", 1).unwrap();
+        log_feedback(&dir, "kb", "营业额为什么降了？", "因为门诊人次下降。", 1, &[]).unwrap();
+        log_feedback(&dir, "kb", "营业额为什么降了？", "数字口径看错了。", 0, &[]).unwrap();
+        log_feedback(&dir, "rec", "先抓哪一类？", "建议优先白内障。", 1, &[]).unwrap();
 
         // 统计：总数 + 赞踩 + 来源分布
         let s = feedback_stats(&dir).expect("统计应成功");
@@ -3708,5 +3857,115 @@ mod tests {
         assert_eq!(st.model_file.as_deref(), Some(name.as_str()));
         assert!(st.model_downloaded, "自定义有效 GGUF 应视为已下载");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 多轮消息组装：system + 最近 3 轮历史（6 条）+ 当前轮（含字段清单）；更早的历史被截掉
+    #[test]
+    fn test_build_interpret_messages_history() {
+        let m = KbMatch {
+            file: "2026年.xlsx".into(),
+            sheet: "1月".into(),
+            column: "金额".into(),
+            column_index: 1,
+            value_type: "numeric".into(),
+            samples: vec!["100".into()],
+            filled_rows: 10,
+            total_rows: 10,
+            score: 80.0,
+            time_hint: "2026-01".into(),
+            why: "列名命中".into(),
+        };
+        let hist = vec![
+            ("第一问".to_string(), "第一答".to_string()),
+            ("第二问".to_string(), "第二答".to_string()),
+            ("第三问".to_string(), "第三答".to_string()),
+            ("第四问".to_string(), "第四答".to_string()),
+        ];
+        let msgs = build_interpret_messages("第五问", &[m], &hist);
+        // system + 最近3轮(6条) + 当前1条 = 8
+        assert_eq!(msgs.len(), 8, "system+3轮历史+当前");
+        assert_eq!(msgs[0].0, "system");
+        assert_eq!(msgs[1].0, "user");
+        assert_eq!(msgs[1].1, "第二问", "只保留最近 3 轮，第一问被截掉");
+        assert!(msgs[7].1.contains("第五问"));
+        assert!(msgs[7].1.contains("金额"), "当前轮应带字段清单");
+    }
+
+    /// 反馈记录带历史：conversation 字段写入；空历史不写该字段
+    #[test]
+    fn test_feedback_log_with_conversation() {
+        let dir = std::env::temp_dir().join("fs_fb_conv_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let hist = vec![("上一问".to_string(), "上一答".to_string())];
+        log_feedback(&dir, "kb", "当前问", "当前答", 1, &[]).unwrap();
+        log_feedback(&dir, "kb", "当前问2", "当前答2", 1, &hist).unwrap();
+        let content =
+            std::fs::read_to_string(feedback_dir(&dir).join("feedback.jsonl")).unwrap();
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(lines.len(), 2);
+        let v1: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+        let v2: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
+        assert!(v1.get("conversation").is_none(), "无历史不写 conversation");
+        assert_eq!(v2["conversation"][0][0], "上一问");
+        assert_eq!(v2["conversation"][0][1], "上一答");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// sharegpt 导出：带 conversation 的多轮 → 拼接历史；单轮 → 退化为 2 条
+    #[test]
+    fn test_feedback_export_sharegpt() {
+        let dir = std::env::temp_dir().join("fs_sharegpt_test");
+        let out = dir.join("out");
+        let _ = std::fs::remove_dir_all(&dir);
+        let hist = vec![("营业额为什么降了？".to_string(), "因为门诊人次下降。".to_string())];
+        log_feedback(&dir, "kb", "那住院呢？", "住院也降了。", 1, &hist).unwrap();
+        log_feedback(&dir, "kb", "怎么提升？", "先抓门诊。", 1, &[]).unwrap();
+        let msg = feedback_export_sharegpt(&dir, &out).unwrap();
+        assert!(msg.contains("2 条"), "摘要应含条数: {}", msg);
+        let files: Vec<_> = std::fs::read_dir(&out)
+            .expect("导出目录应存在")
+            .filter_map(|f| f.ok())
+            .filter(|f| f.file_name().to_string_lossy().starts_with("feedback_sharegpt_"))
+            .collect();
+        assert_eq!(files.len(), 1, "应生成 1 个 sharegpt 文件");
+        let arr: Vec<serde_json::Value> = serde_json::from_str(
+            &std::fs::read_to_string(files[0].path()).expect("sharegpt 文件应可读"),
+        )
+        .expect("sharegpt 应为合法 JSON");
+        assert_eq!(arr.len(), 2);
+        let turns = arr[0]["conversations"].as_array().unwrap();
+        assert_eq!(turns.len(), 4, "历史 2 条 + 当前 2 条");
+        assert_eq!(turns[0]["from"], "human");
+        assert_eq!(turns[1]["from"], "gpt");
+        assert_eq!(arr[1]["conversations"].as_array().unwrap().len(), 2, "单轮退化为 2 条");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 扁平消息列表 → 成对还原：只取完整轮次、丢弃末尾当前问题、最多保留 3 轮
+    #[test]
+    fn test_parse_history_pairs() {
+        let mk = |role: &str, content: &str| {
+            serde_json::json!({ "role": role, "content": content })
+        };
+        // 4 轮完整 + 1 个末尾问题（当前轮，应被丢弃）
+        let raw = vec![
+            mk("user", "第一问"),
+            mk("assistant", "第一答"),
+            mk("user", "第二问"),
+            mk("assistant", "第二答"),
+            mk("user", "第三问"),
+            mk("assistant", "第三答"),
+            mk("user", "第四问"),
+            mk("assistant", "第四答"),
+            mk("user", "当前问题"),
+        ];
+        let pairs = parse_history_pairs(raw);
+        assert_eq!(pairs.len(), 3, "只保留最近 3 轮");
+        assert_eq!(pairs[0].0, "第二问");
+        assert_eq!(pairs[0].1, "第二答");
+        assert_eq!(pairs[2].0, "第四问");
+        // 空/乱序消息 → 空
+        assert!(parse_history_pairs(vec![]).is_empty());
+        assert!(parse_history_pairs(vec![mk("assistant", "孤答")]).is_empty());
     }
 }

@@ -1400,6 +1400,15 @@ unRecommendAi() 把最近一次建议结果（lastRecommendData）发给模型�
 - 设计取舍：激活模型以文件持久化（重启软件仍生效）；坏配置自动回退默认；复制后校验大小+魔数，失败即删残件。
 - 验证：Rust 单测 47 通过（新增 test_active_model_config_roundtrip / test_is_valid_gguf_magic / test_import_llm_model_validation，只测"复制+配置"半程，避免单测依赖真实 llamafile 服务）；前端测试 198 全绿（新增 tests/llm-import.test.cjs 10 项状态行断言）；CDP 端到端：导入真实模型（1.1GB 复制 + 切激活）→ UI 状态行显示「🧪 当前为导入的微调模型」+ 重置按钮出现 → llm_interpret 用导入模型启动服务成功 → llm_reset_model 恢复默认并重启 → 清理测试文件恢复原状。
 
+**V3 7.6 多轮追问（2026-08-07 已完成，版本 2.14.4）：**
+- 需求：财务人员经常会"接着上一句问"（如先问"收入受什么影响？"再问"那住院呢？"），单轮问答每次都要重新描述背景，体验差且语料碎片化。
+- 实现：
+  - knowledge.rs：chat_completion 拆出多轮版 chat_completion_messages（messages 直接映射 OpenAI 格式，llamafile 原生支持）；interpret 增加 history 参数，新增 build_interpret_messages（system 人设 + 最近 3 轮问答 + 当前问题带字段清单，历史轮次不带字段避免上下文爆炸）；parse_history_pairs 把前端扁平 [{role,content}] 还原成 (问题,回答) 对（只保留完整轮次、丢弃末尾当前问题、最多 3 轮）。
+  - 反馈升级：log_feedback 增加 history 参数，带历史时写入 conversation 字段（[[q,a],...]），空历史不写保持老格式兼容；新增 feedback_export_sharegpt 导出多轮对话（sharegpt 格式，LLaMA-Factory 可直接消费），语料反哺区新增「💬 导出多轮对话（sharegpt）」按钮；training/dataset_info.json 登记 feedback_sharegpt key。
+  - 前端：知识库④区每标签页独立维护对话历史（WeakMap 以结果容器为键，多标签互不串扰）；解读成功才把该轮追加进历史（失败重试不会污染上下文）；结果区改为"问/答"气泡式对话流；新增「🔄 新对话」按钮一键清空；反馈时把当前轮之前的历史一并存入语料库。
+- 验证：Rust 单测 51 通过（新增 test_parse_history_pairs / test_build_interpret_messages_history / test_feedback_log_with_conversation / test_feedback_export_sharegpt）；前端测试 210 全绿（新增 tests/llm-multiturn.test.cjs 12 项：渲染顺序/转义/历史截取）；CDP 端到端：第一问"门诊收入受什么影响" → 第二问带历史"具体哪些病种贡献最大"（模型结合上一轮病种上下文回答）→ feedback_log 带历史落盘含 conversation → sharegpt 导出 4 条轮次（历史 2 + 当前 2）内容正确 → 清理测试数据。
+- 踩坑：build_interpret_messages 里 `take(6)` 本意是"最近 3 轮"，但迭代对象是"问答对"（1 对 = 2 条消息），take(6) 会保留全部 4 轮 → 单测断言 8 条失败暴露，改为 take(3) 后通过——**对"条/对"的单位换算要写单测兜底**。
+
 **V3 踩坑记录（补，2026-08-07 前端验证）：**
 7. **改前端代码后 CDP 验证"没生效"**：Tauri 会把 rontendDist（../src）**压缩嵌入到编译出的 exe 里**，直接跑 debug exe 时页面内容来自二进制内的旧副本——只改 src 目录不重新 cargo build 是无效的。排查时在 exe 里 grep 不到中文（brotli 压缩了），误判为 WebView2 缓存，浪费了时间。正确流程：**改前端 → cargo build → 重启 exe → CDP 验证**。
 8. **tauri://localhost 的 JS 模块会被 WebView2 缓存**：即使重编译嵌入新 HTML，若 script 标签 URL 不变（main.js），同一用户数据目录下可能继续用旧模块。稳妥做法：index.html 的 script 标签带版本号查询参数（main.js?v=YYYYMMDD-xx），每次前端改动同步递增——已在 index.html 注释里写明该约定。
