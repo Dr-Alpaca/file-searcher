@@ -436,8 +436,90 @@ fn search_files(
 // 第四部分：Excel 搜索命令
 // ============================================================
 
+/// 规范化根目录写法，让"同一个目录的不同写法"命中同一个索引库：
+/// - 去掉首尾空白
+/// - 相对路径转绝对路径（基于当前工作目录）
+/// - 路径存在时用 canonicalize 解析 `.` / `..`、统一大小写与分隔符
+/// - Windows：去掉 canonicalize 的 `\\?\` 前缀、盘符统一小写、`/` 统一成 `\`、去掉结尾分隔符
+fn normalize_root_dir(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    let p = std::path::Path::new(t);
+    let abs = if let Ok(c) = p.canonicalize() {
+        c
+    } else if let Ok(a) = std::path::absolute(p) {
+        a
+    } else {
+        p.to_path_buf()
+    };
+    let mut s = abs.to_string_lossy().to_string();
+
+    #[cfg(windows)]
+    {
+        // canonicalize 在 Windows 上会带 `\\?\` 前缀（如 \\?\C:\数据），去掉它，避免存进索引显示难看
+        if let Some(rest) = s.strip_prefix("\\\\?\\") {
+            s = rest.to_string();
+        }
+        // 盘符统一小写：D:\数据 -> d:\数据（避免 D: 与 d: 生成两个索引库）
+        let bytes = s.as_bytes();
+        if s.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_uppercase() {
+            let mut cs: Vec<char> = s.chars().collect();
+            cs[0] = cs[0].to_ascii_lowercase();
+            s = cs.into_iter().collect();
+        }
+        // 统一分隔符为反斜杠（D:/数据 与 D:\数据 视为同一目录）
+        s = s.replace('/', "\\");
+        // 去掉结尾分隔符（保留盘符根 C:\ 与 UNC 根）
+        while s.len() > 3 && s.ends_with('\\') {
+            s.pop();
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        while s.len() > 1 && s.ends_with('/') {
+            s.pop();
+        }
+    }
+    s
+}
+
+/// 批量规范化（去掉空串，保证所有下游拿到的都是同一写法）
+fn normalize_root_dirs(dirs: &[String]) -> Vec<String> {
+    dirs.iter()
+        .map(|d| normalize_root_dir(d))
+        .filter(|d| !d.is_empty())
+        .collect()
+}
+
+/// 计算索引库钥匙用的目录集合：
+/// 在 normalize_root_dirs 基础上，把"单个文件"的根目录替换成它所在的文件夹，
+/// 这样"指定文件搜索"与"整个目录搜索"命中同一个索引库，索引只建一次、互相增量补齐。
+fn normalize_index_key_dirs(dirs: &[String]) -> Vec<String> {
+    dirs.iter()
+        .map(|d| {
+            let n = normalize_root_dir(d);
+            if n.is_empty() {
+                return String::new();
+            }
+            let p = std::path::Path::new(&n);
+            if p.is_file() {
+                match p.parent() {
+                    Some(parent) => normalize_root_dir(&parent.to_string_lossy()),
+                    None => n,
+                }
+            } else {
+                n
+            }
+        })
+        .filter(|d| !d.is_empty())
+        .collect()
+}
+
 /// 计算索引数据库路径：放在应用 AppData 目录下，按搜索目录集合的哈希区分。
-/// 这样库位置固定、可预期，不污染用户搜索目录；相同目录集合复用同一库，不同集合各自独立。
+/// 这样库位置固定、可预期，不污染用户搜索目录；相同目录集合（无论怎么写路径）
+/// 都复用同一库，不同集合各自独立。
 fn resolve_index_db_path(
     app_handle: &tauri::AppHandle,
     root_dirs: &[String],
@@ -453,8 +535,9 @@ fn resolve_index_db_path(
         None => return String::new(),
     };
 
-    // 2. 对搜索目录集合算稳定哈希（排序后哈希，避免顺序影响）
-    let mut sorted: Vec<&String> = root_dirs.iter().collect();
+    // 2. 对搜索目录集合算稳定哈希（规范化写法 + 排序后哈希，避免顺序/写法影响）
+    //    文件根目录按父文件夹计，与目录搜索共享索引
+    let mut sorted: Vec<String> = normalize_index_key_dirs(root_dirs);
     sorted.sort();
     let mut hasher = DefaultHasher::new();
     for d in &sorted {
@@ -517,6 +600,10 @@ fn search_excel(
     config: excel_search::ExcelSearchConfig,
 ) -> Result<serde_json::Value, String> {
     let start = std::time::Instant::now();
+
+    // 统一根目录写法：同一目录不同写法（大小写/斜杠/结尾分隔符/相对路径）复用同一个索引库
+    let mut config = config;
+    config.root_dirs = normalize_root_dirs(&config.root_dirs);
 
     // 确定索引数据库路径：放在 AppData 下，按搜索目录集合哈希区分
     let db_path = resolve_index_db_path(&app_handle, &config.root_dirs);
@@ -1082,6 +1169,10 @@ fn batch_search_excel(
 ) -> Result<serde_json::Value, String> {
     let start = std::time::Instant::now();
 
+    // 统一根目录写法，与其它模式共享同一个索引库
+    let mut config = config;
+    config.search_dirs = normalize_root_dirs(&config.search_dirs);
+
     let _ = app_handle.emit("excel-progress", excel_search::ExcelSearchProgress {
         current_file: config.source_file.clone(),
         files_scanned: 0,
@@ -1465,6 +1556,7 @@ fn build_search_index(
     root_dirs: Vec<String>,
     #[allow(unused_variables)] search_depth: Option<usize>,
 ) -> Result<sqlite_index::IndexBuildStats, String> {
+    let root_dirs = normalize_root_dirs(&root_dirs);
     let db_path = resolve_index_db_path(&app_handle, &root_dirs);
     let depth = search_depth.unwrap_or(1);
     locked_build_index(&app_handle, &db_path, &root_dirs, depth)
@@ -1477,6 +1569,7 @@ fn check_index_status(
     root_dirs: Vec<String>,
     #[allow(unused_variables)] search_depth: Option<usize>,
 ) -> Result<sqlite_index::IndexStatus, String> {
+    let root_dirs = normalize_root_dirs(&root_dirs);
     let db_path = resolve_index_db_path(&app_handle, &root_dirs);
     let depth = search_depth.unwrap_or(1);
     sqlite_index::check_index_status(&db_path, &root_dirs, depth)
@@ -1488,6 +1581,7 @@ fn clear_search_index(
     app_handle: tauri::AppHandle,
     root_dirs: Vec<String>,
 ) -> Result<String, String> {
+    let root_dirs = normalize_root_dirs(&root_dirs);
     let db_path = resolve_index_db_path(&app_handle, &root_dirs);
     sqlite_index::clear_index(&db_path)?;
     Ok("索引已清除".into())
@@ -1533,18 +1627,20 @@ fn ensure_analysis_index(
     root_dirs: &[String],
     depth: usize,
 ) -> Result<String, String> {
-    let db_path = resolve_index_db_path(app_handle, root_dirs);
+    // 统一根目录写法：分析/建议模式与搜索模式共享同一个索引库
+    let root_dirs = normalize_root_dirs(root_dirs);
+    let db_path = resolve_index_db_path(app_handle, &root_dirs);
     if db_path.is_empty() {
         return Err("无法定位索引目录".into());
     }
     if !sqlite_index::index_exists(&db_path) {
-        locked_build_index(app_handle, &db_path, root_dirs, depth)
+        locked_build_index(app_handle, &db_path, &root_dirs, depth)
             .map_err(|e| format!("索引构建失败: {}", e))?;
     } else {
-        match sqlite_index::check_index_status(&db_path, root_dirs, depth) {
+        match sqlite_index::check_index_status(&db_path, &root_dirs, depth) {
             Ok(status) if status.stale_files == 0 && status.missing_files == 0 => {}
             _ => {
-                let _ = locked_update_index(app_handle, &db_path, root_dirs, depth);
+                let _ = locked_update_index(app_handle, &db_path, &root_dirs, depth);
             }
         }
     }
@@ -1606,4 +1702,61 @@ pub fn run() {
         .run(tauri::generate_context!())
         // 如果出错，直接崩溃并显示错误信息
         .expect("启动程序时出错");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 同一目录的不同写法（盘符大小写 / 正反斜杠 / 结尾分隔符 / 相对路径）
+    /// 必须归一化成同一个字符串，从而命中同一个索引库。
+    #[test]
+    fn test_normalize_root_dir_same_dir_different_spelling() {
+        let dir = std::env::temp_dir().join("fs_index_norm_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let raw = dir.to_string_lossy().to_string();
+
+        let mut variants = vec![raw.clone()];
+        #[cfg(windows)]
+        {
+            let lower_drive = raw
+                .chars()
+                .enumerate()
+                .map(|(i, c)| if i == 0 { c.to_ascii_lowercase() } else { c })
+                .collect::<String>();
+            variants.push(lower_drive);
+            variants.push(raw.replace('\\', "/"));          // D:/数据
+            variants.push(format!("{}\\", raw));            // 结尾反斜杠
+            variants.push(format!("{}/", raw));             // 结尾正斜杠
+        }
+
+        let normalized: std::collections::HashSet<String> =
+            variants.iter().map(|v| normalize_root_dir(v)).collect();
+        assert_eq!(normalized.len(), 1, "不同写法应归一化一致: {:?}", variants);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 空串与空白串归一化为空
+    #[test]
+    fn test_normalize_root_dir_empty() {
+        assert_eq!(normalize_root_dir(""), "");
+        assert_eq!(normalize_root_dir("   "), "");
+    }
+
+    /// 指定"单个文件"搜索时，索引库钥匙用其父目录：
+    /// 单文件搜索与整目录搜索命中同一个索引库，避免重复建索引。
+    #[test]
+    fn test_index_key_file_uses_parent_dir() {
+        let dir = std::env::temp_dir().join("fs_index_key_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.xlsx");
+        std::fs::write(&file, b"x").unwrap();
+
+        let dir_key = normalize_index_key_dirs(&[dir.to_string_lossy().to_string()]);
+        let file_key = normalize_index_key_dirs(&[file.to_string_lossy().to_string()]);
+        assert_eq!(dir_key, file_key, "文件根目录应与父目录命中同一索引库");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
