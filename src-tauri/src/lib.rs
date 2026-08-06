@@ -9,6 +9,7 @@
 // ============================================================
 
 // --- 声明子模块 ---
+mod analyze;
 mod excel_search;
 mod sqlite_index;
 mod lightweight_xlsx;
@@ -1495,13 +1496,85 @@ fn clear_all_indexes(app_handle: tauri::AppHandle) -> Result<String, String> {
 /// 2. 注册对话框插件（用于"浏览文件夹"功能）
 /// 3. 注册 search_files 命令（让前端能调用它）
 /// 4. 运行应用
+/// 分析命令共用：确保索引可用，返回索引库路径
+fn ensure_analysis_index(
+    app_handle: &tauri::AppHandle,
+    root_dirs: &[String],
+    depth: usize,
+) -> Result<String, String> {
+    let db_path = resolve_index_db_path(app_handle, root_dirs);
+    if db_path.is_empty() {
+        return Err("无法定位索引目录".into());
+    }
+    if !sqlite_index::index_exists(&db_path) {
+        sqlite_index::build_index(app_handle, &db_path, root_dirs, depth)
+            .map_err(|e| format!("索引构建失败: {}", e))?;
+    } else {
+        match sqlite_index::check_index_status(&db_path, root_dirs, depth) {
+            Ok(status) if status.stale_files == 0 && status.missing_files == 0 => {}
+            _ => {
+                let _ = sqlite_index::update_index(app_handle, &db_path, root_dirs, depth);
+            }
+        }
+    }
+    Ok(db_path)
+}
+
+/// 快速分类统计（如：张三医生的病人分几类、每类多少）
+#[tauri::command]
+fn analyze_category_stats(
+    app_handle: tauri::AppHandle,
+    config: analyze::CategoryStatsConfig,
+) -> Result<analyze::CategoryStatsResult, String> {
+    let depth = config.search_depth.unwrap_or(0);
+    let db_path = ensure_analysis_index(&app_handle, &config.root_dirs, depth)?;
+    analyze::category_stats(&db_path, &config)
+}
+
+/// 双目录/文件对比（文件、表、列名差异）
+#[tauri::command]
+fn analyze_compare_dirs(
+    app_handle: tauri::AppHandle,
+    config: analyze::CompareDirsConfig,
+) -> Result<analyze::CompareResult, String> {
+    let depth = config.search_depth.unwrap_or(0);
+    if config.dir_a.trim().is_empty() || config.dir_b.trim().is_empty() {
+        return Err("请填写目录 A 和目录 B".into());
+    }
+    let db_a = ensure_analysis_index(&app_handle, &[config.dir_a.clone()], depth)?;
+    let db_b = ensure_analysis_index(&app_handle, &[config.dir_b.clone()], depth)?;
+    analyze::compare_dirs(&db_a, &db_b, &config)
+}
+
+/// 两列数值的 Pearson 相关系数
+#[tauri::command]
+fn analyze_correlation(
+    app_handle: tauri::AppHandle,
+    config: analyze::CorrelationConfig,
+) -> Result<analyze::CorrelationResult, String> {
+    let depth = config.search_depth.unwrap_or(0);
+    let db_path = ensure_analysis_index(&app_handle, &config.root_dirs, depth)?;
+    analyze::correlation(&db_path, &config)
+}
+
+/// 找出与目标列最相关的字段
+#[tauri::command]
+fn analyze_correlation_target(
+    app_handle: tauri::AppHandle,
+    config: analyze::CorrelationTargetConfig,
+) -> Result<Vec<analyze::PairCorrelation>, String> {
+    let depth = config.search_depth.unwrap_or(0);
+    let db_path = ensure_analysis_index(&app_handle, &config.root_dirs, depth)?;
+    analyze::correlation_target(&db_path, &config)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         // 注册插件：系统对话框（浏览文件夹时使用）
         .plugin(tauri_plugin_dialog::init())
         // 注册命令：把 search_files 函数暴露给前端
-        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes])
+        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes, analyze_category_stats, analyze_compare_dirs, analyze_correlation, analyze_correlation_target])
         // 加载配置并运行
         .run(tauri::generate_context!())
         // 如果出错，直接崩溃并显示错误信息

@@ -1,6 +1,6 @@
 # File Searcher — 项目结构与功能文档
 
-> 最后更新：2026-07-28（v2.2）
+> 最后更新：2026-08-06（v2.3+ 分析模式）
 
 ## 项目概览
 
@@ -47,6 +47,7 @@ file-searcher/
 │       ├── lib.rs            # 后端入口 + 文本搜索 + Tauri 命令注册
 │       ├── excel_search.rs   # Excel 搜索模块（核心，2300+行）
 │       ├── sqlite_index.rs   # SQLite 索引管理
+│       ├── analyze.rs        # 分析模式（分类统计/双目录对比/相关性）
 │       └── lightweight_xlsx.rs # 轻量 xlsx 读取器
 └── .github/workflows/
     └── build.yml             # GitHub Actions 自动构建（tag push 触发）
@@ -56,17 +57,21 @@ file-searcher/
 
 ## 前端 ([src/index.html](src/index.html))
 
-### 两种模式
+### 模式切换
 
 通过顶部标签切换，由 JS 控制显示/隐藏：
 
-1. **文本搜索模式** — 搜索普通文本文件中的关键字
-   - 输入：关键字、目录、文件类型过滤、正则/大小写选项、深度限制、大小限制
-2. **Excel 检索模式** — 搜索 Excel 文件内容
+1. **引导模式** — 分步骤引导完成搜索，条件分支自动跳转
+   - 步骤顺序：您想做什么（模式）→ 搜索类型 → 关键字来源/输入 → 搜索范围 → 确认
+   - 支持多关键字（每行一个）、深度 0=不限（全深度）
+2. **高级模式** — Excel 精确/关联/批量搜索
    - 精确匹配：在 Excel 所有单元格中搜索关键字
    - 关联匹配：根据关联字段（如住院号）找到相关记录
    - 批量搜索：从指定 Excel 范围读取多个关键字，逐一搜索
    - **多目录支持**：可添加多个搜索目录
+3. **分析模式（医院财务）** — 见下方"分析模式"一节
+4. **文本搜索模式** — 搜索普通文本文件中的关键字
+   - 输入：关键字、目录、文件类型过滤、正则/大小写选项、深度限制、大小限制
 
 ### 核心 UI 组件
 
@@ -127,6 +132,38 @@ await invoke('plugin:dialog|save', { options: { ... } });
 
 ---
 
+## 分析模式（医院财务）([src-tauri/src/analyze.rs](src-tauri/src/analyze.rs))
+
+在顶部新增"📊 分析模式"标签页，与高级模式平行，不改动原有布局。三个工具全部复用 SQLite 索引（`cells` 表），首次使用某目录时自动建索引。
+
+### 工具1：快速分类统计（`analyze_category_stats`）
+
+解决"张三医生的病人分几类、每类多少"这类问题：
+
+- 数据目录/文件 + 深度（0=不限）
+- 可选筛选：字段=值（如 医生=张三）
+- 分类字段（如 病人类别）+ 可选求和字段（逗号分隔多个）
+
+输出每类的行数、占比、各求和字段的合计与数值个数。行按"文件+表+行号"去重。
+
+### 工具2：双目录/文件对比（`analyze_compare_dirs`）
+
+解决"同样的数据两边字段对不上"的问题：
+
+- 仅 A 有 / 仅 B 有的文件（含行数）
+- 两边同名文件的：行数差异、仅 A 有/仅 B 有的工作表、仅 A 有/仅 B 有的列名
+
+### 工具3：相关性分析（`analyze_correlation` / `analyze_correlation_target`）
+
+辅助判断"营业额下降跟什么有关"：
+
+- 两列数值的 Pearson 相关系数 r、R²、均值、有效样本数
+- 目标列模式：扫描其它字段（默认最多 40 个），按 |r| 排序返回最相关的 15 个
+
+数值解析兼容 `1,200.50`、`￥800`、`1,200元`、`(50)` 负数等中文财务常见格式。
+
+---
+
 ## Rust 后端 — 入口 ([src-tauri/src/lib.rs](src-tauri/src/lib.rs))
 
 ### 注册的 Tauri 命令
@@ -138,6 +175,10 @@ await invoke('plugin:dialog|save', { options: { ... } });
 | `batch_search_excel` | `batch_search_excel()` | 批量搜索 |
 | `export_excel` | `export_excel()` | 导出到 Excel 文件 |
 | `export_word` | `export_word()` | 导出到 Word 文档 |
+| `analyze_category_stats` | `analyze_category_stats()` | 快速分类统计（筛选+分组计数+求和） |
+| `analyze_compare_dirs` | `analyze_compare_dirs()` | 双目录/文件对比（文件/表/列差异） |
+| `analyze_correlation` | `analyze_correlation()` | 两列数值 Pearson 相关系数 |
+| `analyze_correlation_target` | `analyze_correlation_target()` | 找与目标列最相关的字段 |
 
 ### 数据结构
 

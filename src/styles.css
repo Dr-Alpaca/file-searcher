@@ -1100,3 +1100,36 @@ footer#footer {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 }
+
+/* ============== 分析模式（医院财务） ============== */
+.ana-result {
+  margin-top: 10px;
+  max-height: 420px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  background: var(--bg-surface);
+}
+.ana-result table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+.ana-result th,
+.ana-result td {
+  border: 1px solid var(--border);
+  padding: 5px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+.ana-result th {
+  background: var(--bg-secondary);
+  font-weight: 600;
+}
+.ana-note {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+}

@@ -21,6 +21,7 @@
         <div class="mode-tabs">
           <button id="tab-guide" class="mode-tab active">🧭 引导模式</button>
           <button id="tab-advanced" class="mode-tab">📋 高级模式</button>
+          <button id="tab-analyze" class="mode-tab">📊 分析模式</button>
           <button id="tab-text" class="mode-tab">📄 文本搜索</button>
         </div>
       </div>
@@ -147,6 +148,116 @@
             </select>
           </div>
         </div>
+      </div>
+    </section>
+
+    <!-- ============== 分析模式（医院财务） ============== -->
+    <section id="analyze-panel" class="search-panel" style="display:none;">
+
+      <!-- 工具1: 快速分类统计 -->
+      <div class="batch-section">
+        <div class="batch-header">🧮 快速分类统计（例：筛选 医生=张三，按 病人类别 分组，看每类病人多少）</div>
+        <div class="batch-row">
+          <div class="option-group">
+            <label for="ana-cat-dir">📂 数据目录 / 文件</label>
+            <div class="dir-input">
+              <input type="text" id="ana-cat-dir" placeholder="选择或输入 Excel 目录/文件..." style="width:260px;" />
+              <button class="btn btn-small ana-browse-dir">📁 浏览</button>
+            </div>
+          </div>
+          <div class="option-group">
+            <label for="ana-cat-depth" title="0=不限深度">⏬ 深度</label>
+            <input type="number" id="ana-cat-depth" value="0" min="0" max="20" style="width:64px;" />
+          </div>
+          <div class="option-group">
+            <label for="ana-cat-filter-field">筛选字段（可选）</label>
+            <input type="text" id="ana-cat-filter-field" placeholder="如: 医生" style="width:110px;" />
+          </div>
+          <div class="option-group">
+            <label for="ana-cat-filter-value">筛选值（可选）</label>
+            <input type="text" id="ana-cat-filter-value" placeholder="如: 张三" style="width:110px;" />
+          </div>
+          <div class="option-group">
+            <label for="ana-cat-field">📊 分类字段</label>
+            <input type="text" id="ana-cat-field" placeholder="如: 病人类别" style="width:130px;" />
+          </div>
+          <div class="option-group">
+            <label for="ana-cat-sum">求和字段（可选，逗号分隔）</label>
+            <input type="text" id="ana-cat-sum" placeholder="如: 金额,押金" style="width:170px;" />
+          </div>
+          <div class="option-group" style="align-self:flex-end;">
+            <button id="btn-ana-category" class="btn btn-primary">🧮 开始统计</button>
+          </div>
+        </div>
+        <div id="ana-category-result" class="ana-result"></div>
+      </div>
+
+      <!-- 工具2: 双目录/文件对比 -->
+      <div class="batch-section">
+        <div class="batch-header">🔀 双目录 / 双文件对比（找文件、表、列名的差异，定位"两边字段对不上"）</div>
+        <div class="batch-row">
+          <div class="option-group">
+            <label for="ana-cmp-a">📂 目录 / 文件 A</label>
+            <div class="dir-input">
+              <input type="text" id="ana-cmp-a" placeholder="如: 2025年数据" style="width:240px;" />
+              <button class="btn btn-small ana-browse-dir">📁 浏览</button>
+            </div>
+          </div>
+          <div class="option-group">
+            <label for="ana-cmp-b">📂 目录 / 文件 B</label>
+            <div class="dir-input">
+              <input type="text" id="ana-cmp-b" placeholder="如: 2026年数据" style="width:240px;" />
+              <button class="btn btn-small ana-browse-dir">📁 浏览</button>
+            </div>
+          </div>
+          <div class="option-group">
+            <label for="ana-cmp-depth" title="0=不限深度">⏬ 深度</label>
+            <input type="number" id="ana-cmp-depth" value="0" min="0" max="20" style="width:64px;" />
+          </div>
+          <div class="option-group" style="align-self:flex-end;">
+            <button id="btn-ana-compare" class="btn btn-primary">🔀 开始对比</button>
+          </div>
+        </div>
+        <div id="ana-compare-result" class="ana-result"></div>
+      </div>
+
+      <!-- 工具3: 相关性分析 -->
+      <div class="batch-section">
+        <div class="batch-header">📈 相关性分析（两列数值的关系；或找与目标列最相关的字段，辅助判断"营业额下降跟什么有关"）</div>
+        <div class="batch-row">
+          <div class="option-group">
+            <label for="ana-corr-dir">📂 数据目录 / 文件</label>
+            <div class="dir-input">
+              <input type="text" id="ana-corr-dir" placeholder="选择或输入 Excel 目录/文件..." style="width:260px;" />
+              <button class="btn btn-small ana-browse-dir">📁 浏览</button>
+            </div>
+          </div>
+          <div class="option-group">
+            <label for="ana-corr-depth" title="0=不限深度">⏬ 深度</label>
+            <input type="number" id="ana-corr-depth" value="0" min="0" max="20" style="width:64px;" />
+          </div>
+          <div class="option-group">
+            <label for="ana-corr-a">列 A</label>
+            <input type="text" id="ana-corr-a" placeholder="如: 营业额" style="width:120px;" />
+          </div>
+          <div class="option-group">
+            <label for="ana-corr-b">列 B</label>
+            <input type="text" id="ana-corr-b" placeholder="如: 门诊人次" style="width:120px;" />
+          </div>
+          <div class="option-group" style="align-self:flex-end;">
+            <button id="btn-ana-corr" class="btn btn-primary">📈 计算相关</button>
+          </div>
+        </div>
+        <div class="batch-row" style="margin-top:6px;">
+          <div class="option-group">
+            <label for="ana-corr-target">🎯 目标列（找与它最相关的字段）</label>
+            <input type="text" id="ana-corr-target" placeholder="如: 营业额" style="width:170px;" />
+          </div>
+          <div class="option-group" style="align-self:flex-end;">
+            <button id="btn-ana-corr-target" class="btn btn-secondary">🎯 找相关字段</button>
+          </div>
+        </div>
+        <div id="ana-correlation-result" class="ana-result"></div>
       </div>
     </section>
 
