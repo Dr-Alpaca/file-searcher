@@ -2751,6 +2751,49 @@ pub fn interpret(
     chat_completion(port, &prompt)
 }
 
+/// V3 建议模式解读：把「建议模式」算好的精确分析结果（JSON）交给本地小模型，
+/// 生成"下一步怎么办"的大白话建议。数字全部来自软件精确计算，模型只负责翻译与排序建议。
+pub fn interpret_recommendations(
+    data_dir: &std::path::Path,
+    question: &str,
+    result_json: &str,
+    progress: &mut dyn FnMut(&str, u64, u64),
+) -> Result<String, String> {
+    progress("正在启动本地模型服务（首次加载约 1.1GB 模型，请耐心等待）...", 0, 0);
+    let port = ensure_server(data_dir)?;
+    let question = question.trim();
+    let question_part = if question.is_empty() {
+        "请全面分析".to_string()
+    } else {
+        format!("用户额外关注：{}", question)
+    };
+    let prompt = format!(
+        "你是医院财务分析大师。用户想提升指标「{}」。\n\n\
+         以下是软件用本地 Excel 数据精确计算出的分析结果（JSON，数字都是真实计算值，不是模型推算的）：\n{}\n\n\
+         请用大白话给医院财务人员讲解，要求：\n\
+         1. 先概括该指标现在的状况（合计、均值、有效数据量、空值情况）；\n\
+         2. 指出与它关系最强的字段：方向（正相关/负相关）、强度、说明什么业务含义；\n\
+         3. 按分类看哪些类别贡献最大、哪些在拖后腿；\n\
+         4. 给出 3~5 条可执行的提升建议，尽量落到「查哪个表、看哪个字段、怎么操作」；\n\
+         5. 不要编造 JSON 里没有的数字；回答控制在 400 字以内，先给结论、再用要点展开。\n\n\
+         {}",
+        extract_target_from_result(&result_json),
+        result_json,
+        question_part
+    );
+    progress("本地模型正在生成提升建议...", 0, 0);
+    chat_completion(port, &prompt)
+}
+
+/// 从建议结果 JSON 里取出"目标指标"名称（提示词第一句要用）
+fn extract_target_from_result(result_json: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(result_json)
+        .ok()
+        .and_then(|v| v.get("target").and_then(|t| t.as_str()).map(|s| s.to_string()))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "目标指标".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -2294,6 +2294,9 @@ document.getElementById('ana-reset').addEventListener('click', () => {
 
 document.getElementById('btn-rec-run').addEventListener('click', runRecommend);
 
+// V3 7.2：保存最近一次建议模式分析结果，供"AI 解读"按钮转交本地小模型
+let lastRecommendData = null;
+
 /** 金额格式化：保留两位小数、千分位，非数字显示 — */
 function fmtMoney(v) {
   if (v == null || isNaN(v)) return '—';
@@ -2318,6 +2321,7 @@ async function runRecommend() {
   statusText.textContent = '💡 正在生成建议...';
   try {
     const d = await invoke('analyze_recommendations', { config });
+    lastRecommendData = d;   // 供 AI 解读使用（数字全部来自精确计算）
     if (stashBackgroundResult(box, () => renderRecommend(box, d), ['rec-result'])) return;
     renderRecommend(box, d);
     statusText.textContent = '✅ 建议生成完成';
@@ -2396,6 +2400,30 @@ function renderRecommend(box, d) {
   }
   box.innerHTML = html;
 }
+
+/** AI 解读（V3 7.2）：把最近一次建议分析结果交给本地小模型，生成"下一步怎么办" */
+async function runRecommendAi() {
+  const btn = document.getElementById('btn-rec-ai');
+  const box = document.getElementById('rec-ai-result');
+  if (!btn || !box) return;
+  if (!lastRecommendData) {
+    box.innerHTML = '<div style="color:var(--text-muted);font-size:19px;">请先点击「💡 生成建议」得到分析结果，再让 AI 解读。</div>';
+    return;
+  }
+  const q = (document.getElementById('rec-ai-question')?.value || '').trim();
+  btn.disabled = true;
+  box.innerHTML = '<div style="color:var(--text-muted);font-size:19px;">🤖 正在用本地小模型解读（首次需下载模型并加载，约 30~60 秒，请耐心等待）...</div>';
+  try {
+    const answer = await invoke('llm_recommendations', { question: q, result: lastRecommendData });
+    box.innerHTML = escapeHtml(answer);
+  } catch (e) {
+    box.innerHTML = '<div style="color:#dc2626;font-size:19px;">❌ AI 解读失败: ' + escapeHtml(e?.message || e) + '</div>';
+  } finally {
+    btn.disabled = false;
+  }
+}
+document.getElementById('btn-rec-ai')?.addEventListener('click', runRecommendAi);
+document.getElementById('rec-ai-question')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') runRecommendAi(); });
 
 /** 建议模式结果 → 结果中心条目（相关字段证据表 + 分类洞察表） */
 function recommendDataToCenter(d) {

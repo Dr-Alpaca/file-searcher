@@ -228,6 +228,14 @@
             <button id="btn-rec-run" class="btn btn-primary">💡 生成建议</button>
           </div>
         </div>
+        <!-- V3 7.2：AI 解读——把上面精确算出的分析结果交给本地小模型，翻译成"下一步怎么办" -->
+        <div class="batch-row" style="align-items:center;gap:10px;flex-wrap:wrap;margin-top:6px;">
+          <span style="font-size:19px;font-weight:600;color:var(--text-secondary);">🤖 AI 解读（离线小模型，可选）：</span>
+          <input type="text" id="rec-ai-question" placeholder="可选：补充你的关注点，如：预算有限先抓哪一类？留空则让模型全面分析" style="flex:1;min-width:220px;padding:8px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;" />
+          <button id="btn-rec-ai" class="btn btn-primary">🤖 AI 解读</button>
+        </div>
+        <div style="margin-top:4px;font-size:19px;color:var(--text-muted);">需先在上方「💡 生成建议」得到结果；首次使用需下载本地模型（约 1.1GB），解读完全离线、不上传数据</div>
+        <div id="rec-ai-result" class="ana-result" style="margin-top:8px;white-space:pre-wrap;line-height:1.7;"></div>
         <div id="rec-result" class="ana-result"></div>
       </div>
     </section>
