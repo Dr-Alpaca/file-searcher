@@ -65,7 +65,6 @@ const resultsList = document.getElementById('results-list');
 const excelResultsList = document.getElementById('excel-results-list');
 const statusText = document.getElementById('status-text');
 const statusStats = document.getElementById('status-stats');
-const footerInfo = document.getElementById('footer-info');
 
 // ============================================================
 // 第二部分：程序状态
@@ -2482,7 +2481,7 @@ setupListeners();
 setTimeout(() => { try { guide.start(); } catch (e) { console.error('引导模式初始化失败:', e); } }, 50);
 
 statusText.textContent = '就绪 - 输入关键字搜索 Excel';
-console.log('Flash Searcher v2.9.5 已加载');
+console.log('Flash Searcher v2.9.6 已加载');
 
 // ============================================================
 // 引导式提问界面
