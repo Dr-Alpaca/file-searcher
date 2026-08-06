@@ -3403,7 +3403,7 @@ if (tplWizReset) tplWizReset.addEventListener('click', templateWizardReset);
 const tplWizToEditor = document.getElementById('tpl-wizard-to-editor');
 if (tplWizToEditor) tplWizToEditor.addEventListener('click', () => { templateView = 'editor'; renderTemplateView(); });
 const tplEdToWizard = document.getElementById('tpl-editor-to-wizard');
-if (tplEdToWizard) tplEdToWizard.addEventListener('click', () => { templateView = 'wizard'; renderTemplateWizard(); });
+if (tplEdToWizard) tplEdToWizard.addEventListener('click', () => { templateView = 'wizard'; renderTemplateView(); });
 
 // ============================================================
 // 第五部分：文本搜索（原有功能）
@@ -4822,3 +4822,18 @@ openTab('template');
 
 // 启动分离窗口支持：主窗口注册"并入"监听；分离窗口认领自己的标签数据
 initDetachedWindow();
+
+// ============================================================
+// 调试钩子（CDP 自动化验证 / 控制台排查用）：
+// 把模块内部状态暴露到 window.__FS__，方便脚本读取与断言
+// ============================================================
+window.__FS__ = {
+  get tabs() { return tabs; },
+  get activeTabId() { return activeTabId; },
+  get currentMode() { return currentMode; },
+  get templateView() { return templateView; },
+  get templateWizard() { return templateWizard; },
+  get templateCurrentFeature() { return templateCurrentFeature; },
+  get guide() { return guide; },
+  get analyzeGuide() { return analyzeGuide; },
+};
