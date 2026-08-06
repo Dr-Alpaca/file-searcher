@@ -22,6 +22,7 @@
           <button id="tab-guide" class="mode-tab active">🧭 引导模式</button>
           <button id="tab-advanced" class="mode-tab">📋 高级模式</button>
           <button id="tab-analyze" class="mode-tab">📊 分析模式</button>
+          <button id="tab-assistant" class="mode-tab">🤖 智能助手</button>
           <button id="tab-text" class="mode-tab">📄 文本搜索</button>
         </div>
       </div>
@@ -261,6 +262,28 @@
       </div>
     </section>
 
+    <!-- ============== 智能助手（用大白话提问） ============== -->
+    <section id="assistant-panel" class="search-panel" style="display:none;">
+      <div class="batch-section">
+        <div class="batch-header">🤖 智能助手 — 用大白话描述你想做的事，我帮你生成操作步骤，可一键自动执行</div>
+        <div class="search-row" style="margin-bottom:0;">
+          <div class="search-input-group" style="flex:1;">
+            <div class="search-input-row">
+              <textarea id="assistant-question" rows="3" placeholder="例如：&#10;· 统计张三医生的病人分为几类，每类多少&#10;· 看看哪些人在名单里出现过&#10;· 对比2025和2026两个文件夹，字段哪里对不上&#10;· 营业额下降，和哪些字段最相关" style="flex:1;padding:7px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:13px;font-family:var(--font-sans);outline:none;resize:vertical;"></textarea>
+              <button id="btn-assistant-ask" class="btn btn-primary">🤖 生成建议</button>
+            </div>
+          </div>
+        </div>
+        <div style="margin-top:6px;font-size:12px;color:var(--text-muted);">
+          支持的说法：搜索 / 判断是否出现 / 统计次数 / 聚合求和 / 批量搜索 / 分类统计 / 双目录对比 / 相关性分析 / 导出 / 索引维护
+        </div>
+        <div id="assistant-result" class="ana-result" style="display:none;"></div>
+        <div id="assistant-examples" class="ana-result" style="margin-top:8px;">
+          <div class="ana-note" style="font-weight:600;">💡 不知道怎么说？点下面示例自动填入：</div>
+          <div id="assistant-example-list"></div>
+        </div>
+      </div>
+    </section>
     <!-- ============== 文本搜索面板 ============== -->
     <section id="search-panel-text" class="search-panel" style="display:none;">
       <div class="search-row">
