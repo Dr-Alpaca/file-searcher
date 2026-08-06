@@ -155,7 +155,7 @@ body {
 
 /* ---- 左侧导航栏（VSCode 风格） ---- */
 #sidebar {
-  width: 56px;
+  width: 160px;
   flex-shrink: 0;
   background: #1a2332;
   display: flex;
@@ -166,7 +166,7 @@ body {
   transition: width 0.2s ease;
   z-index: 30;
 }
-#sidebar:hover { width: 160px; }
+#sidebar.collapsed { width: 56px; }
 .sidebar-logo {
   font-size:38px;
   margin-bottom: 12px;
@@ -206,11 +206,11 @@ body {
 }
 .sidebar-icon { font-size:29px; flex-shrink: 0; width: 24px; text-align: center; }
 .sidebar-label {
-  opacity: 0;
+  opacity: 1;
   transition: opacity 0.2s ease;
   font-weight: 500;
 }
-#sidebar:hover .sidebar-label { opacity: 1; }
+#sidebar.collapsed .sidebar-label { opacity: 0; }
 .sidebar-divider {
   width: 80%;
   height: 1px;
@@ -219,9 +219,35 @@ body {
 }
 .sidebar-footer {
   margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+#sidebar-version {
   font-size:16px;
   color: #8fa1b5;
   opacity: 0.85;
+  white-space: nowrap;
+  transition: opacity 0.2s ease;
+}
+#sidebar.collapsed #sidebar-version { opacity: 0; }
+.sidebar-toggle {
+  width: 36px;
+  height: 32px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #b8c4d0;
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+  font-family: var(--font-sans);
+  flex-shrink: 0;
+}
+.sidebar-toggle:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
 }
 
 /* ---- 右侧主内容区 ---- */
@@ -812,7 +838,7 @@ input[type="number"] {
   display: none !important;
 }
 
-/* 智能助手直接展示搜索结果：去掉 420px 高度限制，让结果随面板整体滚动 */
+/* 智能模式直接展示搜索结果：去掉 420px 高度限制，让结果随面板整体滚动 */
 .assistant-search-result {
   max-height: none;
 }

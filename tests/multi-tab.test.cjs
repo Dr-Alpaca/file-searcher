@@ -12,7 +12,7 @@ const path = require('path');
 const srcPath = path.join(__dirname, '..', 'src', 'main.js');
 const src = fs.readFileSync(srcPath, 'utf8');
 const start = src.indexOf("const sidebarItems = document.querySelectorAll('.sidebar-item');");
-const end = src.indexOf('// 智能助手（医院财务）');
+const end = src.indexOf('// 智能模式（医院财务）');
 if (start < 0 || end < 0 || end <= start) {
   console.error('❌ 无法在 main.js 中找到多标签代码段，请检查代码结构');
   process.exit(1);

@@ -26,9 +26,9 @@
           <span class="sidebar-icon">📊</span>
           <span class="sidebar-label">分析模式</span>
         </button>
-        <button class="sidebar-item" data-target="assistant-panel" title="智能助手">
+        <button class="sidebar-item" data-target="assistant-panel" title="智能模式">
           <span class="sidebar-icon">🤖</span>
-          <span class="sidebar-label">智能助手</span>
+          <span class="sidebar-label">智能模式</span>
         </button>
         <button class="sidebar-item" data-target="recommend-panel" title="建议模式">
           <span class="sidebar-icon">💡</span>
@@ -40,7 +40,10 @@
           <span class="sidebar-label">文本搜索</span>
         </button>
       </nav>
-      <div class="sidebar-footer" id="sidebar-version">v2.9.9</div>
+      <div class="sidebar-footer">
+        <div id="sidebar-version">v2.9.9</div>
+        <button id="sidebar-toggle" class="sidebar-toggle" title="收起侧边栏">«</button>
+      </div>
     </aside>
 
     <!-- ============== 右侧主内容区 ============== -->
@@ -56,7 +59,7 @@
         <div class="topbar-actions">
           <button id="btn-theme-toggle" class="topbar-btn" title="切换深色 / 浅色主题">🌙 深色模式</button>
           <button id="btn-clear-index-global" class="topbar-btn" title="清空 AppData 中的全部搜索索引，释放磁盘空间">🗑 清空索引</button>
-          <button id="btn-open-help" class="topbar-btn" title="不知道怎么操作？打开智能助手">❓ 使用帮助</button>
+          <button id="btn-open-help" class="topbar-btn" title="不知道怎么操作？打开智能模式">❓ 使用帮助</button>
         </div>
       </header>
 
@@ -233,10 +236,10 @@
       </div>
     </section>
 
-    <!-- ============== 智能助手（用大白话提问） ============== -->
+    <!-- ============== 智能模式（用大白话提问） ============== -->
     <section id="assistant-panel" class="search-panel" style="display:none;">
       <div class="batch-section">
-        <div class="batch-header">🤖 智能助手 — 告诉我你想做的事</div>
+        <div class="batch-header">🤖 智能模式 — 告诉我你想做的事</div>
         <div class="search-row" style="margin-bottom:0;">
           <div class="search-input-group" style="flex:1;">
             <div class="search-input-row">

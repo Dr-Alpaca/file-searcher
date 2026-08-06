@@ -192,7 +192,7 @@ const panelMap = {
 const MODE_META = {
   guide:     { name: '引导模式', icon: '🧭', panel: guidePanel },
   analyze:   { name: '分析模式', icon: '📊', panel: panelAnalyze },
-  assistant: { name: '智能助手', icon: '🤖', panel: panelAssistant },
+  assistant: { name: '智能模式', icon: '🤖', panel: panelAssistant },
   recommend: { name: '建议模式', icon: '💡', panel: panelRecommend },
   text:      { name: '文本搜索', icon: '📄', panel: panelText },
 };
@@ -589,7 +589,7 @@ function switchMode(mode) {
     renderAnalyzeGuide();
     updateAnalyzeNav();
   } else if (mode === 'assistant') {
-    statusText.textContent = '智能助手 - 告诉我你想做的事';
+    statusText.textContent = '智能模式 - 告诉我你想做的事';
   } else if (mode === 'recommend') {
     statusText.textContent = '建议模式 - 输入想提升的指标，软件综合分析数据并给出提升建议';
   } else if (mode === 'text') {
@@ -628,11 +628,26 @@ btnThemeToggle.addEventListener('click', () => {
 
 btnClearIndexGlobal.addEventListener('click', () => clearAllIndexes(btnClearIndexGlobal));
 
-// 使用帮助：打开智能助手（里面有示例与操作引导）
+// 使用帮助：打开智能模式（里面有示例与操作引导）
 btnOpenHelp.addEventListener('click', () => openTab('assistant'));
 
+// ---- 侧边栏展开 / 收起（默认展开，按钮切换，记住用户选择） ----
+const sidebarEl = document.getElementById('sidebar');
+const sidebarToggle = document.getElementById('sidebar-toggle');
+function applySidebar(collapsed) {
+  if (!sidebarEl || !sidebarToggle) return;
+  sidebarEl.classList.toggle('collapsed', collapsed);
+  sidebarToggle.textContent = collapsed ? '»' : '«';
+  sidebarToggle.title = collapsed ? '展开侧边栏' : '收起侧边栏';
+  try { localStorage.setItem('fs-sidebar', collapsed ? 'collapsed' : 'expanded'); } catch (e) { /* 存储失败不影响使用 */ }
+}
+let savedSidebar = 'expanded';
+try { savedSidebar = localStorage.getItem('fs-sidebar') || 'expanded'; } catch (e) { /* 读取失败默认展开 */ }
+applySidebar(savedSidebar === 'collapsed');
+if (sidebarToggle) sidebarToggle.addEventListener('click', () => applySidebar(!sidebarEl.classList.contains('collapsed')));
+
 // ============================================================
-// 智能助手（医院财务）：意图识别 + 操作建议 + 自动执行
+// 智能模式（医院财务）：意图识别 + 操作建议 + 自动执行
 // ============================================================
 
 // ---- 文本提取工具 ----
@@ -826,7 +841,7 @@ async function assistantRunSearch(opts) {
       if (stashBackgroundResult(box, () => renderMultiKeywordResults(data, box), ['assistant-result'])) return;
       renderMultiKeywordResults(data, box);
     }
-    statusText.textContent = '✅ 搜索完成，结果已在智能助手中显示';
+    statusText.textContent = '✅ 搜索完成，结果已在智能模式中显示';
   } catch (e) {
     if (!stashBackgroundResult(box, () => { box.innerHTML = `<div class="placeholder">❌ ${escapeHtml(String(e))}</div>`; }, ['assistant-result'])) {
       box.innerHTML = `<div class="placeholder">❌ ${escapeHtml(String(e))}</div>`;
@@ -1034,7 +1049,7 @@ const ASSISTANT_RULES = [
     build(q) {
       const steps = [];
       steps.push({ text: '先完成一次搜索或统计，得到结果', action: {} });
-      steps.push({ text: '在结果区点「📥 导出 Excel」（引导模式 / 智能助手）', action: {} });
+      steps.push({ text: '在结果区点「📥 导出 Excel」（引导模式 / 智能模式）', action: {} });
       steps.push({ text: '选择保存位置即可', action: {} });
       return steps;
     },
