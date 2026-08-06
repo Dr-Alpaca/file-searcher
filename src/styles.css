@@ -394,7 +394,7 @@ body {
 .tab-menu {
   position: absolute;
   top: calc(100% + 6px);
-  right: 0;
+  left: 0;   /* 与「＋」按钮左对齐 */
   min-width: 170px;
   background: var(--bg-surface);
   border: 1px solid var(--border);
