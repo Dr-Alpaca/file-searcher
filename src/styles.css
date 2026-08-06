@@ -543,6 +543,31 @@ header#toolbar {
   overflow-y: auto;
 }
 
+/* 无底部结果面板的模式（引导/分析/助手/建议）：活动面板占满剩余高度，
+   状态栏贴到窗口底部，消除状态栏下方没有有效输出的空白区 */
+#main.panel-fill .search-panel {
+  flex: 1 1 auto;
+}
+
+/* 引导/分析：面板撑满后，问题卡片垂直居中，布局更饱满不显空 */
+#main.panel-fill #guide-panel,
+#main.panel-fill #analyze-panel {
+  display: flex;
+  flex-direction: column;
+}
+#main.panel-fill #guide-content,
+#main.panel-fill #ana-guide-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: safe center;
+}
+#main.panel-fill #guide-nav,
+#main.panel-fill #ana-nav {
+  flex-shrink: 0;
+}
+
 /* 搜索输入行 */
 .search-row {
   display: flex;

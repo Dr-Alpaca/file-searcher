@@ -574,6 +574,8 @@ function switchMode(mode) {
   const rp = document.getElementById('results-panel');
   rp.style.display = (mode === 'advanced' || mode === 'text') ? 'flex' : 'none';
   rp.dataset.mode = (mode === 'text') ? 'text' : 'excel';
+  // 无结果面板的模式：活动面板占满剩余高度，状态栏贴底，去掉状态栏下方的空白区
+  document.getElementById('main').classList.toggle('panel-fill', mode !== 'advanced' && mode !== 'text');
   statusStats.textContent = '';
   if (mode === 'guide') {
     statusText.textContent = '引导模式 - 按步骤完成搜索';
@@ -2481,7 +2483,7 @@ setupListeners();
 setTimeout(() => { try { guide.start(); } catch (e) { console.error('引导模式初始化失败:', e); } }, 50);
 
 statusText.textContent = '就绪 - 输入关键字搜索 Excel';
-console.log('Flash Searcher v2.9.7 已加载');
+console.log('Flash Searcher v2.9.8 已加载');
 
 // ============================================================
 // 引导式提问界面
