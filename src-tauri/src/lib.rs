@@ -1779,8 +1779,15 @@ fn analyze_correlation_target(
 struct DetachedTabStore(Mutex<HashMap<String, serde_json::Value>>);
 
 /// 创建分离窗口：存入标签数据并弹出新窗口
+///
+/// 【为什么用 async + 后台 spawn 建窗】
+/// 同步命令在 IPC/UI 线程执行；WebviewWindowBuilder::build() 创建 WebView2
+/// 窗口需要消息循环配合，在 IPC 线程上会卡住（窗口能显示但命令不返回，
+/// 前端 await 永远挂起 → 主窗口"卡成空白"）。改成 async 命令后在 tauri 的
+/// 异步 runtime（非 UI 线程）执行，先存数据、立即返回 Ok 给前端，
+/// 窗口在后台线程创建，彻底避免阻塞。
 #[tauri::command]
-fn create_detached_window(
+async fn create_detached_window(
     app: tauri::AppHandle,
     store: State<'_, DetachedTabStore>,
     label: String,
@@ -1790,20 +1797,24 @@ fn create_detached_window(
     height: f64,
     payload: serde_json::Value,
 ) -> Result<(), String> {
-    // 1. 先存数据：新窗口启动后按 label 取回
+    // 1. 先存数据：新窗口启动后按 label 取回（必须在 spawn 前同步完成，
+    //    否则新窗口可能先 claim 而拿不到数据、把自己关掉）
     store.0.lock().map_err(|e| e.to_string())?
         .insert(label.clone(), payload);
-    // 2. 创建新窗口：加载同一前端页面，位置大小与主窗口错开
-    let win = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()))
-        .title("Flash Searcher - 分离标签")
-        .position(x, y)
-        .inner_size(width, height)
-        .resizable(true)
-        .devtools(true)   // 强制开启 DevTools，方便排查分离窗口问题
-        .build()
-        .map_err(|e| format!("创建分离窗口失败: {e}"))?;
-    eprintln!("[分离窗口] 已创建 label={label} 位置=({x},{y}) 尺寸=({width}x{height})");
-    let _ = win;
+    // 2. 后台线程创建新窗口：加载同一前端页面，位置大小与主窗口错开
+    tauri::async_runtime::spawn(async move {
+        let result = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()))
+            .title("Flash Searcher - 分离标签")
+            .position(x, y)
+            .inner_size(width, height)
+            .resizable(true)
+            .devtools(true)   // 强制开启 DevTools，方便排查分离窗口问题
+            .build();
+        match result {
+            Ok(win) => eprintln!("[分离窗口] 已创建 label={label} 位置=({x},{y}) 尺寸=({width}x{height})"),
+            Err(e) => eprintln!("[分离窗口] 创建失败 label={label}: {e}"),
+        }
+    });
     Ok(())
 }
 

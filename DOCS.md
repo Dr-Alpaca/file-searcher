@@ -1,6 +1,6 @@
 # File Searcher — 项目结构与功能文档
 
-> 最后更新：2026-08-06（v2.8+ 顶部栏 / 多标签页 / 深色主题）
+> 最后更新：2026-08-06（v2.10+ 浏览器式多标签 / 标签拖出成新窗口 / 轻量表单迁移）
 
 ## 项目概览
 
@@ -233,6 +233,16 @@ await invoke('plugin:dialog|save', { options: { ... } });
 - 决策（用户建议分两步走）：第一步只做"检测到往上拖 → 弹出新界面，新界面保留原标签的表单信息"，结果不迁移；serializeTabStateForDetach 改为轻量迁移（剔除 _results、不序列化结果盒子），fragToHtml 删除
 - 效果：payload 恒定极小，拖出/打开/恢复全部即时完成；结果让用户在新窗口重新执行（搜索有进度提示）
 - 后续：第二步可考虑"结果也迁移"（如只迁前 N 条预览 / 惰性分页渲染），届时再评估
+
+### 坑5：同步建窗阻塞 IPC 线程 → 主窗口卡"正在分离"（v2.10 async 修复）
+
+- 现象：轻量表单迁移后，拖出标签仍"卡成空白"——主窗口状态栏停在「🪟 正在把标签分离为新窗口...」，分离窗口能显示出来但命令一直不返回、标签也不从主窗口移除
+- 排查：CDP 远程调试模拟拖出 → 主窗口 invoke 永远挂起；Rust 侧日志只有"已存数据"，没有"[分离窗口] 已创建"，说明卡在 WebviewWindowBuilder::build()
+- 根因：create_detached_window 是同步命令，在 Tauri IPC/UI 线程执行；WebView2 建窗需要消息循环配合，在 IPC 线程上 build() 会阻塞——窗口其实能显示，但命令不返回，前端 await invoke 永久挂起 → 表现为"卡成空白"
+- 修复：命令改 async fn，先同步写入 DetachedTabStore（保证新窗口启动时一定能 claim 到数据），再用 tauri::async_runtime::spawn 把 WebviewWindowBuilder::build() 挪到 Tauri 异步 runtime（非 UI 线程）执行；建窗成功/失败都打日志，命令立即返回 Ok
+- 效果（CDP 实测）：拖出 → 主窗口状态变「✅ 已分离为新窗口」，新窗口正常渲染（侧边栏/标签/引导步骤/表单全在）；分离窗口点「🧲 并入主窗口」→ 分离窗口自动关闭、主窗口恢复标签并提示「✅ 已把分离标签并入主窗口」
+- 教训：任何 Tauri command 里都不要同步执行 WebviewWindowBuilder::build()（以及其它需要消息循环的窗口操作）；要么 async + spawn，要么用 tauri::async_runtime 执行
+
 
 ---## 分析模式（医院财务）([src-tauri/src/analyze.rs](src-tauri/src/analyze.rs))
 
