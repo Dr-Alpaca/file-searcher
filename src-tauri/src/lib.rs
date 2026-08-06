@@ -2155,6 +2155,36 @@ async fn llm_recommendations(
     inner
 }
 
+/// 导入微调模型（V4 闭环）：把训练好的 GGUF 复制进 llm 目录 → 设为激活模型 → 重启服务。
+/// 大文件复制 + 模型加载放后台线程，不卡 UI；返回导入后的最新状态。
+#[tauri::command]
+async fn llm_import_model(
+    app_handle: tauri::AppHandle,
+    source: String,
+) -> Result<knowledge::LlmStatus, String> {
+    let data_dir = app_handle
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("无法获取应用数据目录: {}", e))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        knowledge::import_llm_model(&data_dir, std::path::Path::new(&source))
+    })
+    .await
+    .map_err(|e| format!("导入后台任务失败: {}", e))?
+}
+
+/// 恢复默认模型：切回下载的 Qwen2.5-1.5B，并让服务重新加载（如果正在运行）
+#[tauri::command]
+async fn llm_reset_model(app_handle: tauri::AppHandle) -> Result<knowledge::LlmStatus, String> {
+    let data_dir = app_handle
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("无法获取应用数据目录: {}", e))?;
+    tauri::async_runtime::spawn_blocking(move || knowledge::reset_llm_model(&data_dir))
+        .await
+        .map_err(|e| format!("恢复后台任务失败: {}", e))?
+}
+
 /// 记录一条用户反馈到本地语料库（V3 7.3）：AI 解读结果 → 用户点👍/👎 →
 /// 问题+答案+评价 追加进 AppData/knowledge/feedback/feedback.jsonl，供 V4 微调。
 /// rating：1=满意（👍），0=不满意（👎）。
@@ -2297,7 +2327,7 @@ pub fn run() {
             Ok(())
         })
         // 注册命令：把 search_files 函数暴露给前端
-        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, export_results_to_excel, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes, analyze_category_stats, analyze_trend, analyze_correlation, analyze_correlation_target, analyze_recommendations, kb_learn, kb_status, kb_query, kb_clear, kb_vectorize, kb_model_status, kb_load_rerank, kb_rerank_status, llm_status, llm_download, llm_interpret, llm_recommendations, feedback_log, feedback_stats, feedback_export_alpaca, feedback_export_dpo, create_detached_window, claim_detached_payload])
+        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, export_results_to_excel, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes, analyze_category_stats, analyze_trend, analyze_correlation, analyze_correlation_target, analyze_recommendations, kb_learn, kb_status, kb_query, kb_clear, kb_vectorize, kb_model_status, kb_load_rerank, kb_rerank_status, llm_status, llm_download, llm_interpret, llm_recommendations, llm_import_model, llm_reset_model, feedback_log, feedback_stats, feedback_export_alpaca, feedback_export_dpo, create_detached_window, claim_detached_payload])
         // 加载配置并运行；用 build+run 回调的方式挂"退出清理"钩子
         .build(tauri::generate_context!())
         // 如果出错，直接崩溃并显示错误信息

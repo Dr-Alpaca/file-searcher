@@ -37,7 +37,7 @@
         </button>
       </nav>
       <div class="sidebar-footer">
-        <div id="sidebar-version">v2.14.2</div>
+        <div id="sidebar-version">v2.14.3</div>
         <button id="sidebar-toggle" class="sidebar-toggle" title="收起侧边栏">«</button>
       </div>
     </aside>
@@ -50,7 +50,7 @@
         <div class="topbar-brand">
           <span class="topbar-logo">⚡</span>
           <span class="topbar-title">Flash Searcher</span>
-          <span class="topbar-version" id="app-version">v2.14.2</span>
+          <span class="topbar-version" id="app-version">v2.14.3</span>
         </div>
         <div class="topbar-actions">
           <button id="btn-theme-toggle" class="topbar-btn" title="切换深色 / 浅色主题">🌙 深色模式</button>
@@ -355,6 +355,8 @@
           <span style="font-size:20px;font-weight:600;color:var(--text-secondary);">④ 本地智能解读（离线小模型 Qwen2.5-1.5B）：</span>
           <button id="llm-download-btn" class="btn btn-primary">⬇ 下载模型（引擎约 40MB + 模型约 1.1GB）</button>
           <button id="llm-status-btn" class="btn btn-small">🔄 检测状态</button>
+          <button id="llm-import-btn" class="btn btn-small" title="把 LLaMA-Factory 微调好的 GGUF 模型导入软件并立即使用（V4 闭环）">📥 导入微调模型</button>
+          <button id="llm-reset-btn" class="btn btn-small" style="display:none;" title="切回下载的默认 Qwen2.5-1.5B 模型">↩ 恢复默认模型</button>
           <input type="text" id="llm-mirror" placeholder="模型下载镜像（可选：hf-mirror.com 或 modelscope.cn，国内更快）" style="flex:1;min-width:220px;padding:8px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;" />
         </div>
         <div id="llm-status-text" style="font-size:19px;color:var(--text-muted);margin-top:6px;">正在检测本地模型状态...</div>
@@ -536,7 +538,7 @@
 
   <!-- 版本号查询参数：WebView2 会缓存 tauri:// 协议的 JS 模块，改前端代码后必须同步递增，
        否则 CDP 验证/真机运行会一直加载旧版 main.js（2026-08-07 踩坑：改代码后页面行为不变） -->
-  <script type="module" src="main.js?v=20260807-74"></script>
+  <script type="module" src="main.js?v=20260807-75"></script>
   <script>
     window.addEventListener('error', function(e) {
       var bar = document.getElementById('status-text');

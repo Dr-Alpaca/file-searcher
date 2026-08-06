@@ -2197,6 +2197,8 @@ pub const LLM_ENGINE_URL: &str =
 pub const LLM_MODEL_HF_REPO: &str = "Qwen/Qwen2.5-1.5B-Instruct-GGUF";
 /// 本地模型服务固定端口（先探测是否已有服务在跑，有则复用）
 pub const LLM_PORT: u16 = 8081;
+/// 当前激活的模型文件名配置（导入的微调模型靠它切换；无配置时回退默认模型）
+pub const LLM_MODEL_CONFIG: &str = "active_model.json";
 /// 已知模型文件大小（字节，用于下载进度百分比；探不到 Content-Length 时兜底）
 const LLM_MODEL_KNOWN_SIZE: u64 = 1_117_320_736;
 
@@ -2277,6 +2279,7 @@ pub struct LlmStatus {
     pub model_partial: bool,       // GGUF 已下载一部分（断点续传进行中/中断）
     pub model_file: Option<String>, // 模型文件名（前端展示）
     pub model_size: u64,           // 模型文件大小（字节）
+    pub model_is_custom: bool,     // 当前激活模型是否为导入的自定义模型（前端决定是否显示"恢复默认"）
     pub server_running: bool,      // 8081 端口是否已有可用服务
     pub job_guarded: bool,         // 是否已用 Job Object 保护（应用崩溃时子进程自动终止）
     pub port: u16,                 // 服务端口
@@ -2287,13 +2290,60 @@ pub fn llm_dir(data_dir: &std::path::Path) -> std::path::PathBuf {
     data_dir.join("knowledge").join("llm")
 }
 
+/// 读取"当前激活的模型文件名"：config 优先；无配置或文件不存在时回退默认模型。
+/// 导入的微调模型在重启软件后仍然生效；删掉文件后自动回退默认模型，不会卡死。
+pub fn active_model_name(data_dir: &std::path::Path) -> String {
+    let dir = llm_dir(data_dir);
+    if let Ok(text) = std::fs::read_to_string(dir.join(LLM_MODEL_CONFIG)) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(name) = v.get("model_file").and_then(|s| s.as_str()) {
+                // 只接受 .gguf 且文件真实存在，避免坏配置指向不存在的模型
+                if name.ends_with(".gguf") && dir.join(name).exists() {
+                    return name.to_string();
+                }
+            }
+        }
+    }
+    LLM_MODEL_FILE.to_string()
+}
+
+/// 写"当前激活的模型文件名"（临时文件 + rename 原子替换，避免写一半崩溃留下坏配置）
+pub fn set_active_model_name(data_dir: &std::path::Path, name: &str) -> Result<(), String> {
+    let dir = llm_dir(data_dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建模型目录失败: {}", e))?;
+    let cfg = dir.join(LLM_MODEL_CONFIG);
+    let tmp = dir.join(format!("{}.tmp", LLM_MODEL_CONFIG));
+    let json = serde_json::json!({ "model_file": name }).to_string();
+    std::fs::write(&tmp, json).map_err(|e| format!("写入模型配置失败: {}", e))?;
+    std::fs::rename(&tmp, &cfg).map_err(|e| format!("更新模型配置失败: {}", e))?;
+    Ok(())
+}
+
+/// 校验文件是否为有效 GGUF 模型（头 4 字节必须是 "GGUF" 魔数）
+fn is_valid_gguf(p: &std::path::Path) -> bool {
+    use std::io::Read;
+    let mut f = match std::fs::File::open(p) {
+        Ok(f) => f,
+        Err(_) => return false,
+    };
+    let mut head = [0u8; 4];
+    f.read_exact(&mut head).map(|_| &head == b"GGUF").unwrap_or(false)
+}
+
 /// 当前本地模型状态
 pub fn llm_status(data_dir: &std::path::Path) -> LlmStatus {
     let dir = llm_dir(data_dir);
     let engine = dir.join(LLM_ENGINE_FILE);
-    let model = dir.join(LLM_MODEL_FILE);
+    // 当前激活的模型（可能是导入的微调模型）：默认模型要求达到已知完整大小；
+    // 导入的自定义模型只要求是有效 GGUF（头 4 字节 magic），大小以实际为准
+    let model_name = active_model_name(data_dir);
+    let model = dir.join(&model_name);
     let model_size = std::fs::metadata(&model).map(|m| m.len()).unwrap_or(0);
-    let model_complete = model.exists() && model_size >= LLM_MODEL_KNOWN_SIZE;
+    let model_complete = if model_name == LLM_MODEL_FILE {
+        model.exists() && model_size >= LLM_MODEL_KNOWN_SIZE
+    } else {
+        is_valid_gguf(&model)
+    };
     let job_guarded = LLM_JOB
         .get()
         .and_then(|m| m.lock().ok())
@@ -2302,9 +2352,11 @@ pub fn llm_status(data_dir: &std::path::Path) -> LlmStatus {
     LlmStatus {
         engine_downloaded: engine.exists(),
         model_downloaded: model_complete,
-        model_partial: model.exists() && !model_complete && model_size > 0,
-        model_file: if model.exists() { Some(LLM_MODEL_FILE.to_string()) } else { None },
+        // 只有默认模型才有"下载中"的概念；导入的自定义模型要么有效要么无效
+        model_partial: model.exists() && !model_complete && model_size > 0 && model_name == LLM_MODEL_FILE,
+        model_file: if model.exists() { Some(model_name.clone()) } else { None },
         model_size,
+        model_is_custom: model_name != LLM_MODEL_FILE,
         server_running: server_alive(),
         job_guarded,
         port: LLM_PORT,
@@ -2500,22 +2552,32 @@ pub fn ensure_server(data_dir: &std::path::Path) -> Result<u16, String> {
     }
     let dir = llm_dir(data_dir);
     let engine = dir.join(LLM_ENGINE_FILE);
-    let model = dir.join(LLM_MODEL_FILE);
+    // 当前激活的模型（可能是导入的微调模型）
+    let model_name = active_model_name(data_dir);
+    let model = dir.join(&model_name);
     if !engine.exists() {
         return Err("本地引擎 llamafile.exe 未下载，请先在上方点击「下载模型」".into());
     }
     let model_size = std::fs::metadata(&model).map(|m| m.len()).unwrap_or(0);
-    if model_size < LLM_MODEL_KNOWN_SIZE {
-        let pct = if LLM_MODEL_KNOWN_SIZE > 0 {
-            model_size * 100 / LLM_MODEL_KNOWN_SIZE
-        } else {
-            0
-        };
+    if model_name == LLM_MODEL_FILE {
+        if model_size < LLM_MODEL_KNOWN_SIZE {
+            let pct = if LLM_MODEL_KNOWN_SIZE > 0 {
+                model_size * 100 / LLM_MODEL_KNOWN_SIZE
+            } else {
+                0
+            };
+            return Err(format!(
+                "本地模型未下载完整（{} / {}，约 {}%），请先在上方点击「下载模型」或等待下载完成",
+                model_size,
+                LLM_MODEL_KNOWN_SIZE,
+                pct
+            ));
+        }
+    } else if !is_valid_gguf(&model) {
+        // 导入的模型坏了：给出明确指引（前端有「恢复默认模型」按钮）
         return Err(format!(
-            "本地模型未下载完整（{} / {}，约 {}%），请先在上方点击「下载模型」或等待下载完成",
-            model_size,
-            LLM_MODEL_KNOWN_SIZE,
-            pct
+            "当前激活的模型 {} 不是有效的 GGUF 文件，请重新导入，或点击「恢复默认模型」",
+            model_name
         ));
     }
     // 日志写到 server.log，便于排查启动失败原因（窗口完全隐藏）
@@ -2588,6 +2650,73 @@ pub fn ensure_server(data_dir: &std::path::Path) -> Result<u16, String> {
         "本地模型服务启动超时（模型加载失败？）。最近日志：\n{}",
         if tail.is_empty() { "（无日志）" } else { &tail }
     ))
+}
+
+/// 导入微调模型（V4 闭环入口）：把训练好的 GGUF 复制进 llm 目录并设为当前激活模型。
+/// 校验：.gguf 后缀 / 大小 ≥ 1MB / 头 4 字节是 "GGUF" 魔数；复制为 finetuned-<时间戳>.gguf。
+/// 若本地服务在跑：先停旧模型，再自动重启加载新模型（即时生效）。
+pub fn import_llm_model(data_dir: &std::path::Path, source: &std::path::Path) -> Result<LlmStatus, String> {
+    let file_name = stage_imported_model(data_dir, source)?;
+    // 服务在跑就重启加载新模型；没在跑的话下次解读会自动启动新模型
+    if server_alive() {
+        shutdown_llm();
+        ensure_server(data_dir)?;
+    }
+    Ok(llm_status(data_dir))
+}
+
+/// 复制 + 校验 + 切换激活模型（不含服务重启；单元测试只测这一半，避免依赖真实 llamafile 服务）
+pub fn stage_imported_model(data_dir: &std::path::Path, source: &std::path::Path) -> Result<String, String> {
+    let meta = std::fs::metadata(source).map_err(|e| format!("无法读取导入文件: {}", e))?;
+    if !meta.is_file() {
+        return Err("请选择 .gguf 模型文件（而不是文件夹）".into());
+    }
+    if meta.len() < 1_000_000 {
+        return Err(format!("文件过小（{} 字节），不像完整的 GGUF 模型", meta.len()));
+    }
+    let is_gguf_ext = source
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase() == "gguf")
+        .unwrap_or(false);
+    if !is_gguf_ext {
+        return Err("请选择 .gguf 结尾的模型文件（LLaMA-Factory / llama.cpp 导出的是这个格式）".into());
+    }
+    if !is_valid_gguf(source) {
+        return Err("文件头不是 GGUF 魔数，可能不是有效的模型文件".into());
+    }
+    let dir = llm_dir(data_dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建模型目录失败: {}", e))?;
+    // 目标文件名带时间戳：同一分钟重复导入会追加序号，避免覆盖
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let mut dest = dir.join(format!("finetuned-{}.gguf", stamp));
+    let mut n = 1;
+    while dest.exists() {
+        n += 1;
+        dest = dir.join(format!("finetuned-{}-{}.gguf", stamp, n));
+    }
+    std::fs::copy(source, &dest).map_err(|e| format!("复制模型文件失败（磁盘空间不足？）: {}", e))?;
+    // 复制后校验：大小一致 + 头仍是 GGUF；失败就删掉残件
+    let copied_size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+    if copied_size != meta.len() || !is_valid_gguf(&dest) {
+        let _ = std::fs::remove_file(&dest);
+        return Err("复制后的模型校验失败，请重试".into());
+    }
+    let file_name = dest
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .ok_or_else(|| "生成模型文件名失败".to_string())?;
+    set_active_model_name(data_dir, &file_name)?;
+    Ok(file_name)
+}
+
+/// 恢复默认模型：切回下载的 Qwen2.5-1.5B，并让服务重新加载（如果正在运行）
+pub fn reset_llm_model(data_dir: &std::path::Path) -> Result<LlmStatus, String> {
+    set_active_model_name(data_dir, LLM_MODEL_FILE)?;
+    if server_alive() {
+        shutdown_llm();
+        ensure_server(data_dir)?;
+    }
+    Ok(llm_status(data_dir))
 }
 
 /// 停止本地模型服务（应用退出时调用；也用于启动超时后的清理）
@@ -3515,5 +3644,69 @@ mod tests {
         // 清理临时目录
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// 激活模型配置：无配置回退默认 / 写入后读取 / 指向不存在文件时回退默认
+    #[test]
+    fn test_active_model_config_roundtrip() {
+        let dir = std::env::temp_dir().join("fs_llm_cfg_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let llm = dir.join("knowledge").join("llm");
+        let _ = std::fs::create_dir_all(&llm);
+        // 无配置 → 默认模型
+        assert_eq!(active_model_name(&dir), LLM_MODEL_FILE);
+        // 写入自定义模型（文件要真实存在才生效）
+        std::fs::write(llm.join("finetuned-x.gguf"), b"GGUFabc").unwrap();
+        set_active_model_name(&dir, "finetuned-x.gguf").unwrap();
+        assert_eq!(active_model_name(&dir), "finetuned-x.gguf");
+        // 配置指向不存在的文件 → 回退默认
+        set_active_model_name(&dir, "ghost.gguf").unwrap();
+        assert_eq!(active_model_name(&dir), LLM_MODEL_FILE);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// GGUF 魔数校验
+    #[test]
+    fn test_is_valid_gguf_magic() {
+        let dir = std::env::temp_dir().join("fs_llm_magic_test");
+        let _ = std::fs::create_dir_all(&dir);
+        let good = dir.join("good.gguf");
+        std::fs::write(&good, b"GGUF....").unwrap();
+        assert!(is_valid_gguf(&good));
+        let bad = dir.join("bad.gguf");
+        std::fs::write(&bad, b"NOTGGUF").unwrap();
+        assert!(!is_valid_gguf(&bad));
+        assert!(!is_valid_gguf(&dir.join("missing.gguf")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 导入校验：非 gguf / 太小 / 坏魔数 都要拒绝，不污染 llm 目录；好文件导入成功并切换激活
+    #[test]
+    fn test_import_llm_model_validation() {
+        let dir = std::env::temp_dir().join("fs_llm_import_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        // 后缀不是 gguf
+        let txt = dir.join("tiny.txt");
+        std::fs::write(&txt, "hello").unwrap();
+        assert!(stage_imported_model(&dir, &txt).is_err());
+        // 够大但魔数不对
+        let bad = dir.join("bad.gguf");
+        std::fs::write(&bad, "not a model".repeat(200_000)).unwrap();
+        assert!(stage_imported_model(&dir, &bad).is_err());
+        // 好文件：够大 + GGUF 魔数 → 导入成功并切换激活模型
+        let good = dir.join("good.gguf");
+        let mut content = b"GGUF".to_vec();
+        content.extend(std::iter::repeat(0u8).take(2_000_000));
+        std::fs::write(&good, &content).unwrap();
+        let name = stage_imported_model(&dir, &good).unwrap();
+        assert!(name.starts_with("finetuned-") && name.ends_with(".gguf"));
+        assert_eq!(active_model_name(&dir), name);
+        // 校验激活模型的 GGUF 检查（llm_status 的 model_complete 分支）
+        let st = llm_status(&dir);
+        assert!(st.model_is_custom);
+        assert_eq!(st.model_file.as_deref(), Some(name.as_str()));
+        assert!(st.model_downloaded, "自定义有效 GGUF 应视为已下载");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

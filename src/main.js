@@ -5374,6 +5374,9 @@ renderKbRerankStatus();
 const llmDownloadBtn = document.getElementById('llm-download-btn');
 const llmStatusBtn = document.getElementById('llm-status-btn');
 const llmMirror = document.getElementById('llm-mirror');
+// V4 闭环：导入微调模型 / 恢复默认模型（导入的 GGUF 复制进 llm 目录并切换激活模型）
+const llmImportBtn = document.getElementById('llm-import-btn');
+const llmResetBtn = document.getElementById('llm-reset-btn');
 const llmStatusText = document.getElementById('llm-status-text');
 const llmProgress = document.getElementById('llm-progress');
 const llmProgressText = document.getElementById('llm-progress-text');
@@ -5390,20 +5393,69 @@ function fmtBytes(n) {
   return Math.round(n / (1 << 10)) + ' KB';
 }
 
-// 刷新状态卡：引擎/模型是否已下载、本地服务是否在跑
+// 本地模型状态 → 状态行片段数组（纯函数，便于测试：见 tests/llm-import.test.cjs）
+function llmStatusParts(st) {
+  const parts = [];
+  parts.push(st.engine_downloaded ? '✅ 引擎已下载' : '⬇ 引擎未下载');
+  if (st.model_downloaded) parts.push('✅ 模型已下载（' + (st.model_file || '') + '，' + fmtBytes(st.model_size) + '）');
+  else if (st.model_partial) parts.push('⏳ 模型下载中（' + fmtBytes(st.model_size) + '，约 ' + Math.round(st.model_size / 1117320736 * 100) + '%）');
+  else parts.push('⬇ 模型未下载');
+  if (st.model_is_custom) parts.push('🧪 当前为导入的微调模型');
+  parts.push(st.server_running ? '🟢 本地服务运行中' : '⚪ 本地服务未启动（解读时自动启动）');
+  return parts;
+}
+
+// 刷新状态卡：引擎/模型是否已下载、本地服务是否在跑、是否使用导入的微调模型
 async function refreshLlmStatus() {
   if (!llmStatusText) return;
   try {
     const st = await invoke('llm_status');
-    const parts = [];
-    parts.push(st.engine_downloaded ? '✅ 引擎已下载' : '⬇ 引擎未下载');
-    if (st.model_downloaded) parts.push('✅ 模型已下载（' + fmtBytes(st.model_size) + '）');
-    else if (st.model_partial) parts.push('⏳ 模型下载中（' + fmtBytes(st.model_size) + '，约 ' + Math.round(st.model_size / 1117320736 * 100) + '%）');
-    else parts.push('⬇ 模型未下载');
-    parts.push(st.server_running ? '🟢 本地服务运行中' : '⚪ 本地服务未启动（解读时自动启动）');
+    const parts = llmStatusParts(st);
     llmStatusText.innerHTML = '<span style="color:var(--text-secondary);">' + parts.join(' · ') + '</span>';
+    // 只有使用导入的微调模型时才显示「恢复默认模型」按钮
+    if (llmResetBtn) llmResetBtn.style.display = st.model_is_custom ? '' : 'none';
   } catch (e) {
     llmStatusText.innerHTML = '<span style="color:#dc2626;">❌ 检测状态失败: ' + escapeHtml(e?.message || e) + '</span>';
+  }
+}
+
+// 导入微调模型（V4 闭环）：选 GGUF → 复制进 llm 目录 → 切换激活模型 → 重启服务加载
+async function llmImport() {
+  if (!llmImportBtn) return;
+  const selected = await invoke('plugin:dialog|open', {
+    options: {
+      multiple: false,
+      title: '选择微调好的 GGUF 模型（LLaMA-Factory 导出的 .gguf 文件）',
+      filters: [{ name: 'GGUF 模型', extensions: ['gguf'] }],
+    },
+  }).catch(() => null);
+  if (!selected) return; // 用户取消选择
+  llmImportBtn.disabled = true;
+  if (llmStatusText) llmStatusText.innerHTML = '<span style="color:var(--text-secondary);">⏳ 正在导入并加载模型（复制 + 模型加载约 30~60 秒，请耐心等待）...</span>';
+  try {
+    const st = await invoke('llm_import_model', { source: String(selected) });
+    if (llmStatusText) llmStatusText.innerHTML = '<span style="color:#10b981;">✅ 导入成功：当前使用 ' + escapeHtml(st.model_file || '') + '</span>';
+  } catch (e) {
+    if (llmStatusText) llmStatusText.innerHTML = '<span style="color:#dc2626;">❌ 导入失败: ' + escapeHtml(e?.message || e) + '</span>';
+  } finally {
+    llmImportBtn.disabled = false;
+    await refreshLlmStatus();
+  }
+}
+
+// 恢复默认模型：切回下载的 Qwen2.5-1.5B 并重新加载
+async function llmReset() {
+  if (!llmResetBtn) return;
+  llmResetBtn.disabled = true;
+  if (llmStatusText) llmStatusText.innerHTML = '<span style="color:var(--text-secondary);">⏳ 正在恢复默认模型并重新加载（约 30 秒）...</span>';
+  try {
+    const st = await invoke('llm_reset_model');
+    if (llmStatusText) llmStatusText.innerHTML = '<span style="color:#10b981;">✅ 已恢复默认模型：' + escapeHtml(st.model_file || '') + '</span>';
+  } catch (e) {
+    if (llmStatusText) llmStatusText.innerHTML = '<span style="color:#dc2626;">❌ 恢复失败: ' + escapeHtml(e?.message || e) + '</span>';
+  } finally {
+    llmResetBtn.disabled = false;
+    await refreshLlmStatus();
   }
 }
 
@@ -5475,6 +5527,8 @@ async function llmInterpret() {
 
 if (llmDownloadBtn) llmDownloadBtn.addEventListener('click', llmDownload);
 if (llmStatusBtn) llmStatusBtn.addEventListener('click', refreshLlmStatus);
+if (llmImportBtn) llmImportBtn.addEventListener('click', llmImport);
+if (llmResetBtn) llmResetBtn.addEventListener('click', llmReset);
 if (llmInterpretBtn) llmInterpretBtn.addEventListener('click', llmInterpret);
 if (llmQuestion) llmQuestion.addEventListener('keydown', (e) => { if (e.key === 'Enter') llmInterpret(); });
 

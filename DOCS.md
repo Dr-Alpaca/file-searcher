@@ -1378,7 +1378,8 @@ Excel 面板「添加目录」旁加「🗑 清空索引」按钮，调用 `clea
 
 **V3 7.2 建议模式 AI 解读（2026-08-07 已完成）：**
 - 需求：建议模式已能精确算出「目标指标画像 + 相关字段杠杆 + 分类贡献」，但输出是表格/JSON，财务人员想直接看到"下一步怎么办"。
-- 实现：knowledge::interpret_recommendations(data_dir, question, result_json, progress) —— 把 analyze_recommendations 的精确结果 JSON 交给本地小模型（复用 ensure_server + chat_completion），提示词强调"数字全部来自软件精确计算，模型只负责翻译与排序建议"；lib.rs 新增 llm_recommendations 命令；前端建议模式新增「🤖 AI 解读」区（可选补充关注点 + 结果框），unRecommendAi() 把最近一次建议结果（lastRecommendData）发给模型。
+- 实现：knowledge::interpret_recommendations(data_dir, question, result_json, progress) —— 把 analyze_recommendations 的精确结果 JSON 交给本地小模型（复用 ensure_server + chat_completion），提示词强调"数字全部来自软件精确计算，模型只负责翻译与排序建议"；lib.rs 新增 llm_recommendations 命令；前端建议模式新增「🤖 AI 解读」区（可选补充关注点 + 结果框），
+unRecommendAi() 把最近一次建议结果（lastRecommendData）发给模型。
 - 实测：红会金额 88025.68 / 白内障占 86% 等真实数字被模型正确引用并给出聚焦建议；回答遵循「先概括现状 → 关系最强的字段 → 分类贡献 → 3~5 条可执行建议」结构。
 
 **V3 7.3 用户反馈语料（2026-08-07 已完成）：**
@@ -1392,6 +1393,12 @@ Excel 面板「添加目录」旁加「🗑 清空索引」按钮，调用 `clea
 - 实现：knowledge.rs 新增 feedback_export_alpaca（rating=1 的满意反馈 → [{instruction, input, output}] JSON，文件名 feedback_alpaca_<时间戳>.json）与 feedback_export_dpo（同一 source+question 同时有👍/👎 才组成 {instruction, input, chosen, rejected} 偏好对，文件名 feedback_dpo_<时间戳>.json）；FeedbackStats 扩展出 up/down/kb/rec 分布；lib.rs 注册 feedback_export_alpaca / feedback_export_dpo（async + spawn_blocking）；前端知识库④区新增「语料反哺」区（统计行 + 💾/🧬 两个导出按钮，选目录后导出，结果提示含文件路径）。
 - 设计取舍：alpaca 单轮格式够用（当前是单轮问答，以后做"追问"再升级 sharegpt）；DPO 必须同题成对才导出（单边评价构不成偏好对）；导出文件名带时间戳不覆盖；空语料/无满意反馈/无成对反馈时返回明确中文错误提示。
 - 验证：Rust 单测 45（44 通过 + 1 忽略，新增 test_feedback_export_alpaca_and_dpo：写 3 条（1 题两评+1 题单评）→ 统计分布断言 → alpaca 只含 2 条👍且字段齐全 → DPO 恰 1 对且 chosen/rejected 内容正确 → 清理）；前端测试 37/73/78 全绿；CDP 端到端：invoke 写 3 条反馈 → feedback_stats 返回 {count:3, up:2, down:1, kb:2, rec:1} → 导出 alpaca 2 条 / DPO 1 对 → 磁盘校验 JSON 内容 → 清理语料与临时目录。
+
+**V3 7.5 导入微调模型（V4 闭环入口，2026-08-07 已完成）：**
+- 需求：7.4 能导出微调语料，但训练好的 GGUF 还要手动复制进 llm 目录才生效——软件内应能一键「导入微调模型」并立即切换使用，闭环「导出语料 → 微调 → 导入 → 生效」。
+- 实现：knowledge.rs 新增「激活模型」机制（active_model.json 记录当前使用的 GGUF 文件名；active_model_name / set_active_model_name 读写，临时文件+rename 原子替换；无配置或文件不存在自动回退默认模型，不会卡死）；llm_status 与 ensure_server 全部改为跟随激活模型（默认模型仍按已知大小判定完整，导入模型按 GGUF 魔数判定有效）；import_llm_model 校验（.gguf 后缀 / ≥1MB / 头 4 字节 "GGUF"）→ 复制为 finetuned-<时间戳>.gguf（不覆盖旧文件）→ 切换激活 → 服务在跑则重启加载；reset_llm_model 一键恢复默认；lib.rs 注册 llm_import_model / llm_reset_model（async + spawn_blocking）；前端④区新增「📥 导入微调模型」（文件对话框过滤 .gguf）与「↩ 恢复默认模型」（仅导入后显示），状态行展示当前模型文件名 + 🧪 微调模型标记。
+- 设计取舍：激活模型以文件持久化（重启软件仍生效）；坏配置自动回退默认；复制后校验大小+魔数，失败即删残件。
+- 验证：Rust 单测 47 通过（新增 test_active_model_config_roundtrip / test_is_valid_gguf_magic / test_import_llm_model_validation，只测"复制+配置"半程，避免单测依赖真实 llamafile 服务）；前端测试 198 全绿（新增 tests/llm-import.test.cjs 10 项状态行断言）；CDP 端到端：导入真实模型（1.1GB 复制 + 切激活）→ UI 状态行显示「🧪 当前为导入的微调模型」+ 重置按钮出现 → llm_interpret 用导入模型启动服务成功 → llm_reset_model 恢复默认并重启 → 清理测试文件恢复原状。
 
 **V3 踩坑记录（补，2026-08-07 前端验证）：**
 7. **改前端代码后 CDP 验证"没生效"**：Tauri 会把 rontendDist（../src）**压缩嵌入到编译出的 exe 里**，直接跑 debug exe 时页面内容来自二进制内的旧副本——只改 src 目录不重新 cargo build 是无效的。排查时在 exe 里 grep 不到中文（brotli 压缩了），误判为 WebView2 缓存，浪费了时间。正确流程：**改前端 → cargo build → 重启 exe → CDP 验证**。
