@@ -74,7 +74,7 @@ function renderGuide() {}
 function updateGuideNav() {}
 
 // 把多标签内部状态显式导出（eval 里的 const/let 不会泄漏到外部作用域）
-const evalCode = src.slice(start, end) + '\n;globalThis.__multiTabTest = { get tabs() { return tabs; }, get activeTabId() { return activeTabId; }, get tabListEl() { return tabListEl; }, get tabMenuEl() { return tabMenuEl; }, openTab, createTab, closeTab, focusTab, renderTabMenu, renderTabs, captureTabState, restoreTabState, stashBackgroundResult };';
+const evalCode = src.slice(start, end) + '\n;globalThis.__multiTabTest = { get tabs() { return tabs; }, get activeTabId() { return activeTabId; }, get tabListEl() { return tabListEl; }, get tabMenuEl() { return tabMenuEl; }, openTab, createTab, closeTab, focusTab, renderTabMenu, renderTabs, captureTabState, restoreTabState, stashBackgroundResult, tabDisplayName, commitRename, get renamingTabId() { return renamingTabId; }, set renamingTabId(v) { renamingTabId = v; }, get renamingInput() { return renamingInput; }, set renamingInput(v) { renamingInput = v; } };';
 eval(evalCode);
 
 const T = globalThis.__multiTabTest;
@@ -106,7 +106,7 @@ T.createTab('guide');
 check('新建引导：2 个标签', T.tabs.length, 2);
 check('新建引导：两个都是引导模式', T.tabs.map(t => t.mode), ['guide', 'guide']);
 check('新建引导：激活新标签', T.activeTabId, T.tabs[1].id);
-check('标题带序号（第 2 个含 "(2)"）', T.tabListEl.children.map(c => c.innerHTML.includes('(2)')), [false, true]);
+check('标题带序号（第 2 个含 "(2)"）', T.tabListEl.children.map(c => c.children.find(ch => ch.className === 'tab-label').textContent.includes('(2)')), [false, true]);
 
 // ---- 3. openTab 对已开模式只聚焦不新建 ----
 T.openTab('guide');
@@ -183,6 +183,31 @@ const stashed3 = T.stashBackgroundResult(ghostBox, ghostRender, ['results-list']
 check('前台完成：返回 false', stashed3, false);
 if (!stashed3) ghostRender();   // 真实代码里：stash 返回 false 就继续正常渲染
 check('前台完成：立即渲染', ghostRendered, true);
+
+// ---- 13. 标签重命名（标题逻辑） ----
+// 此时 tabs = [引导, 文本(1), 文本(2)]
+const renameTarget = T.tabs.find(t => t.mode === 'text');
+check('默认标题带序号：文本搜索 (1)', T.tabDisplayName(renameTarget), '文本搜索 (1)');
+T.tabs[0].title = '我的搜索';
+T.renderTabs();
+check('自定义标题生效', T.tabDisplayName(T.tabs[0]), '我的搜索');
+check('标签栏显示自定义标题', T.tabListEl.children[0].children.find(ch => ch.className === 'tab-label').textContent, '我的搜索');
+delete T.tabs[0].title;
+T.renderTabs();
+check('删除标题后恢复默认', T.tabDisplayName(T.tabs[0]), '引导模式 (1)');
+check('同模式序号不受自定义标题影响', T.tabDisplayName(T.tabs.find(t => t.mode === 'text')), '文本搜索 (1)');
+
+// ---- 14. 重命名提交 / 取消逻辑 ----
+T.renamingTabId = renameTarget.id;
+T.renamingInput = { value: '  张三搜索  ' };
+T.commitRename();
+check('commitRename 写入去空格标题', renameTarget.title, '张三搜索');
+T.renamingTabId = renameTarget.id;
+T.renamingInput = { value: '   ' };
+T.commitRename();
+check('空标题恢复默认（删除 title）', renameTarget.title, undefined);
+T.renamingTabId = null;
+T.renamingInput = null;
 
 console.log('');
 console.log('结果：' + passed + ' 通过，' + failed + ' 失败');

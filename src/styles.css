@@ -374,10 +374,27 @@ body {
 }
 
 /* 新建标签菜单（下拉） */
+#tab-add-wrap {
+  position: relative;   /* 让下拉菜单定位到「＋」按钮旁边 */
+  display: flex;
+  align-items: center;
+}
+/* 重命名标签时出现的输入框 */
+.tab-rename-input {
+  width: 110px;
+  font-size: 12px;
+  font-family: var(--font-sans);
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  padding: 1px 4px;
+  outline: none;
+}
 .tab-menu {
   position: absolute;
-  top: 34px;
-  right: 12px;
+  top: calc(100% + 6px);
+  right: 0;
   min-width: 170px;
   background: var(--bg-surface);
   border: 1px solid var(--border);

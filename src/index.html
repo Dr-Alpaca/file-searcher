@@ -44,7 +44,7 @@
           <span class="sidebar-label">文本搜索</span>
         </button>
       </nav>
-      <div class="sidebar-footer" id="sidebar-version">v2.8</div>
+      <div class="sidebar-footer" id="sidebar-version">v2.9</div>
     </aside>
 
     <!-- ============== 右侧主内容区 ============== -->
@@ -55,7 +55,7 @@
         <div class="topbar-brand">
           <span class="topbar-logo">⚡</span>
           <span class="topbar-title">Flash Searcher</span>
-          <span class="topbar-version" id="app-version">v2.8</span>
+          <span class="topbar-version" id="app-version">v2.9</span>
         </div>
         <div class="topbar-actions">
           <button id="btn-theme-toggle" class="topbar-btn" title="切换深色 / 浅色主题">🌙 深色模式</button>
@@ -64,11 +64,14 @@
         </div>
       </header>
 
-      <!-- 多标签页栏（浏览器风格）：每个功能页最多开一个标签，可同时打开多个并保留各自状态 -->
+      <!-- 多标签页栏（浏览器风格）：同一个功能可开多个标签（如两个引导搜索），
+           每个标签独立保存状态；点标签文字可重命名，标签栏「＋」可再开一个 -->
       <div id="tab-strip">
         <div id="tab-list"></div>
-        <button id="tab-add" class="tab-add" title="新建标签页">＋</button>
-        <div id="tab-menu" class="tab-menu" style="display:none;"></div>
+        <div id="tab-add-wrap">
+          <button id="tab-add" class="tab-add" title="新建标签页">＋</button>
+          <div id="tab-menu" class="tab-menu" style="display:none;"></div>
+        </div>
       </div>
 
     <section id="guide-panel" class="search-panel">

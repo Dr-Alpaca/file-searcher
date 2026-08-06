@@ -219,33 +219,113 @@ const MODE_RESULT_BOXES = {
   recommend: ['rec-result'],
 };
 
+/** 计算标签显示名：有自定义标题用自定义标题，否则 模式名(+序号) */
+function tabDisplayName(tab) {
+  if (tab.title) return tab.title;
+  const meta = MODE_META[tab.mode];
+  const siblings = tabs.filter(t => t.mode === tab.mode);
+  if (siblings.length > 1) {
+    return meta.name + ' (' + (siblings.indexOf(tab) + 1) + ')';
+  }
+  return meta.name;
+}
+
 /** 渲染标签栏（同模式多标签时标题加序号：引导模式 / 引导模式 (2)） */
 function renderTabs() {
   tabListEl.innerHTML = '';
-  const modeCount = {};
-  for (const t of tabs) modeCount[t.mode] = (modeCount[t.mode] || 0) + 1;
-  const modeSeen = {};
   for (const tab of tabs) {
     const meta = MODE_META[tab.mode];
-    modeSeen[tab.mode] = (modeSeen[tab.mode] || 0) + 1;
-    const label = meta.name + (modeCount[tab.mode] > 1 ? ' (' + modeSeen[tab.mode] + ')' : '');
-    const btn = document.createElement('button');
+    const btn = document.createElement('div');
     btn.className = 'tab-item' + (tab.id === activeTabId ? ' active' : '');
     btn.dataset.tabId = tab.id;
-    btn.title = meta.name;
-    btn.innerHTML =
-      '<span class="tab-icon">' + meta.icon + '</span>' +
-      '<span class="tab-label">' + label + '</span>' +
-      (tabs.length > 1 ? '<span class="tab-close" title="关闭标签页">×</span>' : '');
+    btn.title = tab.title ? tab.title + '（' + meta.name + '）' : meta.name;
+
+    // 图标
+    const icon = document.createElement('span');
+    icon.className = 'tab-icon';
+    icon.textContent = meta.icon;
+    btn.appendChild(icon);
+
+    // 标题：点一下即可重命名（变成输入框，回车/失焦保存，Esc 取消）
+    const label = document.createElement('span');
+    label.className = 'tab-label';
+    label.textContent = tabDisplayName(tab);
+    label.title = '点一下可重命名标签';
+    label.addEventListener('click', (e) => {
+      e.stopPropagation();
+      startRename(tab.id);
+    });
+    btn.appendChild(label);
+
+    // 关闭按钮（至少保留一个标签时才有）
+    if (tabs.length > 1) {
+      const close = document.createElement('span');
+      close.className = 'tab-close';
+      close.title = '关闭标签页';
+      close.textContent = '×';
+      btn.appendChild(close);
+    }
+
     btn.addEventListener('click', (e) => {
       if (e.target.classList.contains('tab-close')) {
         closeTab(tab.id);   // 点 × 关闭标签
-      } else {
-        focusTab(tab.id);   // 点标签本身切换
+      } else if (!e.target.classList.contains('tab-rename-input')) {
+        focusTab(tab.id);   // 点标签其它区域切换
       }
     });
     tabListEl.appendChild(btn);
   }
+}
+
+// ---- 标签重命名 ----
+let renamingTabId = null;   // 正在重命名的标签 id（null=没有）
+let renamingInput = null;   // 当前重命名输入框元素
+
+/** 点标签文字进入重命名：文字变成输入框，回车/失焦保存，Esc 取消 */
+function startRename(tabId) {
+  commitRename();   // 先提交上一次没保存的重命名
+  const tab = tabs.find(t => t.id === tabId);
+  if (!tab) return;
+  focusTab(tabId);  // 先激活该标签（可能触发 renderTabs，所以下面重新查 DOM）
+  const btn = tabListEl.querySelector('[data-tab-id="' + tabId + '"]');
+  const label = btn && btn.querySelector('.tab-label');
+  if (!btn || !label) return;
+  const input = document.createElement('input');
+  input.className = 'tab-rename-input';
+  input.value = tabDisplayName(tab);
+  input.addEventListener('mousedown', (e) => e.stopPropagation());
+  input.addEventListener('click', (e) => e.stopPropagation());
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { commitRename(); renderTabs(); }
+    else if (e.key === 'Escape') { cancelRename(); }
+  });
+  input.addEventListener('blur', () => { commitRename(); renderTabs(); });
+  label.replaceWith(input);
+  renamingTabId = tabId;
+  renamingInput = input;
+  input.focus();
+  input.select();
+}
+
+/** 保存重命名结果：自定义标题写进 tab.title，留空则恢复默认名 */
+function commitRename() {
+  if (renamingTabId == null) return;
+  const tab = tabs.find(t => t.id === renamingTabId);
+  const input = renamingInput;
+  renamingTabId = null;
+  renamingInput = null;
+  if (!tab || !input) return;
+  const value = input.value.trim();
+  if (value) tab.title = value;
+  else delete tab.title;
+}
+
+/** 取消重命名：丢弃输入内容，恢复原标题 */
+function cancelRename() {
+  renamingTabId = null;
+  renamingInput = null;
+  renderTabs();
 }
 
 /** 打开一个标签：该模式已有标签就聚焦它，否则新建（侧边栏/助手用） */
@@ -266,6 +346,7 @@ function createTab(mode) {
 
 /** 关闭一个标签；至少保留一个标签页（与浏览器一致，防止空白页面） */
 function closeTab(tabId) {
+  commitRename();   // 有正在编辑的重命名先保存，避免重绘时丢内容
   if (tabs.length <= 1) return;
   const idx = tabs.findIndex(t => t.id === tabId);
   if (idx < 0) return;
@@ -280,6 +361,7 @@ function closeTab(tabId) {
 
 /** 聚焦某个标签：先存档当前标签，再读档目标标签 */
 function focusTab(tabId) {
+  commitRename();   // 有正在编辑的重命名先保存，避免重绘时丢内容
   const tab = tabs.find(t => t.id === tabId);
   if (!tab || tab.id === activeTabId) return;
   const prev = tabs.find(t => t.id === activeTabId);

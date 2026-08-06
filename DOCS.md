@@ -150,7 +150,8 @@ await invoke('plugin:dialog|save', { options: { ... } });
 - 切换标签时：`captureTabState(prev)` 把当前标签的**表单控件值 + 结果盒子节点**整体存档（结果用 `DocumentFragment` 搬走，保留事件绑定），再 `restoreTabState(next)` 读档目标标签
 - 引导模式状态 = `guide.step + guide.answers`，直接深拷贝存档
 - 同模式多开时标签标题加序号：`引导模式` / `引导模式 (2)`
-- 侧边栏 / 助手「自动执行」仍走 `openTab()`（已开同模式就聚焦，保持原行为）；标签栏「＋」菜单走 `createTab()`（总是新建，可同模式多开）
+- **标签重命名**：点标签文字 → 变成输入框（回车/失焦保存、Esc 取消、清空恢复默认）；自定义标题存 `tab.title`，不参与序号计算
+- 侧边栏 / 助手「自动执行」仍走 `openTab()`（已开同模式就聚焦，保持原行为）；标签栏「＋」菜单走 `createTab()`（总是新建，可同模式多开）；菜单用 `#tab-add-wrap` 定位到「＋」按钮旁边
 
 **异步结果归属（关键）**：
 
