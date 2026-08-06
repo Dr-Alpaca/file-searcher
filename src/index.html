@@ -44,7 +44,7 @@
           <span class="sidebar-label">文本搜索</span>
         </button>
       </nav>
-      <div class="sidebar-footer" id="sidebar-version">v2.9.6</div>
+      <div class="sidebar-footer" id="sidebar-version">v2.9.7</div>
     </aside>
 
     <!-- ============== 右侧主内容区 ============== -->
@@ -55,7 +55,7 @@
         <div class="topbar-brand">
           <span class="topbar-logo">⚡</span>
           <span class="topbar-title">Flash Searcher</span>
-          <span class="topbar-version" id="app-version">v2.9.6</span>
+          <span class="topbar-version" id="app-version">v2.9.7</span>
         </div>
         <div class="topbar-actions">
           <button id="btn-theme-toggle" class="topbar-btn" title="切换深色 / 浅色主题">🌙 深色模式</button>
@@ -89,11 +89,11 @@
     <section id="search-panel-excel" class="search-panel" style="display:none;">
       <!-- 块1: 搜索区 -->
       <div class="batch-section">
-        <div class="batch-header">🔎 搜索关键字（每行一个，支持多个）</div>
+        <div class="batch-header">🔎 搜索关键字（多个用分号分隔）</div>
         <div class="search-row" style="margin-bottom:0;">
           <div class="search-input-group">
             <div class="search-input-row">
-              <textarea id="input-excel-keywords" rows="3" placeholder="输入关键字，每行一个&#10;如：&#10;张三&#10;李四&#10;王五" style="width:424px;max-width:100%;flex:0 0 auto;padding:7px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:21px;font-family:var(--font-sans);outline:none;resize:vertical;"></textarea>
+              <input type="text" id="input-excel-keywords" placeholder="输入关键字，多个用分号分隔，如：张三；李四；王五" style="width:424px;max-width:100%;flex:0 0 auto;padding:7px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:21px;font-family:var(--font-sans);outline:none;" />
               <button id="btn-excel-search" class="btn btn-primary">🔎 搜索 Excel</button>
             </div>
           </div>

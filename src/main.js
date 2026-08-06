@@ -840,9 +840,9 @@ const ASSISTANT_RULES = [
       const steps = [];
       steps.push({ text: '打开「📋 高级模式」', action: { tab: 'advanced' } });
       if (kw) {
-        steps.push({ text: '关键字框已填：' + kw + '（如需多个，每行一个）', action: { fills: [['input-excel-keywords', kw]] } });
+        steps.push({ text: '关键字框已填：' + kw + '（多个用分号分隔）', action: { fills: [['input-excel-keywords', kw]] } });
       } else {
-        steps.push({ text: '在关键字框输入名单（每行一个，如住院号）', action: { focus: 'input-excel-keywords' } });
+        steps.push({ text: '在关键字框输入名单（多个用分号分隔，如住院号）', action: { focus: 'input-excel-keywords' } });
       }
       if (path) steps.push({ text: '目录已填：' + path, action: { fills: [['input-excel-root', path]] } });
       steps.push({ text: '勾选「判断是否出现」（自动取消 统计次数/聚合）', action: { fills: [['chk-enable-presence', true], ['chk-enable-count', false], ['chk-enable-aggregate', false]] } });
@@ -863,7 +863,7 @@ const ASSISTANT_RULES = [
       if (kw) {
         steps.push({ text: '关键字框已填：' + kw, action: { fills: [['input-excel-keywords', kw]] } });
       } else {
-        steps.push({ text: '在关键字框输入要统计的名字/号码（每行一个）', action: { focus: 'input-excel-keywords' } });
+        steps.push({ text: '在关键字框输入要统计的名字/号码（多个用分号分隔）', action: { focus: 'input-excel-keywords' } });
       }
       if (path) steps.push({ text: '目录已填：' + path, action: { fills: [['input-excel-root', path]] } });
       steps.push({ text: '勾选「统计出现次数」（自动取消 判断是否出现/聚合）', action: { fills: [['chk-enable-count', true], ['chk-enable-presence', false], ['chk-enable-aggregate', false]] } });
@@ -883,7 +883,7 @@ const ASSISTANT_RULES = [
       const steps = [];
       steps.push({ text: '打开「📋 高级模式」', action: { tab: 'advanced' } });
       if (kw) steps.push({ text: '关键字框已填：' + kw, action: { fills: [['input-excel-keywords', kw]] } });
-      else steps.push({ text: '在关键字框输入匹配条件（如 科室名，每行一个）', action: { focus: 'input-excel-keywords' } });
+      else steps.push({ text: '在关键字框输入匹配条件（如 科室名，多个用分号分隔）', action: { focus: 'input-excel-keywords' } });
       if (path) steps.push({ text: '目录已填：' + path, action: { fills: [['input-excel-root', path]] } });
       steps.push({ text: '勾选「聚合统计」', action: { fills: [['chk-enable-aggregate', true], ['chk-enable-presence', false], ['chk-enable-count', false]] } });
       steps.push({ text: '求和字段填「' + (money || '金额') + '」；去重字段可按需填（如 姓名,住院号）', action: { fills: [['input-sum-fields', money || '金额'], ['input-distinct-fields', '姓名,住院号']] } });
@@ -946,7 +946,7 @@ const ASSISTANT_RULES = [
       const path = assistantExtractPath(q);
       const steps = [];
       steps.push({ text: '打开「📋 高级模式」', action: { tab: 'advanced' } });
-      if (kw) steps.push({ text: '关键字框已填：' + kw + '（如需多个，每行一个）', action: { fills: [['input-excel-keywords', kw]] } });
+      if (kw) steps.push({ text: '关键字框已填：' + kw + '（多个用分号分隔）', action: { fills: [['input-excel-keywords', kw]] } });
       else steps.push({ text: '在关键字框输入要搜索的关键字（如 张三 / 住院号12345）', action: { focus: 'input-excel-keywords' } });
       if (path) steps.push({ text: '目录已填：' + path, action: { fills: [['input-excel-root', path]] } });
       steps.push({ text: '确认目录区已选好 Excel 文件夹', action: { focus: 'input-excel-root' } });
@@ -2083,7 +2083,7 @@ async function startExcelSearch() {
   if (isSearching) { statusText.textContent = '⏳ 已有搜索在进行中（同一时刻只允许一个搜索任务），请稍候'; return; }
   const rawText = inputExcelKeywords.value.trim();
   if (!rawText) { statusText.textContent = '⚠️ 请输入搜索关键字'; return; }
-  const keywords = rawText.split('\n').map(s => s.trim()).filter(s => s.length > 0);
+  const keywords = rawText.split(/[;；\r\n]+/).map(s => s.trim()).filter(s => s.length > 0);
   if (keywords.length === 0) { statusText.textContent = '⚠️ 请输入搜索关键字'; return; }
   const rootDirs = getExcelDirs();
   if (rootDirs.length === 0) { statusText.textContent = '⚠️ 请至少添加一个 Excel 目录'; return; }
@@ -2335,7 +2335,7 @@ async function exportToExcel(data) {
       exactResults: data.exact_results,
       associativeResults: data.associative_results,
       outputPath: selected,
-      keyword: data.exact_results.length > 0 ? '搜索' : inputExcelKeywords.value.trim().split('\n')[0] || '搜索',
+      keyword: data.exact_results.length > 0 ? '搜索' : inputExcelKeywords.value.trim().split(/[;；\r\n]+/)[0] || '搜索',
       originalMode: isOriginalMode(),
     });
     statusText.textContent = '✅ ' + result;
@@ -2360,7 +2360,7 @@ async function exportToWord(data) {
       exactResults: data.exact_results,
       associativeResults: data.associative_results,
       outputPath: selected,
-      keyword: inputExcelKeywords.value.trim().split('\n')[0] || '搜索',
+      keyword: inputExcelKeywords.value.trim().split(/[;；\r\n]+/)[0] || '搜索',
     });
     statusText.textContent = '✅ ' + result;
   } catch (error) {
@@ -2481,7 +2481,7 @@ setupListeners();
 setTimeout(() => { try { guide.start(); } catch (e) { console.error('引导模式初始化失败:', e); } }, 50);
 
 statusText.textContent = '就绪 - 输入关键字搜索 Excel';
-console.log('Flash Searcher v2.9.6 已加载');
+console.log('Flash Searcher v2.9.7 已加载');
 
 // ============================================================
 // 引导式提问界面
@@ -2514,14 +2514,14 @@ var guide = {
     // 步骤1: 搜索类型
     { key: 'searchType', title: '您想搜索什么？', desc: '选择关键字从哪来：手动输入，或从 Excel 区域读取（适合大量名单）', type: 'choice',
       options: [
-        { value: 'single', label: '🔍 手动输入关键字', desc: '输入一个或多个关键字，每行一个，逐一搜索' },
+        { value: 'single', label: '🔍 手动输入关键字', desc: '输入一个或多个关键字，多个用分号分隔，逐一搜索' },
         { value: 'range', label: '📋 区域内的所有关键字', desc: '从 Excel 文件指定区域读取多个关键字，逐一搜索' }
       ] },
     // 步骤2: 关键字来源（区域模式）
     { key: 'source', title: '关键字在哪个文件中？', desc: '请指定包含关键字的文件、工作表和单元格范围', type: 'sourceInput',
       condition: () => guide.answers.searchType === 'range' },
     // 步骤3: 手动输入关键字
-    { key: 'keyword', title: '请输入关键字', desc: '输入一个或多个关键字，每行一个（如：张三 / 住院号12345 / 7月份）', type: 'keywordInput',
+    { key: 'keyword', title: '请输入关键字', desc: '输入一个或多个关键字，多个用分号分隔（如：张三；住院号12345；7月份）', type: 'keywordInput',
       condition: () => guide.answers.searchType === 'single' },
     // 步骤4: 搜索范围
     { key: 'scope', title: '您想在哪里搜索？', desc: '指定搜索目录（如 D:\\医院数据\\2026年），可选限制工作表或列', type: 'scopeInput' },
@@ -2594,7 +2594,7 @@ var guide = {
     // 搜索路径：填了指定文件就用文件，否则用目录
     const searchPath = a.searchFile?.trim() || a.searchDir;
     const config = {
-      keywords: a.searchType === 'single' ? a.keyword.split('\n').map(s => s.trim()).filter(s => s.length > 0) : [],
+      keywords: a.searchType === 'single' ? a.keyword.split(/[;；\r\n]+/).map(s => s.trim()).filter(s => s.length > 0) : [],
       root_dirs: [searchPath],
       enable_associative: false,
       associative_columns: '',
@@ -2705,7 +2705,7 @@ function renderGuide() {
     });
     html += '</div>';
   } else if (s.type === 'keywordInput') {
-    html += '<textarea id="guide-input-keyword" rows="4" placeholder="每行一个关键字，可输入多个&#10;如：&#10;张三&#10;住院号12345&#10;7月份" style="width:100%;box-sizing:border-box;padding:8px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:21px;font-family:var(--font-sans);outline:none;resize:vertical;">' + escapeHtml(guide.answers.keyword || '') + '</textarea>';
+    html += '<input type="text" id="guide-input-keyword" placeholder="多个关键字用分号分隔，如：张三；住院号12345；7月份" value="' + escapeHtml(guide.answers.keyword || '') + '" style="width:100%;box-sizing:border-box;padding:8px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:21px;font-family:var(--font-sans);outline:none;" />';
   } else if (s.type === 'sourceInput') {
     html += '<div class="guide-row">';
     html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">文件路径</label><input type="text" id="guide-input-source-file" placeholder="选择或输入 Excel 文件路径..." value="' + escapeHtml(guide.answers.sourceFile || '') + '" /><button class="btn btn-small" id="guide-browse-source">📁 浏览</button></div>';
@@ -2734,7 +2734,7 @@ function renderGuide() {
     const a = guide.answers;
     html += '<div class="guide-summary">';
     if (a.searchType === 'single') {
-    const kws = (a.keyword || '').split('\n').map(s => s.trim()).filter(s => s.length > 0);
+    const kws = (a.keyword || '').split(/[;；\r\n]+/).map(s => s.trim()).filter(s => s.length > 0);
     html += '<div>🔍 关键字（' + kws.length + ' 个）：<strong>' + escapeHtml(kws.join('、')) + '</strong></div>';
     } else {
       html += '<div>📋 源文件：<strong>' + escapeHtml(a.sourceFile) + '</strong> · 表 <strong>' + (a.sourceSheet || '全部') + '</strong> · 范围 <strong>' + (a.sourceRange || '') + '</strong></div>';
