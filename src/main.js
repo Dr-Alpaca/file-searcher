@@ -260,16 +260,21 @@ function renderTabs() {
     icon.textContent = meta.icon;
     btn.appendChild(icon);
 
-    // 标题：双击即可重命名（变成输入框，回车/失焦保存，Esc 取消）
+    // 标题：双击即可重命名（变成输入框，回车/失焦保存，Esc 取消）。
+    // 注意：dblclick 监听挂在 btn 而非 label 上——拖拽时 setPointerCapture
+    // 会把 click/dblclick 的 target 重定向到 .tab-item，label 收不到 dblclick。
     const label = document.createElement('span');
     label.className = 'tab-label';
     label.textContent = tabDisplayName(tab);
     label.title = '双击可重命名标签';
-    label.addEventListener('dblclick', (e) => {
+    btn.appendChild(label);
+
+    // 双击标签进入重命名（放在 btn 上：pointer capture 后 dblclick target 是 btn 而非 label）
+    btn.addEventListener('dblclick', (e) => {
+      if (e.target.closest('.tab-close')) return;   // 双击关闭按钮不进入重命名
       e.stopPropagation();
       startRename(tab.id);
     });
-    btn.appendChild(label);
 
     // 关闭按钮（至少保留一个标签时才有）
     if (tabs.length > 1) {

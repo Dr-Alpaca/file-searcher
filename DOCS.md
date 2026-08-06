@@ -243,6 +243,16 @@ await invoke('plugin:dialog|save', { options: { ... } });
 - 效果（CDP 实测）：拖出 → 主窗口状态变「✅ 已分离为新窗口」，新窗口正常渲染（侧边栏/标签/引导步骤/表单全在）；分离窗口点「🧲 并入主窗口」→ 分离窗口自动关闭、主窗口恢复标签并提示「✅ 已把分离标签并入主窗口」
 - 教训：任何 Tauri command 里都不要同步执行 WebviewWindowBuilder::build()（以及其它需要消息循环的窗口操作）；要么 async + spawn，要么用 tauri::async_runtime 执行
 
+### 坑6：双击标签重命名失效（v2.10 pointer capture 干扰 dblclick）
+
+- 现象：双击标签文字不再进入重命名，输入框不出现（v2.10 拖拽相关改动后回归）
+- 排查：CDP 模拟真实双击（Input.dispatchMouseEvent 两次 click）→ .tab-rename-input 不出现；单独调用 startRename() 正常，说明是事件收不到而非逻辑坏
+- 根因：拖拽的 pointerdown 里 setPointerCapture 会把后续 pointer 事件重定向到 .tab-item，浏览器随后派发的 click/dblclick target 也从 .tab-label 变成 .tab-item（捕获元素）；而 dblclick 监听挂在 .tab-label 上 → 永远收不到
+- 修复：dblclick 监听移到 .tab-item（btn）上，先排除 .tab-close 再 startRename
+- 效果（CDP 实测）：双击激活标签 → 输入框出现且聚焦；输入新名回车 → 标签标题更新；拖拽功能回归正常（幽灵出现/落定/无 JS 错误）
+- 教训：给子元素挂 dblclick 时，若父元素用 setPointerCapture 拖拽，click/dblclick target 会被捕获重定向；监听应挂在捕获元素或做 target 判断
+
+
 
 ---## 分析模式（医院财务）([src-tauri/src/analyze.rs](src-tauri/src/analyze.rs))
 
