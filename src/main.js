@@ -571,7 +571,10 @@ function switchMode(mode) {
   const panels = { guide: guidePanel, advanced: panelExcel, analyze: panelAnalyze, assistant: panelAssistant, recommend: panelRecommend, text: panelText };
   currentMode = mode;
   for (const k of Object.keys(panels)) panels[k].style.display = (k === mode) ? 'block' : 'none';
-  document.getElementById('results-panel').dataset.mode = (mode === 'text') ? 'text' : 'excel';
+  // 结果面板只在 高级/文本 模式显示；其它模式内容都在面板内滚动，避免下方出现空占位
+  const rp = document.getElementById('results-panel');
+  rp.style.display = (mode === 'advanced' || mode === 'text') ? 'flex' : 'none';
+  rp.dataset.mode = (mode === 'text') ? 'text' : 'excel';
   statusStats.textContent = '';
   if (mode === 'guide') {
     statusText.textContent = '引导模式 - 按步骤完成搜索';
@@ -2479,7 +2482,7 @@ setupListeners();
 setTimeout(() => { try { guide.start(); } catch (e) { console.error('引导模式初始化失败:', e); } }, 50);
 
 statusText.textContent = '就绪 - 输入关键字搜索 Excel';
-console.log('Flash Searcher v2.9.4 已加载');
+console.log('Flash Searcher v2.9.5 已加载');
 
 // ============================================================
 // 引导式提问界面

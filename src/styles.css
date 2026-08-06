@@ -537,7 +537,10 @@ header#toolbar {
   box-shadow: var(--shadow-sm);
   border-top: 3px solid transparent;
   border-image: linear-gradient(90deg, #1a6dd9, #2d7ff0, #059669) 1;
-  flex-shrink: 0;
+  /* 内容超出可用高度时：面板收缩并内部滚动（解决"内容太多拉不动"） */
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 /* 搜索输入行 */
@@ -782,6 +785,7 @@ input[type="number"] {
 
 #results-panel {
   flex: 1;
+  min-height: 160px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
