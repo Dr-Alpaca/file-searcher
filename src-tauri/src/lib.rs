@@ -1147,6 +1147,65 @@ fn export_aggregate(
     Ok(format!("聚合统计已保存到: {}", output_path))
 }
 
+/// 通用多表导出：把多份结果写入同一个 Excel 的不同工作表（结果中心的"合并导出"）
+#[derive(Debug, serde::Deserialize)]
+pub struct ExportSheetData {
+    pub name: String,
+    pub headers: Vec<String>,
+    pub rows: Vec<Vec<serde_json::Value>>,
+}
+
+#[tauri::command]
+fn export_results_to_excel(
+    sheets: Vec<ExportSheetData>,
+    output_path: String,
+) -> Result<String, String> {
+    use rust_xlsxwriter::{Workbook, Format, FormatBorder, Color};
+    if sheets.is_empty() {
+        return Err("没有可导出的结果".to_string());
+    }
+    let mut workbook = Workbook::new();
+    let hf = Format::new().set_bold().set_background_color(Color::RGB(0x4472C4))
+        .set_font_color(Color::White).set_border(FormatBorder::Thin);
+    let cf = Format::new().set_border(FormatBorder::Thin);
+    for (i, sd) in sheets.iter().enumerate() {
+        let base = if sd.name.trim().is_empty() {
+            format!("结果{}", i + 1)
+        } else {
+            sd.name.trim().to_string()
+        };
+        let sheet = workbook.add_worksheet();
+        let sn: String = base.chars().take(31).collect();
+        sheet.set_name(&sn).map_err(|e| format!("无法设置工作表名: {}", e))?;
+        for (c, h) in sd.headers.iter().enumerate() {
+            sheet.write_with_format(0, c as u16, h.as_str(), &hf)
+                .map_err(|e| format!("写入表头失败: {}", e))?;
+        }
+        for (r, row) in sd.rows.iter().enumerate() {
+            let rr = (r + 1) as u32;
+            for (c, v) in row.iter().enumerate() {
+                let cc = c as u16;
+                let res = match v {
+                    serde_json::Value::Number(n) => {
+                        if let Some(f) = n.as_f64() {
+                            sheet.write_with_format(rr, cc, f, &cf)
+                        } else {
+                            sheet.write_with_format(rr, cc, n.to_string().as_str(), &cf)
+                        }
+                    }
+                    other => sheet.write_with_format(rr, cc, other.as_str().unwrap_or(""), &cf),
+                };
+                res.map_err(|e| format!("写入数据失败: {}", e))?;
+            }
+        }
+        for c in 0..sd.headers.len().max(1) {
+            sheet.set_column_width(c as u16, 18).map_err(|e| format!("设置列宽失败: {}", e))?;
+        }
+    }
+    workbook.save(&output_path).map_err(|e| format!("保存失败: {}", e))?;
+    Ok(format!("已导出 {} 个工作表到: {}", sheets.len(), output_path))
+}
+
 /// 批量搜索：从指定 Excel 范围读取值，逐一搜索
 ///
 /// 【核心设计】去重 + 映射，保证速度：
@@ -1658,6 +1717,17 @@ fn analyze_category_stats(
     analyze::category_stats(&db_path, &config)
 }
 
+/// 趋势分析：按文件名/表名识别时间汇总数值字段，并给出贡献排序
+#[tauri::command]
+fn analyze_trend(
+    app_handle: tauri::AppHandle,
+    config: analyze::TrendConfig,
+) -> Result<analyze::TrendResult, String> {
+    let depth = config.search_depth.unwrap_or(0);
+    let db_path = ensure_analysis_index(&app_handle, &config.root_dirs, depth)?;
+    analyze::trend(&db_path, &config)
+}
+
 /// 两列数值的 Pearson 相关系数
 #[tauri::command]
 fn analyze_correlation(
@@ -1697,7 +1767,7 @@ pub fn run() {
         // 注册插件：系统对话框（浏览文件夹时使用）
         .plugin(tauri_plugin_dialog::init())
         // 注册命令：把 search_files 函数暴露给前端
-        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes, analyze_category_stats, analyze_correlation, analyze_correlation_target, analyze_recommendations])
+        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, export_results_to_excel, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes, analyze_category_stats, analyze_trend, analyze_correlation, analyze_correlation_target, analyze_recommendations])
         // 加载配置并运行
         .run(tauri::generate_context!())
         // 如果出错，直接崩溃并显示错误信息

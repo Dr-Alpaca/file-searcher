@@ -8,11 +8,18 @@
 //   2. correlation / correlation_target  相关性分析
 //      两列数值的 Pearson 相关系数；或给定目标列，找出与其
 //      最相关的字段，辅助判断"营业额下降跟什么有关"。
+//   3. trend  趋势分析
+//      时间信息常藏在文件名/表名里（如 2026年1月.xlsx / "1月"表），
+//      按识别出的时间维度汇总数值字段，并给出"哪个文件哪个表贡献最大"的排序。
+//   4. recommendations  建议/归因模式
+//      对目标指标做画像 + 数值杠杆 + 分类贡献，并给出上升/下降双向归因。
 // ============================================================
 
+use regex::Regex;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 // ------------------------------------------------------------
 // 公共工具
@@ -121,6 +128,8 @@ pub struct CategoryStatsConfig {
     pub filter_field: String,
     pub filter_value: String,
     pub category_field: String,
+    /// 透视统计：多个分类字段组合分组（如 科室+病人类别）。留空则回退用 category_field
+    pub category_fields: Option<Vec<String>>,
     pub sum_fields: Vec<String>,
 }
 
@@ -149,7 +158,20 @@ pub struct CategoryStatsResult {
 
 pub fn category_stats(db_path: &str, cfg: &CategoryStatsConfig) -> Result<CategoryStatsResult, String> {
     let conn = open_conn(db_path)?;
-    let category_field = resolve_col_name(&conn, &cfg.category_field)?;
+    // 分组字段：优先 category_fields（透视，多字段组合分组）；否则回退单个 category_field
+    let group_fields: Vec<String> = if let Some(fs) = &cfg.category_fields {
+        if !fs.is_empty() {
+            fs.iter().map(|f| resolve_col_name(&conn, f.trim())).collect::<Result<Vec<_>, String>>()?
+        } else {
+            vec![resolve_col_name(&conn, &cfg.category_field)?]
+        }
+    } else {
+        vec![resolve_col_name(&conn, &cfg.category_field)?]
+    };
+    if group_fields.len() > 1 {
+        return category_stats_multi(&conn, cfg, &group_fields);
+    }
+    let category_field = group_fields[0].clone();
     let filter_field = cfg.filter_field.trim().to_string();
     let filter_value = cfg.filter_value.trim().to_string();
     let has_filter = !filter_field.is_empty() && !filter_value.is_empty();
@@ -311,6 +333,152 @@ pub fn category_stats(db_path: &str, cfg: &CategoryStatsConfig) -> Result<Catego
     })
 }
 
+/// 透视统计：按多个字段组合分组（如 科室+病人类别），一次完成计数与求和。
+/// 分组取值缺失的行按"(空)"处理；求和只累计能解析成数字的单元格。
+fn category_stats_multi(
+    conn: &Connection,
+    cfg: &CategoryStatsConfig,
+    group_fields: &[String],
+) -> Result<CategoryStatsResult, String> {
+    let filter_field = cfg.filter_field.trim().to_string();
+    let filter_value = cfg.filter_value.trim().to_string();
+    let has_filter = !filter_field.is_empty() && !filter_value.is_empty();
+    let resolved_filter = if has_filter {
+        Some(resolve_col_name(conn, &filter_field)?)
+    } else {
+        None
+    };
+    let filter_desc = if has_filter {
+        format!("{} = {}", filter_field, filter_value)
+    } else {
+        "全部数据".to_string()
+    };
+
+    // 筛选后总行数（每 文件+表+行号 为一行）
+    let total_rows: i64 = if let Some(ff) = &resolved_filter {
+        conn.query_row(
+            "SELECT COUNT(DISTINCT file_path || char(1) || sheet_name || char(1) || row_number)
+             FROM cells WHERE col_name = ?1 AND col_value = ?2",
+            params![ff, filter_value],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("统计总行数失败: {}", e))?
+    } else {
+        conn.query_row(
+            "SELECT COUNT(DISTINCT file_path || char(1) || sheet_name || char(1) || row_number) FROM cells",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("统计总行数失败: {}", e))?
+    };
+
+    // 动态拼 SQL：g0 为第一分组字段（基准），其余分组字段与求和字段 LEFT JOIN
+    let mut selects = vec!["g0.col_value".to_string()];
+    let mut joins = String::new();
+    let mut p: Vec<rusqlite::types::Value> = vec![rusqlite::types::Value::Text(group_fields[0].clone())];
+    for (i, gf) in group_fields.iter().enumerate().skip(1) {
+        selects.push(format!("g{}.col_value", i));
+        p.push(rusqlite::types::Value::Text(gf.clone()));
+        joins.push_str(&format!(
+            " LEFT JOIN cells g{i} ON g{i}.file_path = g0.file_path AND g{i}.sheet_name = g0.sheet_name AND g{i}.row_number = g0.row_number AND g{i}.col_name = ?{}",
+            p.len()
+        ));
+    }
+    for (i, sf) in cfg.sum_fields.iter().enumerate() {
+        let rf = resolve_col_name(conn, sf.trim())?;
+        selects.push(format!("sum{}.col_value", i));
+        p.push(rusqlite::types::Value::Text(rf.clone()));
+        joins.push_str(&format!(
+            " LEFT JOIN cells sum{i} ON sum{i}.file_path = g0.file_path AND sum{i}.sheet_name = g0.sheet_name AND sum{i}.row_number = g0.row_number AND sum{i}.col_name = ?{}",
+            p.len()
+        ));
+    }
+    if let Some(ff) = &resolved_filter {
+        p.push(rusqlite::types::Value::Text(ff.clone()));
+        p.push(rusqlite::types::Value::Text(filter_value.clone()));
+        joins.push_str(&format!(
+            " INNER JOIN cells f ON f.file_path = g0.file_path AND f.sheet_name = g0.sheet_name AND f.row_number = g0.row_number AND f.col_name = ?{} AND f.col_value = ?{}",
+            p.len() - 1,
+            p.len()
+        ));
+    }
+    let sql = format!(
+        "SELECT {} FROM cells g0{} WHERE g0.col_name = ?1",
+        selects.join(", "),
+        joins
+    );
+
+    let n_groups = group_fields.len();
+    let n_sums = cfg.sum_fields.len();
+    // 分组取值组合 -> (行数, 每个求和字段的 (和, 数值个数))
+    let mut acc: HashMap<Vec<String>, (u64, Vec<(f64, u64)>)> = HashMap::new();
+    let mut stmt = conn.prepare(&sql).map_err(|e| format!("准备透视统计失败: {}", e))?;
+    let mut rows = stmt
+        .query_map(rusqlite::params_from_iter(p.iter()), |r| {
+            let mut vals = Vec::new();
+            for i in 0..(n_groups + n_sums) {
+                vals.push(r.get::<_, Option<String>>(i)?);
+            }
+            Ok(vals)
+        })
+        .map_err(|e| format!("执行透视统计失败: {}", e))?;
+    while let Some(row) = rows.next() {
+        let vals = row.map_err(|e| format!("读取透视统计失败: {}", e))?;
+        let key: Vec<String> = vals[..n_groups].iter().map(|v| v.clone().unwrap_or_default()).collect();
+        let entry = acc.entry(key).or_insert_with(|| (0u64, vec![(0.0, 0u64); n_sums]));
+        entry.0 += 1;
+        for (j, sv) in vals[n_groups..].iter().enumerate() {
+            if let Some(num) = parse_money(&sv.clone().unwrap_or_default()) {
+                entry.1[j].0 += num;
+                entry.1[j].1 += 1;
+            }
+        }
+    }
+
+    let mut stats: Vec<CategoryStat> = acc
+        .into_iter()
+        .map(|(key, (row_count, sums))| {
+            let display = if n_groups == 1 {
+                if key[0].is_empty() { "(空)".to_string() } else { key[0].clone() }
+            } else {
+                key.iter()
+                    .enumerate()
+                    .map(|(i, v)| format!("{}={}", group_fields[i], if v.is_empty() { "(空)" } else { v.as_str() }))
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            };
+            let field_sums: Vec<FieldSum> = sums
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, cnt))| *cnt > 0)
+                .map(|(i, (sum, cnt))| FieldSum {
+                    field: cfg.sum_fields[i].trim().to_string(),
+                    sum: *sum,
+                    value_count: *cnt,
+                })
+                .collect();
+            CategoryStat {
+                category: display,
+                row_count,
+                percent: if total_rows > 0 {
+                    (row_count as f64 * 10000.0 / total_rows as f64).round() / 100.0
+                } else {
+                    0.0
+                },
+                sums: field_sums,
+            }
+        })
+        .collect();
+    stats.sort_by(|a, b| b.row_count.cmp(&a.row_count));
+
+    Ok(CategoryStatsResult {
+        filter_desc,
+        category_field: group_fields.join(", "),
+        total_rows: total_rows as u64,
+        stats,
+    })
+}
+
 // ------------------------------------------------------------
 // 3. 相关性分析
 // ------------------------------------------------------------
@@ -441,6 +609,16 @@ pub fn correlation_target(db_path: &str, cfg: &CorrelationTargetConfig) -> Resul
     Ok(results)
 }
 
+/// 无效分析字段识别：电话/手机/身份证/备注/地址/编号等对数值分析没有意义的字段。
+/// 用于相关分析与建议模式，避免把电话号码、流水号当"有效数据"。
+fn is_invalid_analysis_field(name: &str) -> bool {
+    const INVALID_MARKERS: &[&str] = &[
+        "电话", "手机", "身份证", "备注", "地址", "住址", "说明", "邮箱",
+        "卡号", "编号", "发票号", "流水号", "单号", "编码", "邮编",
+    ];
+    INVALID_MARKERS.iter().any(|m| name.contains(m))
+}
+
 /// 核心扫描：找出与目标列最相关的字段（按 |r| 降序返回）
 /// 供「找相关字段」与「建议模式」共用，避免两处重复逻辑。
 /// 思路：其它字段按出现次数从多到少取前 N 个（数据多的字段更可信），
@@ -462,6 +640,9 @@ fn find_correlated_fields(conn: &Connection, target: &str, max_cols: usize) -> R
 
     let mut results = Vec::new();
     for (col, _n) in cols {
+        if is_invalid_analysis_field(&col) {
+            continue;
+        }
         let (va, vb) = load_two_columns(conn, target, &col)?;
         if va.len() < 3 {
             continue;
@@ -486,6 +667,190 @@ fn find_correlated_fields(conn: &Connection, target: &str, max_cols: usize) -> R
     Ok(results)
 }
 
+
+// ------------------------------------------------------------
+// 3.5 趋势分析：时间常藏在文件名/表名里，按识别出的时间汇总数值字段，
+//     并给出"哪个文件哪个表贡献最大"的精确排序（增长/下降来源）
+// ------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct TrendConfig {
+    pub root_dirs: Vec<String>,
+    pub search_depth: Option<usize>,
+    pub value_field: String,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct TrendPoint {
+    pub label: String,
+    pub sum: f64,
+    pub count: u64,
+    pub avg: f64,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct TrendSource {
+    pub source: String,
+    pub sum: f64,
+    pub count: u64,
+    pub share: f64,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct TrendResult {
+    pub value_field: String,
+    pub dimension: String,
+    pub total: f64,
+    pub points: Vec<TrendPoint>,
+    pub top_sources: Vec<TrendSource>,
+    pub note: String,
+}
+
+/// 从文件名/表名提取时间键：年*100+月（2026年1月 -> 202601）；仅月份 -> 100+月
+fn parse_time_key(s: &str) -> Option<i64> {
+    let re = Regex::new(r"(?P<y>\d{4})\s*年?(?:\s*(?P<m1>\d{1,2})\s*月?|[-/.](?P<m2>\d{1,2}))?").ok()?;
+    if let Some(c) = re.captures(s) {
+        if let Some(y) = c.name("y").and_then(|m| m.as_str().parse::<i64>().ok()) {
+            let m = c.name("m1").or_else(|| c.name("m2")).and_then(|m| m.as_str().parse::<i64>().ok());
+            let mm = m.unwrap_or(1).clamp(1, 12);
+            return Some(y * 100 + mm);
+        }
+    }
+    let re2 = Regex::new(r"(?<!\d)(\d{1,2})\s*月份?").ok()?;
+    if let Some(c) = re2.captures(s) {
+        if let Some(m) = c.get(1).and_then(|m| m.as_str().parse::<i64>().ok()) {
+            return Some(100 + m.clamp(1, 12));
+        }
+    }
+    None
+}
+
+fn time_label(key: i64) -> String {
+    if key > 10000 {
+        format!("{}年{}月", key / 100, key % 100)
+    } else {
+        format!("{}月", key - 100)
+    }
+}
+
+/// 趋势分析主入口
+pub fn trend(db_path: &str, cfg: &TrendConfig) -> Result<TrendResult, String> {
+    let conn = open_conn(db_path)?;
+    let value_field = resolve_col_name(&conn, &cfg.value_field)?;
+
+    let mut stmt = conn
+        .prepare("SELECT file_path, sheet_name, col_value FROM cells WHERE col_name = ?1")
+        .map_err(|e| format!("准备趋势查询失败: {}", e))?;
+    let mut rows = stmt
+        .query_map(params![value_field], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+        })
+        .map_err(|e| format!("执行趋势查询失败: {}", e))?;
+
+    let mut by_time: HashMap<i64, (f64, u64)> = HashMap::new();
+    let mut by_source: HashMap<String, (f64, u64)> = HashMap::new();
+    let mut file_names: HashSet<String> = HashSet::new();
+    let mut sheet_names: HashSet<String> = HashSet::new();
+    let mut total = 0.0;
+    while let Some(row) = rows.next() {
+        let (fp, sh, v) = row.map_err(|e| format!("读取趋势数据失败: {}", e))?;
+        if let Some(num) = parse_money(&v) {
+            let fname = Path::new(&fp)
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| fp.clone());
+            file_names.insert(fname.clone());
+            sheet_names.insert(sh.clone());
+            if let Some(k) = parse_time_key(&fname).or_else(|| parse_time_key(&sh)) {
+                let e = by_time.entry(k).or_insert((0.0, 0));
+                e.0 += num;
+                e.1 += 1;
+            }
+            let src = format!("{} :: {}", fname, if sh.is_empty() { "(默认表)" } else { sh.as_str() });
+            let e = by_source.entry(src).or_insert((0.0, 0));
+            e.0 += num;
+            e.1 += 1;
+            total += num;
+        }
+    }
+
+    // 维度判定：时间点够多 → 月份趋势；否则按文件/表名排序
+    let dimension = if by_time.len() >= 2 {
+        "月份（从文件名/表名识别）".to_string()
+    } else if file_names.len() >= 2 {
+        "文件".to_string()
+    } else if sheet_names.len() >= 2 {
+        "工作表".to_string()
+    } else {
+        "单组数据".to_string()
+    };
+
+    let points: Vec<TrendPoint> = if by_time.len() >= 2 {
+        let mut keys: Vec<i64> = by_time.keys().cloned().collect();
+        keys.sort_unstable();
+        keys.into_iter()
+            .map(|k| {
+                let (sum, cnt) = by_time[&k];
+                TrendPoint {
+                    label: time_label(k),
+                    sum,
+                    count: cnt,
+                    avg: if cnt > 0 { sum / cnt as f64 } else { 0.0 },
+                }
+            })
+            .collect()
+    } else {
+        let mut v: Vec<(String, (f64, u64))> = by_source.clone().into_iter().collect();
+        v.sort_by(|a, b| (b.1).0.partial_cmp(&(a.1).0).unwrap_or(std::cmp::Ordering::Equal));
+        v.into_iter()
+            .take(60)
+            .map(|(src, (sum, cnt))| TrendPoint {
+                label: src,
+                sum,
+                count: cnt,
+                avg: if cnt > 0 { sum / cnt as f64 } else { 0.0 },
+            })
+            .collect()
+    };
+
+    let mut sources: Vec<TrendSource> = by_source
+        .into_iter()
+        .map(|(source, (sum, count))| TrendSource {
+            source,
+            sum,
+            count,
+            share: if total > 0.0 { sum / total * 100.0 } else { 0.0 },
+        })
+        .collect();
+    sources.sort_by(|a, b| b.sum.partial_cmp(&a.sum).unwrap_or(std::cmp::Ordering::Equal));
+    sources.truncate(15);
+
+    let note = if total <= 0.0 {
+        format!("「{}」没有可解析的数值，无法分析趋势。", cfg.value_field.trim())
+    } else if dimension == "月份（从文件名/表名识别）" {
+        format!(
+            "已按文件名/表名识别出 {} 个时间点。贡献从大到小依次：{}",
+            points.len(),
+            sources
+                .iter()
+                .take(5)
+                .map(|s| format!("{}（+{:.2}）", s.source, s.sum))
+                .collect::<Vec<_>>()
+                .join("、")
+        )
+    } else {
+        format!("未识别到足够的时间信息，改为按「{}」排序展示。", dimension)
+    };
+
+    Ok(TrendResult {
+        value_field,
+        dimension,
+        total,
+        points,
+        top_sources: sources,
+        note,
+    })
+}
 
 // ------------------------------------------------------------
 // 4. 建议模式（阶段3：医院财务"指标提升建议"引擎）
@@ -554,6 +919,9 @@ pub struct RecommendationResult {
     pub category_insights: Vec<CategoryInsight>,
     pub warnings: Vec<String>,
     pub suggestions: Vec<String>,
+    /// 双向归因：指标上升时由什么驱动 / 下降时该查什么（与提升建议互补）
+    pub rise_insights: Vec<String>,
+    pub fall_insights: Vec<String>,
 }
 
 /// 建议模式里自动尝试的分类维度（医院财务常见分组口径）
@@ -631,6 +999,9 @@ fn field_mean(conn: &Connection, field: &str) -> Result<f64, String> {
 /// 找一个合适的分类维度：从候选中挑出取值种类数在 [2, 100] 的第一个字段
 fn pick_category_field(conn: &Connection) -> Result<Option<String>, String> {
     for cand in RECOMMEND_CATEGORY_CANDIDATES {
+        if is_invalid_analysis_field(cand) {
+            continue;
+        }
         let exists: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM cells WHERE col_name = ?1 AND col_value <> ''",
@@ -729,6 +1100,8 @@ pub fn recommendations(db_path: &str, cfg: &RecommendationConfig) -> Result<Reco
             category_insights: Vec::new(),
             warnings: vec![format!("「{}」有效数值行仅 {} 行", target, target_valid)],
             suggestions: Vec::new(),
+            rise_insights: Vec::new(),
+            fall_insights: Vec::new(),
         });
     }
     if empty_rate > 0.3 {
@@ -887,6 +1260,45 @@ pub fn recommendations(db_path: &str, cfg: &RecommendationConfig) -> Result<Reco
         )
     };
 
+    // ---- 双向归因：上升/下降各给一组可解释的原因（与"提升建议"互补） ----
+    let mut rise_insights: Vec<String> = Vec::new();
+    let mut fall_insights: Vec<String> = Vec::new();
+    for rf in &related_fields {
+        if rf.pearson_r > 0.0 {
+            rise_insights.push(format!(
+                "「{}」与「{}」正相关（r={:.2}）：目标上升通常伴随「{}」上升，「{}」是主要带动项。",
+                rf.field, target, rf.pearson_r, rf.field, rf.field
+            ));
+            fall_insights.push(format!(
+                "「{}」与「{}」正相关（r={:.2}）：目标下降时，优先核查「{}」是否同步下滑。",
+                rf.field, target, rf.pearson_r, rf.field
+            ));
+        } else {
+            rise_insights.push(format!(
+                "「{}」与「{}」负相关（r={:.2}）：目标上升时「{}」往往在下降（此消彼长）。",
+                rf.field, target, rf.pearson_r, rf.field
+            ));
+            fall_insights.push(format!(
+                "「{}」与「{}」负相关（r={:.2}）：目标下降时「{}」往往在上升，需排查其异常增长。",
+                rf.field, target, rf.pearson_r, rf.field
+            ));
+        }
+    }
+    for ci in &category_insights {
+        if let Some(top) = ci.top.first() {
+            rise_insights.push(format!(
+                "按「{}」看，「{}」占目标总额 {:.0}%，目标上升主要由「{}」驱动。",
+                ci.field, top.category, top.share, top.category
+            ));
+            fall_insights.push(format!(
+                "按「{}」看，「{}」占目标总额 {:.0}%，目标下降时重点核查「{}」的产出。",
+                ci.field, top.category, top.share, top.category
+            ));
+        }
+    }
+    rise_insights.truncate(6);
+    fall_insights.truncate(6);
+
     Ok(RecommendationResult {
         target,
         target_sum,
@@ -899,6 +1311,8 @@ pub fn recommendations(db_path: &str, cfg: &RecommendationConfig) -> Result<Reco
         category_insights,
         warnings,
         suggestions,
+        rise_insights,
+        fall_insights,
     })
 }
 
@@ -984,6 +1398,7 @@ mod tests {
             filter_field: "医生".into(),
             filter_value: "张三".into(),
             category_field: "病人类别".into(),
+            category_fields: None,
             sum_fields: vec!["金额".into()],
         };
         let res = category_stats(&db, &cfg).unwrap();
@@ -997,6 +1412,82 @@ mod tests {
         assert_eq!(sum.value_count, 2);
         let zifei = res.stats.iter().find(|s| s.category == "自费").unwrap();
         assert_eq!(zifei.sums[0].sum, 200.0);
+        let _ = std::fs::remove_file(&db);
+    }
+
+    /// 透视统计：多字段组合分组（科室+病人类别），计数与求和同时完成
+    #[test]
+    fn test_category_stats_multi_fields() {
+        let db = tmp_db("cat_multi.db");
+        let _ = std::fs::remove_file(&db);
+        let conn = make_db(
+            &db,
+            &[
+                ("a.xlsx", "a.xlsx", "1月", 1, "科室", "内科", 0),
+                ("a.xlsx", "a.xlsx", "1月", 1, "病人类别", "医保", 1),
+                ("a.xlsx", "a.xlsx", "1月", 1, "金额", "100", 2),
+                ("a.xlsx", "a.xlsx", "1月", 2, "科室", "内科", 0),
+                ("a.xlsx", "a.xlsx", "1月", 2, "病人类别", "自费", 1),
+                ("a.xlsx", "a.xlsx", "1月", 2, "金额", "200", 2),
+                ("a.xlsx", "a.xlsx", "1月", 3, "科室", "外科", 0),
+                ("a.xlsx", "a.xlsx", "1月", 3, "病人类别", "医保", 1),
+                ("a.xlsx", "a.xlsx", "1月", 3, "金额", "300", 2),
+            ],
+        );
+        drop(conn);
+        let cfg = CategoryStatsConfig {
+            root_dirs: vec![".".into()],
+            search_depth: Some(0),
+            filter_field: "".into(),
+            filter_value: "".into(),
+            category_field: "".into(),
+            category_fields: Some(vec!["科室".into(), "病人类别".into()]),
+            sum_fields: vec!["金额".into()],
+        };
+        let res = category_stats(&db, &cfg).unwrap();
+        assert_eq!(res.total_rows, 3);
+        assert_eq!(res.stats.len(), 3);
+        let key = res
+            .stats
+            .iter()
+            .find(|s| s.category == "科室=内科 · 病人类别=医保")
+            .unwrap();
+        assert_eq!(key.row_count, 1);
+        assert_eq!(key.sums[0].sum, 100.0);
+        assert_eq!(key.sums[0].value_count, 1);
+        let _ = std::fs::remove_file(&db);
+    }
+
+    /// 趋势分析：从文件名识别月份并按时间排序，同时给出来源贡献排序
+    #[test]
+    fn test_trend_month_and_sources() {
+        let db = tmp_db("trend1.db");
+        let _ = std::fs::remove_file(&db);
+        let conn = make_db(
+            &db,
+            &[
+                ("2026年1月.xlsx", "2026年1月.xlsx", "1月", 1, "营业额", "100", 0),
+                ("2026年1月.xlsx", "2026年1月.xlsx", "1月", 2, "营业额", "200", 0),
+                ("2026年2月.xlsx", "2026年2月.xlsx", "2月", 1, "营业额", "350", 0),
+                ("2026年3月.xlsx", "2026年3月.xlsx", "3月", 1, "营业额", "150", 0),
+            ],
+        );
+        drop(conn);
+        let cfg = TrendConfig {
+            root_dirs: vec![".".into()],
+            search_depth: Some(0),
+            value_field: "营业额".into(),
+        };
+        let res = trend(&db, &cfg).unwrap();
+        assert_eq!(res.dimension, "月份（从文件名/表名识别）");
+        assert_eq!(res.points.len(), 3);
+        assert_eq!(res.points[0].label, "2026年1月");
+        assert_eq!(res.points[0].sum, 300.0);
+        assert_eq!(res.points[2].label, "2026年3月");
+        assert!((res.total - 800.0).abs() < 1e-9);
+        // 贡献排序：2月文件最大
+        assert_eq!(res.top_sources[0].source, "2026年2月.xlsx :: 2月");
+        assert!((res.top_sources[0].sum - 350.0).abs() < 1e-9);
         let _ = std::fs::remove_file(&db);
     }
 
@@ -1104,6 +1595,10 @@ mod tests {
         assert!(!res.suggestions.is_empty());
         assert!(res.suggestions[0].contains("门诊人次"));
         assert!(res.suggestions.iter().any(|s| s.contains("外科")));
+        // 双向归因：上升/下降各有一组可解释的原因
+        assert!(res.rise_insights.iter().any(|s| s.contains("门诊人次") && s.contains("正相关")));
+        assert!(res.fall_insights.iter().any(|s| s.contains("门诊人次")));
+        assert!(res.rise_insights.iter().any(|s| s.contains("外科")));
         let _ = std::fs::remove_file(&db);
     }
 
