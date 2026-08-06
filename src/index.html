@@ -44,7 +44,7 @@
           <span class="sidebar-label">文本搜索</span>
         </button>
       </nav>
-      <div class="sidebar-footer" id="sidebar-version">v2.9.3</div>
+      <div class="sidebar-footer" id="sidebar-version">v2.9.4</div>
     </aside>
 
     <!-- ============== 右侧主内容区 ============== -->
@@ -55,7 +55,7 @@
         <div class="topbar-brand">
           <span class="topbar-logo">⚡</span>
           <span class="topbar-title">Flash Searcher</span>
-          <span class="topbar-version" id="app-version">v2.9.3</span>
+          <span class="topbar-version" id="app-version">v2.9.4</span>
         </div>
         <div class="topbar-actions">
           <button id="btn-theme-toggle" class="topbar-btn" title="切换深色 / 浅色主题">🌙 深色模式</button>
@@ -93,7 +93,7 @@
         <div class="search-row" style="margin-bottom:0;">
           <div class="search-input-group">
             <div class="search-input-row">
-              <textarea id="input-excel-keywords" rows="3" placeholder="输入关键字，每行一个&#10;如：&#10;张三&#10;李四&#10;王五" style="width:424px;max-width:100%;flex:0 0 auto;padding:7px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:13px;font-family:var(--font-sans);outline:none;resize:vertical;"></textarea>
+              <textarea id="input-excel-keywords" rows="3" placeholder="输入关键字，每行一个&#10;如：&#10;张三&#10;李四&#10;王五" style="width:424px;max-width:100%;flex:0 0 auto;padding:7px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:21px;font-family:var(--font-sans);outline:none;resize:vertical;"></textarea>
               <button id="btn-excel-search" class="btn btn-primary">🔎 搜索 Excel</button>
             </div>
           </div>
@@ -139,7 +139,7 @@
           <div class="option-group" style="align-self:center;">
             <label class="checkbox-label"><input type="checkbox" id="chk-dedup-keywords" checked />去重</label>
           </div>
-          <div class="option-group" style="font-size:11px;color:var(--text-muted);align-self:center;">
+          <div class="option-group" style="font-size:18px;color:var(--text-muted);align-self:center;">
             电话号自动容错1-2位 / 地址类看公共子串占比（填了关联列才生效）
           </div>
         </div>
@@ -170,25 +170,25 @@
         <!-- 聚合统计输入 -->
         <div class="excel-options-row" style="margin-top:8px;">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <label for="input-sum-fields" style="font-size:13px;font-weight:500;white-space:nowrap;">➕ 求和字段</label>
-            <input type="text" id="input-sum-fields" placeholder="求和: 红会金额,押金" style="width:200px;padding:5px 10px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:12px;outline:none;" />
-            <label for="input-distinct-fields" style="font-size:13px;font-weight:500;white-space:nowrap;">🔢 去重统计</label>
-            <input type="text" id="input-distinct-fields" placeholder="去重: 姓名,身份证号" style="width:200px;padding:5px 10px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:12px;outline:none;" />
-            <label for="input-total-fields" style="font-size:13px;font-weight:500;white-space:nowrap;">Σ 合计字段</label>
-            <input type="text" id="input-total-fields" placeholder="合计(求和字段子集): 红会金额,押金" style="width:240px;padding:5px 10px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:12px;outline:none;" />
+            <label for="input-sum-fields" style="font-size:21px;font-weight:500;white-space:nowrap;">➕ 求和字段</label>
+            <input type="text" id="input-sum-fields" placeholder="求和: 红会金额,押金" style="width:200px;padding:5px 10px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;outline:none;" />
+            <label for="input-distinct-fields" style="font-size:21px;font-weight:500;white-space:nowrap;">🔢 去重统计</label>
+            <input type="text" id="input-distinct-fields" placeholder="去重: 姓名,身份证号" style="width:200px;padding:5px 10px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;outline:none;" />
+            <label for="input-total-fields" style="font-size:21px;font-weight:500;white-space:nowrap;">Σ 合计字段</label>
+            <input type="text" id="input-total-fields" placeholder="合计(求和字段子集): 红会金额,押金" style="width:240px;padding:5px 10px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;outline:none;" />
           </div>
         </div>
         <!-- 条件搜索列输入 -->
         <div class="excel-options-row" style="margin-top:8px;border-top:1px solid var(--border);padding-top:8px;">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <label for="input-search-depth" style="font-size:13px;font-weight:500;white-space:nowrap;">⏬ 搜索深度</label>
-            <input type="number" id="input-search-depth" value="1" min="0" max="20" style="width:60px;padding:5px 8px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:12px;outline:none;" title="1=只搜根目录，2=进一层子文件夹，0=不限深度" />
-            <label for="input-search-sheets" style="font-size:13px;font-weight:500;white-space:nowrap;">📋 搜索指定表</label>
-            <input type="text" id="input-search-sheets" placeholder="工作表名: 7月份,8月 (留空=全部)" style="width:180px;padding:5px 10px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:12px;outline:none;" />
-            <label for="input-search-cols" style="font-size:13px;font-weight:500;white-space:nowrap;">🎯 搜索指定列</label>
-            <input type="text" id="input-search-cols" placeholder="列名或字母: 病人姓名,A (留空=全部)" style="width:280px;padding:5px 10px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:12px;outline:none;" />
-            <label for="sel-summary-mode" style="font-size:13px;font-weight:500;white-space:nowrap;">📋 汇总方式</label>
-            <select id="sel-summary-mode" style="padding:5px 10px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:12px;outline:none;">
+            <label for="input-search-depth" style="font-size:21px;font-weight:500;white-space:nowrap;">⏬ 搜索深度</label>
+            <input type="number" id="input-search-depth" value="1" min="0" max="20" style="width:60px;padding:5px 8px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;outline:none;" title="1=只搜根目录，2=进一层子文件夹，0=不限深度" />
+            <label for="input-search-sheets" style="font-size:21px;font-weight:500;white-space:nowrap;">📋 搜索指定表</label>
+            <input type="text" id="input-search-sheets" placeholder="工作表名: 7月份,8月 (留空=全部)" style="width:180px;padding:5px 10px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;outline:none;" />
+            <label for="input-search-cols" style="font-size:21px;font-weight:500;white-space:nowrap;">🎯 搜索指定列</label>
+            <input type="text" id="input-search-cols" placeholder="列名或字母: 病人姓名,A (留空=全部)" style="width:280px;padding:5px 10px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;outline:none;" />
+            <label for="sel-summary-mode" style="font-size:21px;font-weight:500;white-space:nowrap;">📋 汇总方式</label>
+            <select id="sel-summary-mode" style="padding:5px 10px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;outline:none;">
               <option value="merged">汇总模式（合并列+附加列）</option>
               <option value="original" selected>原表模式（各表独立不合并）</option>
             </select>
@@ -244,12 +244,12 @@
         <div class="search-row" style="margin-bottom:0;">
           <div class="search-input-group" style="flex:1;">
             <div class="search-input-row">
-              <textarea id="assistant-question" rows="3" placeholder="例如：&#10;· 统计张三医生的病人分为几类，每类多少&#10;· 看看哪些人在名单里出现过&#10;· 营业额下降，和哪些字段最相关" style="flex:1;padding:7px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:13px;font-family:var(--font-sans);outline:none;resize:vertical;"></textarea>
+              <textarea id="assistant-question" rows="3" placeholder="例如：&#10;· 统计张三医生的病人分为几类，每类多少&#10;· 看看哪些人在名单里出现过&#10;· 营业额下降，和哪些字段最相关" style="flex:1;padding:7px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:21px;font-family:var(--font-sans);outline:none;resize:vertical;"></textarea>
               <button id="btn-assistant-ask" class="btn btn-primary">🤖 生成建议</button>
             </div>
           </div>
         </div>
-        <div style="margin-top:6px;font-size:12px;color:var(--text-muted);">
+        <div style="margin-top:6px;font-size:19px;color:var(--text-muted);">
           支持的说法：搜索 / 判断是否出现 / 统计次数 / 聚合求和 / 批量搜索 / 分类统计 / 相关性分析 / 导出 / 索引维护
         </div>
         <div id="assistant-result" class="ana-result" style="display:none;"></div>
@@ -335,7 +335,7 @@
 
     <!-- ============== 底部信息栏 ============== -->
     <footer id="footer">
-      <span id="footer-info">Flash Searcher v2.9.3 | Rust + Tauri | ⚡ 超快 Excel 检索</span>
+      <span id="footer-info">Flash Searcher v2.9.4 | Rust + Tauri | ⚡ 超快 Excel 检索</span>
     </footer>
     </div> <!-- /#main -->
 

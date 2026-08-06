@@ -1035,8 +1035,8 @@ function renderAssistantResult(q, res) {
   box.style.display = 'block';
   let html = '<div class="ana-note" style="font-weight:600;">🔎 你的问题：' + escapeHtml(q) + '</div>';
   if (!res.rule) {
-    html += '<div style="margin-top:8px;font-size:13px;">我暂时没听懂你的意思 😅 可以换一种更直白的说法（比如带「统计/搜索/是否出现/相关」这些词），或者点下方示例试试。</div>';
-    html += '<div style="margin-top:10px;font-size:13px;color:var(--text-secondary);">也可以直接打开对应页面：'
+    html += '<div style="margin-top:8px;font-size:21px;">我暂时没听懂你的意思 😅 可以换一种更直白的说法（比如带「统计/搜索/是否出现/相关」这些词），或者点下方示例试试。</div>';
+    html += '<div style="margin-top:10px;font-size:21px;color:var(--text-secondary);">也可以直接打开对应页面：'
       + '<button class="btn btn-small" data-tab="guide">🧭 引导模式</button> '
       + '<button class="btn btn-small" data-tab="advanced">📋 高级模式</button> '
       + '<button class="btn btn-small" data-tab="analyze">📊 分析模式</button></div>';
@@ -1046,17 +1046,17 @@ function renderAssistantResult(q, res) {
   }
   const r = res.rule;
   const steps = r.build(q);
-  html += '<div style="margin-top:8px;font-size:14px;">💡 我理解你想做：<strong>' + escapeHtml(r.title) + '</strong></div>';
-  html += '<div style="margin-top:4px;font-size:13px;color:var(--text-secondary);">' + escapeHtml(r.explain) + '</div>';
+  html += '<div style="margin-top:8px;font-size:22px;">💡 我理解你想做：<strong>' + escapeHtml(r.title) + '</strong></div>';
+  html += '<div style="margin-top:4px;font-size:21px;color:var(--text-secondary);">' + escapeHtml(r.explain) + '</div>';
   html += '<div style="margin-top:10px;font-weight:600;">操作步骤：</div>';
-  html += '<ol style="margin:6px 0 0 18px;padding:0;font-size:13px;">';
+  html += '<ol style="margin:6px 0 0 18px;padding:0;font-size:21px;">';
   steps.forEach((s, i) => {
     html += '<li style="margin:6px 0;">' + escapeHtml(s.text)
       + ' <button class="btn btn-small" data-step="' + i + '">▶ 执行此步</button></li>';
   });
   html += '</ol>';
   html += '<div style="margin-top:10px;"><button id="btn-assistant-run-all" class="btn btn-primary">⚡ 一键自动执行全部</button></div>';
-  html += '<div style="margin-top:6px;font-size:12px;color:var(--text-muted);">自动执行 = 帮你切换页面并填好内容；可在目标页面直接修改再确认。</div>';
+  html += '<div style="margin-top:6px;font-size:19px;color:var(--text-muted);">自动执行 = 帮你切换页面并填好内容；可在目标页面直接修改再确认。</div>';
   box.innerHTML = html;
   box.querySelectorAll('[data-step]').forEach(b => b.addEventListener('click', () => {
     const s = steps[parseInt(b.dataset.step, 10)];
@@ -1296,31 +1296,31 @@ function renderAnalyzeGuide() {
     html += '<div class="guide-options">';
     s.options.forEach(o => {
       const sel = analyzeGuide.answers[s.key] === o.value ? ' selected' : '';
-      html += '<div class="guide-option' + sel + '" data-value="' + o.value + '">' + o.label + '<br><small style="font-weight:400;font-size:11px;color:#64748b;">' + o.desc + '</small></div>';
+      html += '<div class="guide-option' + sel + '" data-value="' + o.value + '">' + o.label + '<br><small style="font-weight:400;font-size:18px;color:var(--text-muted);">' + o.desc + '</small></div>';
     });
     html += '</div>';
   } else if (s.type === 'scopeInput') {
     html += '<div class="guide-row">';
-    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">📂 数据目录 / 文件</label><input type="text" id="ana-input-dir" placeholder="选择或输入 Excel 目录/文件..." value="' + escapeHtml(analyzeGuide.answers.searchDir || '') + '" /><button class="btn btn-small" id="ana-browse-dir">📁 浏览</button></div>';
-    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">📄 指定文件（可选，填了只分析该文件）</label><input type="text" id="ana-input-file" placeholder="指定 Excel 文件路径..." value="' + escapeHtml(analyzeGuide.answers.searchFile || '') + '" /><button class="btn btn-small" id="ana-browse-file">📁 浏览</button></div>';
-    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">⏬ 搜索深度</label><input type="number" id="ana-input-depth" value="' + (analyzeGuide.answers.searchDepth || '1') + '" min="0" max="20" style="width:80px;" title="1=只搜根目录，2=进一层子文件夹，0=不限" /></div>';
+    html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">📂 数据目录 / 文件</label><input type="text" id="ana-input-dir" placeholder="选择或输入 Excel 目录/文件..." value="' + escapeHtml(analyzeGuide.answers.searchDir || '') + '" /><button class="btn btn-small" id="ana-browse-dir">📁 浏览</button></div>';
+    html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">📄 指定文件（可选，填了只分析该文件）</label><input type="text" id="ana-input-file" placeholder="指定 Excel 文件路径..." value="' + escapeHtml(analyzeGuide.answers.searchFile || '') + '" /><button class="btn btn-small" id="ana-browse-file">📁 浏览</button></div>';
+    html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">⏬ 搜索深度</label><input type="number" id="ana-input-depth" value="' + (analyzeGuide.answers.searchDepth || '1') + '" min="0" max="20" style="width:80px;" title="1=只搜根目录，2=进一层子文件夹，0=不限" /></div>';
     html += '</div>';
   } else if (s.type === 'filterInput') {
     html += '<div class="guide-row">';
-    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">筛选字段（可选）</label><input type="text" id="ana-input-filter-field" placeholder="如: 医生" value="' + escapeHtml(analyzeGuide.answers.filterField || '') + '" /></div>';
-    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">筛选值（可选）</label><input type="text" id="ana-input-filter-value" placeholder="如: 张三" value="' + escapeHtml(analyzeGuide.answers.filterValue || '') + '" /></div>';
+    html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">筛选字段（可选）</label><input type="text" id="ana-input-filter-field" placeholder="如: 医生" value="' + escapeHtml(analyzeGuide.answers.filterField || '') + '" /></div>';
+    html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">筛选值（可选）</label><input type="text" id="ana-input-filter-value" placeholder="如: 张三" value="' + escapeHtml(analyzeGuide.answers.filterValue || '') + '" /></div>';
     html += '</div>';
   } else if (s.type === 'categoryInput') {
-    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">📊 分类字段</label><input type="text" id="ana-input-category-field" placeholder="如: 病人类别 / 科室 / 收费项目" value="' + escapeHtml(analyzeGuide.answers.categoryField || '') + '" /></div>';
+    html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">📊 分类字段</label><input type="text" id="ana-input-category-field" placeholder="如: 病人类别 / 科室 / 收费项目" value="' + escapeHtml(analyzeGuide.answers.categoryField || '') + '" /></div>';
   } else if (s.type === 'sumInput') {
-    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">➕ 求和字段（可选，逗号分隔）</label><input type="text" id="ana-input-sum-fields" placeholder="如: 金额,押金" value="' + escapeHtml(analyzeGuide.answers.sumFields || '') + '" /></div>';
+    html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">➕ 求和字段（可选，逗号分隔）</label><input type="text" id="ana-input-sum-fields" placeholder="如: 金额,押金" value="' + escapeHtml(analyzeGuide.answers.sumFields || '') + '" /></div>';
   } else if (s.type === 'corrColsInput') {
     html += '<div class="guide-row">';
-    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">列 A</label><input type="text" id="ana-input-corr-a" placeholder="如: 营业额" value="' + escapeHtml(analyzeGuide.answers.corrA || '') + '" /></div>';
-    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">列 B</label><input type="text" id="ana-input-corr-b" placeholder="如: 门诊人次" value="' + escapeHtml(analyzeGuide.answers.corrB || '') + '" /></div>';
+    html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">列 A</label><input type="text" id="ana-input-corr-a" placeholder="如: 营业额" value="' + escapeHtml(analyzeGuide.answers.corrA || '') + '" /></div>';
+    html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">列 B</label><input type="text" id="ana-input-corr-b" placeholder="如: 门诊人次" value="' + escapeHtml(analyzeGuide.answers.corrB || '') + '" /></div>';
     html += '</div>';
   } else if (s.type === 'corrTargetInput') {
-    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">🎯 目标列</label><input type="text" id="ana-input-corr-target" placeholder="如: 营业额" value="' + escapeHtml(analyzeGuide.answers.corrTarget || '') + '" /></div>';
+    html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">🎯 目标列</label><input type="text" id="ana-input-corr-target" placeholder="如: 营业额" value="' + escapeHtml(analyzeGuide.answers.corrTarget || '') + '" /></div>';
   } else if (s.type === 'confirm') {
     html += '<div class="ana-note" style="line-height:1.9;">' + buildAnalyzeConfirmSummary() + '</div>';
   } else if (s.type === 'results') {
@@ -1460,7 +1460,7 @@ function renderCorrPairHtml(d) {
     html += '<tr><td>列 A 均值</td><td>' + d.mean_a.toFixed(2) + '</td></tr>';
     html += '<tr><td>列 B 均值</td><td>' + d.mean_b.toFixed(2) + '</td></tr>';
     html += '</tbody></table>';
-    html += '<div style="margin-top:6px;font-size:13px;">📌 ' + escapeHtml(d.note) + '</div>';
+    html += '<div style="margin-top:6px;font-size:21px;">📌 ' + escapeHtml(d.note) + '</div>';
   }
   return html;
 }
@@ -1558,7 +1558,7 @@ function renderRecommend(box, d) {
     ' ｜ 每行平均：' + fmtMoney(d.target_mean) + '</div>';
 
   // 总体结论（分析师式的总结语）
-  html += '<div style="margin:10px 0;padding:12px 14px;background:rgba(2,132,199,.08);border-left:4px solid #0284c7;border-radius:6px;font-size:14px;line-height:1.7;">📌 ' + escapeHtml(d.summary) + '</div>';
+  html += '<div style="margin:10px 0;padding:12px 14px;background:rgba(2,132,199,.08);border-left:4px solid #0284c7;border-radius:6px;font-size:22px;line-height:1.7;">📌 ' + escapeHtml(d.summary) + '</div>';
 
   // 提升建议清单（最可操作的部分）
   if (d.suggestions.length) {
@@ -1577,7 +1577,7 @@ function renderRecommend(box, d) {
         '</td><td>' + f.r2.toFixed(3) +
         '</td><td>' + f.pair_count +
         '</td><td>' + fmtMoney(f.field_mean) +
-        '</td><td style="font-size:12px;color:var(--text-muted);max-width:360px;">' + escapeHtml(f.advice) + '</td></tr>';
+        '</td><td style="font-size:19px;color:var(--text-muted);max-width:360px;">' + escapeHtml(f.advice) + '</td></tr>';
     }
     html += '</tbody></table>';
   }
@@ -1585,7 +1585,7 @@ function renderRecommend(box, d) {
   // 分类洞察（重点类别 + 高/低价值类别，模糊关系）
   for (const ci of d.category_insights) {
     html += '<div style="font-weight:600;margin:10px 0 4px;">📊 分类洞察（' + escapeHtml(ci.field) + '）</div>';
-    html += '<div style="padding:10px 12px;background:rgba(16,185,129,.08);border-left:4px solid #10b981;border-radius:6px;font-size:13px;line-height:1.7;">' + escapeHtml(ci.insight) + '</div>';
+    html += '<div style="padding:10px 12px;background:rgba(16,185,129,.08);border-left:4px solid #10b981;border-radius:6px;font-size:21px;line-height:1.7;">' + escapeHtml(ci.insight) + '</div>';
     html += '<table class="excel-table" style="margin-top:6px;"><thead><tr><th>分类</th><th>行数</th><th>合计</th><th>占比</th><th>每行均值</th></tr></thead><tbody>';
     for (const t of ci.top) {
       html += '<tr><td>' + escapeHtml(t.category) + '</td><td>' + t.row_count +
@@ -1598,7 +1598,7 @@ function renderRecommend(box, d) {
   // 注意事项（数据质量问题）
   if (d.warnings.length) {
     html += '<div style="font-weight:600;margin:10px 0 4px;">⚠️ 注意事项</div>';
-    for (const w of d.warnings) html += '<div style="color:#b45309;font-size:13px;line-height:1.7;">· ' + escapeHtml(w) + '</div>';
+    for (const w of d.warnings) html += '<div style="color:#b45309;font-size:21px;line-height:1.7;">· ' + escapeHtml(w) + '</div>';
   }
   box.innerHTML = html;
 }
@@ -1980,7 +1980,7 @@ function renderAggregateResults(data) {
       t.innerHTML = `<thead><tr><th>合计字段</th><th>合计</th></tr></thead>`;
       const tb = document.createElement('tbody');
       const tr = document.createElement('tr');
-      tr.innerHTML = `<td style="font-weight:bold">${escapeHtml(agg.grand_total.fields)}</td><td style="font-weight:bold;font-size:15px;color:#C00000">${formatNum(agg.grand_total.total)}</td>`;
+      tr.innerHTML = `<td style="font-weight:bold">${escapeHtml(agg.grand_total.fields)}</td><td style="font-weight:bold;font-size:24px;color:#C00000">${formatNum(agg.grand_total.total)}</td>`;
       tb.appendChild(tr);
       t.appendChild(tb);
       const cap = document.createElement('div');
@@ -2479,7 +2479,7 @@ setupListeners();
 setTimeout(() => { try { guide.start(); } catch (e) { console.error('引导模式初始化失败:', e); } }, 50);
 
 statusText.textContent = '就绪 - 输入关键字搜索 Excel';
-console.log('Flash Searcher v2.9.3 已加载');
+console.log('Flash Searcher v2.9.4 已加载');
 
 // ============================================================
 // 引导式提问界面
@@ -2699,35 +2699,35 @@ function renderGuide() {
     html += '<div class="guide-options">';
     s.options.forEach(o => {
       const sel = guide.answers[s.key] === o.value ? ' selected' : '';
-      html += '<div class="guide-option' + sel + '" data-value="' + o.value + '">' + o.label + '<br><small style="font-weight:400;font-size:11px;color:#64748b;">' + o.desc + '</small></div>';
+      html += '<div class="guide-option' + sel + '" data-value="' + o.value + '">' + o.label + '<br><small style="font-weight:400;font-size:18px;color:var(--text-muted);">' + o.desc + '</small></div>';
     });
     html += '</div>';
   } else if (s.type === 'keywordInput') {
-    html += '<textarea id="guide-input-keyword" rows="4" placeholder="每行一个关键字，可输入多个&#10;如：&#10;张三&#10;住院号12345&#10;7月份" style="width:100%;box-sizing:border-box;padding:8px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:13px;font-family:var(--font-sans);outline:none;resize:vertical;">' + escapeHtml(guide.answers.keyword || '') + '</textarea>';
+    html += '<textarea id="guide-input-keyword" rows="4" placeholder="每行一个关键字，可输入多个&#10;如：&#10;张三&#10;住院号12345&#10;7月份" style="width:100%;box-sizing:border-box;padding:8px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:21px;font-family:var(--font-sans);outline:none;resize:vertical;">' + escapeHtml(guide.answers.keyword || '') + '</textarea>';
   } else if (s.type === 'sourceInput') {
     html += '<div class="guide-row">';
-    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">文件路径</label><input type="text" id="guide-input-source-file" placeholder="选择或输入 Excel 文件路径..." value="' + escapeHtml(guide.answers.sourceFile || '') + '" /><button class="btn btn-small" id="guide-browse-source">📁 浏览</button></div>';
-    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">工作表名（留空=遍历所有表）</label><input type="text" id="guide-input-source-sheet" placeholder="如: 1月" value="' + escapeHtml(guide.answers.sourceSheet || '') + '" /></div>';
-    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">单元格范围</label><input type="text" id="guide-input-source-range" placeholder="如: G9:G10000" value="' + escapeHtml(guide.answers.sourceRange || '') + '" /></div>';
+    html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">文件路径</label><input type="text" id="guide-input-source-file" placeholder="选择或输入 Excel 文件路径..." value="' + escapeHtml(guide.answers.sourceFile || '') + '" /><button class="btn btn-small" id="guide-browse-source">📁 浏览</button></div>';
+    html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">工作表名（留空=遍历所有表）</label><input type="text" id="guide-input-source-sheet" placeholder="如: 1月" value="' + escapeHtml(guide.answers.sourceSheet || '') + '" /></div>';
+    html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">单元格范围</label><input type="text" id="guide-input-source-range" placeholder="如: G9:G10000" value="' + escapeHtml(guide.answers.sourceRange || '') + '" /></div>';
     html += '</div>';
   } else if (s.type === 'scopeInput') {
     html += '<div class="guide-row">';
-    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">📂 搜索目录</label><input type="text" id="guide-input-search-dir" placeholder="选择或输入搜索目录，如 D:\\医院数据\\2026年" value="' + escapeHtml(guide.answers.searchDir || '') + '" /><button class="btn btn-small" id="guide-browse-dir">📁 浏览</button></div>';
-    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">📄 指定文件（可选，填了只搜该文件）</label><input type="text" id="guide-input-search-file" placeholder="指定 Excel 文件路径..." value="' + escapeHtml(guide.answers.searchFile || '') + '" /><button class="btn btn-small" id="guide-browse-file">📁 浏览</button></div>';
-    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">📋 指定表（可选）</label><input type="text" id="guide-input-search-sheets" placeholder="表名: 7月份" value="' + escapeHtml(guide.answers.searchSheets || '') + '" /></div>';
-    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">🎯 指定列（可选）</label><input type="text" id="guide-input-search-cols" placeholder="列名或字母: 姓名,A" value="' + escapeHtml(guide.answers.searchCols || '') + '" /></div>';
-    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">⏬ 搜索深度</label><input type="number" id="guide-input-depth" value="' + (guide.answers.searchDepth || '1') + '" min="0" max="20" style="width:80px;" title="1=只搜根目录，2=进一层子文件夹，0=不限" /></div>';
+    html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">📂 搜索目录</label><input type="text" id="guide-input-search-dir" placeholder="选择或输入搜索目录，如 D:\\医院数据\\2026年" value="' + escapeHtml(guide.answers.searchDir || '') + '" /><button class="btn btn-small" id="guide-browse-dir">📁 浏览</button></div>';
+    html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">📄 指定文件（可选，填了只搜该文件）</label><input type="text" id="guide-input-search-file" placeholder="指定 Excel 文件路径..." value="' + escapeHtml(guide.answers.searchFile || '') + '" /><button class="btn btn-small" id="guide-browse-file">📁 浏览</button></div>';
+    html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">📋 指定表（可选）</label><input type="text" id="guide-input-search-sheets" placeholder="表名: 7月份" value="' + escapeHtml(guide.answers.searchSheets || '') + '" /></div>';
+    html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">🎯 指定列（可选）</label><input type="text" id="guide-input-search-cols" placeholder="列名或字母: 姓名,A" value="' + escapeHtml(guide.answers.searchCols || '') + '" /></div>';
+    html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">⏬ 搜索深度</label><input type="number" id="guide-input-depth" value="' + (guide.answers.searchDepth || '1') + '" min="0" max="20" style="width:80px;" title="1=只搜根目录，2=进一层子文件夹，0=不限" /></div>';
     html += '</div>';
   } else if (s.type === 'aggregateInput') {
-    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">➕ 求和字段（逗号分隔）</label><input type="text" id="guide-input-sum-fields" placeholder="如: 红会金额,押金" value="' + escapeHtml(guide.answers.sumFields || '') + '" /></div>';
-    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">🔢 去重统计字段（逗号分隔）</label><input type="text" id="guide-input-distinct-fields" placeholder="如: 姓名,身份证号" value="' + escapeHtml(guide.answers.distinctFields || '') + '" /></div>';
-    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">Σ 合计字段（求和字段的子集）</label><input type="text" id="guide-input-total-fields" placeholder="如: 红会金额,押金" value="' + escapeHtml(guide.answers.totalFields || '') + '" /></div>';
+    html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">➕ 求和字段（逗号分隔）</label><input type="text" id="guide-input-sum-fields" placeholder="如: 红会金额,押金" value="' + escapeHtml(guide.answers.sumFields || '') + '" /></div>';
+    html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">🔢 去重统计字段（逗号分隔）</label><input type="text" id="guide-input-distinct-fields" placeholder="如: 姓名,身份证号" value="' + escapeHtml(guide.answers.distinctFields || '') + '" /></div>';
+    html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">Σ 合计字段（求和字段的子集）</label><input type="text" id="guide-input-total-fields" placeholder="如: 红会金额,押金" value="' + escapeHtml(guide.answers.totalFields || '') + '" /></div>';
   } else if (s.type === 'linkInput') {
     html += '<div class="guide-row">';
-    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">🔗 源关联列</label><input type="text" id="guide-input-link-source" placeholder="源文件列: K 或 联系电话" value="' + escapeHtml(guide.answers.linkSourceCol || '') + '" /></div>';
-    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">🔗 范围关联列</label><input type="text" id="guide-input-link-target" placeholder="命中行列: G 或 联系电话" value="' + escapeHtml(guide.answers.linkTargetCol || '') + '" /></div>';
-    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">相似阈值</label><input type="number" id="guide-input-link-threshold" value="' + (guide.answers.linkThreshold || '0.5') + '" min="0" max="1" step="0.1" style="width:70px;" title="电话号自动容错1-2位，不受此值影响" /></div>';
-    html += '</div><p style="font-size:11px;color:#94a3b8;margin:8px 0 0 0;">电话号自动容错1-2位 / 地址类看公共子串占比（填了关联列才生效，留空则跳过）</p>';
+    html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">🔗 源关联列</label><input type="text" id="guide-input-link-source" placeholder="源文件列: K 或 联系电话" value="' + escapeHtml(guide.answers.linkSourceCol || '') + '" /></div>';
+    html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">🔗 范围关联列</label><input type="text" id="guide-input-link-target" placeholder="命中行列: G 或 联系电话" value="' + escapeHtml(guide.answers.linkTargetCol || '') + '" /></div>';
+    html += '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">相似阈值</label><input type="number" id="guide-input-link-threshold" value="' + (guide.answers.linkThreshold || '0.5') + '" min="0" max="1" step="0.1" style="width:70px;" title="电话号自动容错1-2位，不受此值影响" /></div>';
+    html += '</div><p style="font-size:18px;color:var(--text-muted);margin:8px 0 0 0;">电话号自动容错1-2位 / 地址类看公共子串占比（填了关联列才生效，留空则跳过）</p>';
   } else if (s.type === 'confirm') {
     const a = guide.answers;
     html += '<div class="guide-summary">';
@@ -2753,9 +2753,9 @@ function renderGuide() {
   } else if (s.type === 'results') {
     const r = guide.answers._results;
     if (!r) {
-      html += '<p style="color:#94a3b8;text-align:center;padding:30px 0;">尚未搜索</p>';
+      html += '<p style="color:var(--text-muted);text-align:center;padding:30px 0;">尚未搜索</p>';
     } else if (r.loading) {
-      html += '<div style="text-align:center;padding:20px 0;"><div style="display:inline-block;width:32px;height:32px;border:3px solid #e2e8f0;border-top-color:#0284c7;border-radius:50%;animation:spin 0.8s linear infinite;"></div><p style="color:#64748b;margin-top:12px;">🔍 搜索中，请稍候...</p></div>';
+      html += '<div style="text-align:center;padding:20px 0;"><div style="display:inline-block;width:32px;height:32px;border:3px solid #e2e8f0;border-top-color:#0284c7;border-radius:50%;animation:spin 0.8s linear infinite;"></div><p style="color:var(--text-muted);margin-top:12px;">🔍 搜索中，请稍候...</p></div>';
     } else if (r.error) {
       html += '<div style="background:#fef2f2;border:1px solid #fca5a5;border-radius:8px;padding:14px;color:#991b1b;">❌ 搜索出错：' + escapeHtml(r.error) + '</div>';
     } else if (r.data) {
@@ -2763,9 +2763,9 @@ function renderGuide() {
       // 通用顶部栏：导出 + 去重切换
       const dedupChecked = guide.answers._dedupKeywords === true;
       html += '<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;">';
-      html += '<span style="font-size:13px;color:#475569;">共 <strong>' + (d.presence?.length || d.counts?.length || d.aggregations?.length || d.stats?.exact_matches || 0) + '</strong> 条</span>';
+      html += '<span style="font-size:21px;color:var(--text-secondary);">共 <strong>' + (d.presence?.length || d.counts?.length || d.aggregations?.length || d.stats?.exact_matches || 0) + '</strong> 条</span>';
       html += '<button id="guide-export-btn" class="btn btn-small" style="margin-left:auto;">📥 导出 Excel</button>';
-      html += '<label style="font-size:12px;display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="guide-dedup-check" ' + (dedupChecked ? 'checked' : '') + ' />去重</label></div>';
+      html += '<label style="font-size:19px;display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="guide-dedup-check" ' + (dedupChecked ? 'checked' : '') + ' />去重</label></div>';
       html += '<div style="max-height:400px;overflow-y:auto;border:1px solid #e2e8f0;border-radius:8px;padding:8px;">';
       if (d.presence_mode && d.presence) {
         html += '<table class="excel-table"><thead><tr><th>字段</th><th>是否出现</th></tr></thead><tbody>';
@@ -2775,14 +2775,14 @@ function renderGuide() {
         }
         html += '</tbody></table>';
       } else if (d.count_mode && d.counts) {
-        html += '<div style="margin-bottom:8px;font-size:13px;color:#475569;">共 <strong>' + d.counts.length + '</strong> 个字段</div>';
+        html += '<div style="margin-bottom:8px;font-size:21px;color:var(--text-secondary);">共 <strong>' + d.counts.length + '</strong> 个字段</div>';
         html += '<table class="excel-table"><thead><tr><th>字段</th><th>次数</th></tr></thead><tbody>';
         for (const c of d.counts) {
           html += '<tr><td>' + escapeHtml(c.keyword) + '</td><td style="font-weight:bold">' + c.count + '</td></tr>';
         }
         html += '</tbody></table>';
       } else if (d.aggregate_mode && d.aggregations) {
-        html += '<div style="margin-bottom:8px;font-size:13px;color:#475569;">共 <strong>' + d.aggregations.length + '</strong> 个关键字</div>';
+        html += '<div style="margin-bottom:8px;font-size:21px;color:var(--text-secondary);">共 <strong>' + d.aggregations.length + '</strong> 个关键字</div>';
         for (const ag of d.aggregations) {
           html += '<div style="margin:8px 0;font-weight:600;color:#0f172a;">📊 ' + escapeHtml(ag.keyword) + '</div>';
           if (ag.sums && ag.sums.length > 0) {
@@ -2800,15 +2800,15 @@ function renderGuide() {
             html += '</tbody></table>';
           }
           if (ag.grand_total) {
-            html += '<div style="margin-top:4px;padding:6px 10px;background:#f0fdf4;border-radius:6px;font-size:13px;font-weight:600;">Σ 合计：<span style="color:#dc2626;">' + (typeof ag.grand_total.total === 'number' ? ag.grand_total.total.toFixed(2) : ag.grand_total.total) + '</span></div>';
+            html += '<div style="margin-top:4px;padding:6px 10px;background:#f0fdf4;border-radius:6px;font-size:21px;font-weight:600;">Σ 合计：<span style="color:#dc2626;">' + (typeof ag.grand_total.total === 'number' ? ag.grand_total.total.toFixed(2) : ag.grand_total.total) + '</span></div>';
           }
         }
       } else {
         // 普通搜索：汇总方式切换 + 完整表格
         // 【注意】数据源兼容：普通搜索返回 multi_results，批量搜索返回 batch_results
         const mode = guide.answers._summaryMode || "original";
-        html += '<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;"><span style="font-size:12px;color:#475569;">📋 汇总方式</span>';
-        html += '<select id="guide-summary-mode" style="padding:2px 6px;border:1px solid #d1d5db;border-radius:4px;font-size:12px;">';
+        html += '<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;"><span style="font-size:19px;color:var(--text-secondary);">📋 汇总方式</span>';
+        html += '<select id="guide-summary-mode" style="padding:2px 6px;border:1px solid #d1d5db;border-radius:4px;font-size:19px;">';
         html += '<option value="merged"' + (mode==='merged'?' selected':'') + '>汇总模式</option>';
         html += '<option value="original"' + (mode==='original'?' selected':'') + '>原表模式</option></select></div>';
         const resultsList = d.multi_results || d.batch_results;
@@ -2816,7 +2816,7 @@ function renderGuide() {
           for (const mr of resultsList) {
             const exact = mr.exact_results || [];
             if (exact.length > 0) {
-              html += '<div style="margin:6px 0;font-weight:600;font-size:13px;">🔍 关键字：<mark>' + escapeHtml(mr.keyword || '') + '</mark></div>';
+              html += '<div style="margin:6px 0;font-weight:600;font-size:21px;">🔍 关键字：<mark>' + escapeHtml(mr.keyword || '') + '</mark></div>';
               const tempDiv = document.createElement('div');
               let table;
               if (mode === 'original') {
@@ -2831,7 +2831,7 @@ function renderGuide() {
         }
       }
       html += '</div>'; // 关闭可滚动区
-      html += '<div style="margin-top:12px;font-size:12px;color:#94a3b8;">⏱ 耗时 ' + ((d.stats?.elapsed_ms || 0) / 1000).toFixed(2) + ' 秒</div>';
+      html += '<div style="margin-top:12px;font-size:19px;color:var(--text-muted);">⏱ 耗时 ' + ((d.stats?.elapsed_ms || 0) / 1000).toFixed(2) + ' 秒</div>';
     }
   }
 
