@@ -1357,7 +1357,7 @@ Excel 面板「添加目录」旁加「🗑 清空索引」按钮，调用 `clea
 5. **hf-mirror 大文件下载 48% 后静默断流**：curl 进程退出（exit 非 0）文件不再增长；换 ModelScope（国内 CDN，单连接 ~3MB/s）续传完成。因此下载逻辑做成「多镜像自动切换 + 断点续传」，任何单一镜像失败都自动换源。
 6. **Rust `#[cfg]` 不能直接用在表达式语句上**（E0658）：`#[cfg(not(windows))] child = ...;` 必须包成块 `#[cfg(not(windows))] { child = ...; }`；cfg 块内的绑定（let child）对外不可见，需在块外声明变量再赋值。
 
-**V3 后续候选（7.2/7.3）：**
+**V3 后续候选（7.2/7.3/7.4）：**
 
 **V3 7.2 建议模式 AI 解读（2026-08-07 已完成）：**
 - 需求：建议模式已能精确算出「目标指标画像 + 相关字段杠杆 + 分类贡献」，但输出是表格/JSON，财务人员想直接看到"下一步怎么办"。
@@ -1369,6 +1369,12 @@ Excel 面板「添加目录」旁加「🗑 清空索引」按钮，调用 `clea
 - 实现：AppData/knowledge/feedback/feedback.jsonl（每行一条 JSON：{ts, source, question, answer, rating}，ISO8601 时间戳，UTF-8 追加写，量级小不引 SQLite）；knowledge::log_feedback / feedback_stats；lib.rs 新增 eedback_log / feedback_stats 命令；前端两个解读区（知识库④ + 建议模式 AI）解读成功后显示「👍 有用 / 👎 没用」，点击后状态栏与结果区提示"第 N 条反馈已保存到本地语料库"。
 - 设计取舍：rating=1 是正样本、rating=0 是负样本，微调时按 rating 过滤；source 区分 kb/rec 方便分域微调；**隐私安全：只存问题与答案文本，绝不记录文件路径、患者姓名等原始数据**。
 - 验证：Rust 单测 43 通过（新增 test_feedback_log_and_stats：写 2 条→统计→逐行解析字段）；CDP 端到端：模拟解读完成→反馈栏显示→点👍/👎→真实 JSONL 落盘内容正确。
+
+**V3 7.4 语料反哺（2026-08-07 已完成）：**
+- 需求：7.3 只解决了"收集"，要让语料真正变成微调数据（V4 前置）——一键把本地反馈导出成 LLaMA-Factory 可消费的格式。
+- 实现：knowledge.rs 新增 feedback_export_alpaca（rating=1 的满意反馈 → [{instruction, input, output}] JSON，文件名 feedback_alpaca_<时间戳>.json）与 feedback_export_dpo（同一 source+question 同时有👍/👎 才组成 {instruction, input, chosen, rejected} 偏好对，文件名 feedback_dpo_<时间戳>.json）；FeedbackStats 扩展出 up/down/kb/rec 分布；lib.rs 注册 feedback_export_alpaca / feedback_export_dpo（async + spawn_blocking）；前端知识库④区新增「语料反哺」区（统计行 + 💾/🧬 两个导出按钮，选目录后导出，结果提示含文件路径）。
+- 设计取舍：alpaca 单轮格式够用（当前是单轮问答，以后做"追问"再升级 sharegpt）；DPO 必须同题成对才导出（单边评价构不成偏好对）；导出文件名带时间戳不覆盖；空语料/无满意反馈/无成对反馈时返回明确中文错误提示。
+- 验证：Rust 单测 45（44 通过 + 1 忽略，新增 test_feedback_export_alpaca_and_dpo：写 3 条（1 题两评+1 题单评）→ 统计分布断言 → alpaca 只含 2 条👍且字段齐全 → DPO 恰 1 对且 chosen/rejected 内容正确 → 清理）；前端测试 37/73/78 全绿；CDP 端到端：invoke 写 3 条反馈 → feedback_stats 返回 {count:3, up:2, down:1, kb:2, rec:1} → 导出 alpaca 2 条 / DPO 1 对 → 磁盘校验 JSON 内容 → 清理语料与临时目录。
 
 **V3 踩坑记录（补，2026-08-07 前端验证）：**
 7. **改前端代码后 CDP 验证"没生效"**：Tauri 会把 rontendDist（../src）**压缩嵌入到编译出的 exe 里**，直接跑 debug exe 时页面内容来自二进制内的旧副本——只改 src 目录不重新 cargo build 是无效的。排查时在 exe 里 grep 不到中文（brotli 压缩了），误判为 WebView2 缓存，浪费了时间。正确流程：**改前端 → cargo build → 重启 exe → CDP 验证**。
@@ -1451,5 +1457,63 @@ Excel 面板「添加目录」旁加「🗑 清空索引」按钮，调用 `clea
    调 llamafile（Qwen2.5-1.5B）→ 返回大白话解读（含引用的列名/样例）。附带的下载流程：
    一键下载引擎+模型（断点续传 + 镜像），后台线程执行，进度走 `llm-progress` 事件；
    解读时 `ensure_server` 自动拉起/复用 8081 服务，应用退出时 `RunEvent::Exit` 钩子回收子进程。
-2. 建议模式本地解读：把「建议模式」的指标分析结果交给本地 LLM 生成"下一步怎么办"。
-3. 用户反馈语料：把用户的提问 + 满意的答案存成本地语料，供以后微调（V4 候选）。
+2. ✅ 建议模式本地解读（2026-08-07 已完成）：把「建议模式」的指标分析结果交给本地 LLM 生成"下一步怎么办"（V3 7.2）。
+3. ✅ 用户反馈语料（2026-08-07 已完成）：把用户的提问 + 满意的答案存成本地语料（V3 7.3）+ 导出成 alpaca/DPO 微调数据（V3 7.4），供以后微调（V4 候选）。
+
+### 5.6 V4 微调链路调研（2026-08-07 联网学习，为"语料反哺微调"做准备）
+
+> 依据用户规则持续联网学习。目标：把 7.3 收集的本地反馈语料（👍/👎 偏好对）真正反哺回本地小模型，
+> 形成「用户用得越多 → 模型越懂这家医院的财务口径」的自进化闭环。以下全部来自 LLaMA-Factory 官方文档、
+> Qwen 官方训练文档（qwen.readthedocs.io）、Unsloth 官方仓库、Microsoft SheetBrain 论文与 RUCKBReasoning 项目。
+
+#### 一、微调框架选型（三选一，已按"消费级电脑可跑"排序）
+- **LLaMA-Factory（首选学习对象）**：Datawhale 出品的全流程微调框架，支持 LoRA / QLoRA / DoRA / GaLore /
+  DPO / PPO / KTO；安装 `pip install -e .[metrics]`，起界面 `llamafactory-cli webui`（或 `llamafactory-cli train` 命令行）。
+  数据集放 `data/` 目录并登记到 `data/dataset_info.json`，即可被训练器引用——这是它最方便的一点。
+- **Unsloth（速度最快）**：官方宣称 LoRA/QLoRA 训练速度快 2~5 倍、显存省 70%+；消费级 **4GB 显存即可微调
+  Qwen2.5-1.5B**；训练完可直接 `save_pretrained_gguf` 导出 GGUF 供 CPU/llamafile 推理——正好接上我们 V3 的
+  llamafile 引擎链路。缺点：对 CUDA 版本敏感，纯 CPU 机器无法训练（只能推理）。
+- **Axolotl / TRL**：TRL 是 HuggingFace 官方偏好对齐库（DPO 的 `DPOTrainer` 就在这里），Axolotl 偏工程化配置。
+  若以后要更细粒度控制，再引入 TRL。
+
+#### 二、语料格式（关键：7.3 的 feedback.jsonl 如何转换）
+- **alpaca 格式**（单轮指令，最适合我们"财务问答"）：每行/每条 JSON 三个字段
+  `{"instruction": "问题", "input": "（可空，用于附带上文）", "output": "答案"}`；
+  多条包成数组存成 `xxx.json`，在 `dataset_info.json` 里登记 `{"xxx": {"file_name": "xxx.json", "columns": {"prompt": "instruction", "query": "input", "response": "output"}, "formatting": "alpaca"}}`。
+- **sharegpt 格式**（多轮对话）：`{"conversations": [{"from": "human", "value": "问题"}, {"from": "gpt", "value": "答案"}]}`；
+  我们目前是单轮问答，用 alpaca 即可，以后做"追问"再升级 sharegpt。
+- **转换规则**：feedback.jsonl 单条 `{question, answer, rating}` → rating=1 的生成一条 alpaca
+  （instruction=question, output=answer）；rating=0 的不进 SFT 训练集，而是进 **DPO 的 rejected** 一侧。
+
+#### 三、DPO 偏好对齐（正好对应我们的👍/👎）
+- DPO 训练样本是 `{prompt, chosen, rejected}` 三元组：同一问题下，用户点👍的答案是 chosen（被选中的好答案），
+  点👎的答案是 rejected（被拒绝的差答案）——模型被训练成"更喜欢 chosen、更不喜欢 rejected"。
+- LLaMA-Factory 里 DPO 的配置：`pref_beta 0.1`、lr 1e-4、epochs 3、`cutoff_len 2048`、`per_device_train_batch_size 1`
+  + `gradient_accumulation_steps 16`、`lora_rank 8 / lora_alpha 16`、`chat_template qwen`（Qwen 官方文档确认这套参数）。
+- 现实约束：DPO 需要同一 prompt 有成对的正负样本。初期语料少，可以先只做 **SFT（只用 👍 样本微调）**，
+  攒够同题正反对后再跑 DPO。
+
+#### 四、垂直领域微调先例（医疗/金融都有成熟路线）
+- 医疗/金融做 LoRA/QLoRA 微调 Qwen 系模型已有大量论文与开源实战（如 Qwen2.5 医疗微调、金融财报问答微调）。
+- 关键共识：**垂直微调不是让模型变聪明，而是让模型熟悉领域术语与回答风格**；数值计算仍然交给确定性引擎，
+  模型只负责"翻译与建议"——这与我们 V3 的定位（引擎精确计算 + 模型翻译）完全一致。
+
+#### 五、表格智能参考项目（与我们"分析 Excel"使命直接相关）
+- **SheetBrain（Microsoft，2025-09）**：把 Excel 智能体拆成三阶段 **Understand（理解表格结构）→ Execute（执行确定性
+  计算/操作）→ Validate（校验结果）**，与我们「现有引擎做精确计算 + 本地模型做理解/翻译」的架构不谋而合；
+  后续可参考它的"结构理解"做法增强 V1 知识库画像。
+- **TableLLM（RUCKBReasoning）**：专为表格数据操纵设计的 LLM（真实办公场景定位），研究它对"表格操作指令 → 代码/动作"
+  的映射方式，可用于未来"用户口述 → 自动生成分析步骤"。
+
+#### 六、部署链路（微调完如何回到本软件）
+- 训练（有 GPU 的机器/云）：LLaMA-Factory 或 Unsloth 对 Qwen2.5-1.5B 做 LoRA/QLoRA SFT（+后续 DPO）。
+- 合并 + 量化：LoRA 权重合并回基座 → 用 llama.cpp 的 `convert_hf_to_gguf.py` + `llama-quantize` 转 Q4_K_M。
+- 回到本软件：替换 `%LOCALAPPDATA%\com.filesearcher.app\knowledge\llm\` 下的 GGUF（或软件内提供"导入微调模型"入口），
+  llamafile 引擎无需改动（OpenAI 兼容接口不变）。
+- 版本管理：导出模型时带上"训练语料条数/日期/rating 分布"元数据，方便对比哪个版本效果好。
+
+#### 七、下一步落地（7.4，与 7.3 无缝衔接）
+1. 知识库面板④区加「💾 导出微调语料」按钮：把 feedback.jsonl 过滤 rating=1 → 转 alpaca JSON（instruction=question,
+   output=answer）导出到用户选的目录；顺带显示语料统计（总条数 / 👍数 / 👎数 / kb 与 rec 分布）。
+2. 后端新增 `feedback_export_alpaca` 命令（spawn_blocking，量大不卡 UI）；统计里拆出赞踩分布。
+3. 以后微调脚本直接消费导出的 alpaca JSON，用 LLaMA-Factory 一键训练 → GGUF → 导入软件。

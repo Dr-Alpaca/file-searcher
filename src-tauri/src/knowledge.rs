@@ -2815,11 +2815,15 @@ pub fn feedback_dir(data_dir: &std::path::Path) -> std::path::PathBuf {
     data_dir.join("knowledge").join("feedback")
 }
 
-/// 反馈语料统计（前端状态展示用）
+/// 反馈语料统计（前端状态展示用，V3 7.4 扩展了赞/踩/来源分布）
 #[derive(Debug, Serialize, Clone)]
 pub struct FeedbackStats {
-    pub count: usize, // 已收集的反馈条数
+    pub count: usize, // 已收集的反馈总条数
     pub bytes: u64,   // 语料文件大小（字节）
+    pub up: usize,    // 满意（👍，rating=1）条数 —— V4 SFT 正样本
+    pub down: usize,  // 不满意（👎，rating=0）条数 —— V4 DPO 负样本
+    pub kb: usize,    // 来源：知识库智能解读
+    pub rec: usize,   // 来源：建议模式 AI 解读
 }
 
 /// 追加一条反馈到语料库。
@@ -2864,21 +2868,196 @@ pub fn log_feedback(
         .map(|s| format!("第 {} 条反馈已保存到本地语料库", s.count))
 }
 
-/// 反馈语料统计：条数 + 文件大小
+/// 反馈语料统计：条数 + 文件大小 + 赞/踩/来源分布
 pub fn feedback_stats(data_dir: &std::path::Path) -> Result<FeedbackStats, String> {
     let file = feedback_dir(data_dir).join("feedback.jsonl");
     let bytes = match std::fs::metadata(&file) {
         Ok(m) => m.len(),
         Err(_) => 0,
     };
-    let count = if bytes > 0 {
-        // 数行数：逐行读，避免整文件载入内存（语料会随使用慢慢变大）
+    // 逐行解析统计：总数 + 赞（rating=1）/踩（rating=0）+ 来源分布（kb/rec）。
+    // 不把整个语料载入内存做复杂操作，避免随使用量增长拖慢 UI。
+    let mut count = 0usize;
+    let mut up = 0usize;
+    let mut down = 0usize;
+    let mut kb = 0usize;
+    let mut rec = 0usize;
+    if bytes > 0 {
         let content = std::fs::read_to_string(&file).unwrap_or_default();
-        content.lines().filter(|l| !l.trim().is_empty()).count()
-    } else {
-        0
+        for line in content.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            count += 1;
+            // 单行解析失败只跳过分布统计，不整体报错（语料可能有历史脏行）
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                if v.get("rating").and_then(|r| r.as_u64()) == Some(1) {
+                    up += 1;
+                } else {
+                    down += 1;
+                }
+                match v.get("source").and_then(|s| s.as_str()) {
+                    Some("kb") => kb += 1,
+                    Some("rec") => rec += 1,
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(FeedbackStats {
+        count,
+        bytes,
+        up,
+        down,
+        kb,
+        rec,
+    })
+}
+
+// ============================================================
+// 知识库 V3 7.4：语料反哺——把反馈语料导出成微调数据（V4 准备）
+// ============================================================
+// 目标：用户用得越多，本地小模型越懂这家医院的财务口径。
+// 两条导出链路（LLaMA-Factory 格式，见 DOCS.md 附录C 5.6）：
+//   1) SFT：rating=1 的满意反馈 → alpaca 格式 [{instruction, input, output}]
+//   2) DPO：同一问题同时有👍和👎 → {instruction, input, chosen, rejected}
+// 导出的 JSON 放用户自选目录，文件名带时间戳，避免覆盖。
+
+/// 导出 SFT 微调语料（alpaca 格式）：把 rating=1 的满意反馈转成
+/// LLaMA-Factory 可直接消费的 JSON 数组，写入 out_dir/feedback_alpaca_<时间戳>.json。
+/// 返回给前端展示的摘要（条数 + 文件路径）。
+pub fn feedback_export_alpaca(
+    data_dir: &std::path::Path,
+    out_dir: &std::path::Path,
+) -> Result<String, String> {
+    let file = feedback_dir(data_dir).join("feedback.jsonl");
+    let content = match std::fs::read_to_string(&file) {
+        Ok(c) => c,
+        Err(_) => return Err("还没有收集到任何反馈语料（先对 AI 解读点👍/👎再导出）".into()),
     };
-    Ok(FeedbackStats { count, bytes })
+    // 只取 rating=1 的满意答案作为 SFT 正样本；空问题/空答案跳过
+    let mut samples: Vec<serde_json::Value> = Vec::new();
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if v.get("rating").and_then(|r| r.as_u64()) != Some(1) {
+            continue;
+        }
+        let Some(question) = v.get("question").and_then(|q| q.as_str()) else {
+            continue;
+        };
+        let Some(answer) = v.get("answer").and_then(|a| a.as_str()) else {
+            continue;
+        };
+        if question.trim().is_empty() || answer.trim().is_empty() {
+            continue;
+        }
+        // alpaca 单轮格式：instruction=问题、input=可空（无上文）、output=满意答案
+        samples.push(serde_json::json!({
+            "instruction": question.trim(),
+            "input": "",
+            "output": answer.trim(),
+        }));
+    }
+    if samples.is_empty() {
+        return Err("没有可导出的满意反馈（👍）——请先对 AI 解读点👍，语料攒够后再导出".into());
+    }
+    std::fs::create_dir_all(out_dir).map_err(|e| format!("无法创建导出目录: {}", e))?;
+    let ts = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
+    let out_path = out_dir.join(format!("feedback_alpaca_{}.json", ts));
+    let json_text =
+        serde_json::to_string_pretty(&samples).map_err(|e| format!("语料序列化失败: {}", e))?;
+    std::fs::write(&out_path, json_text).map_err(|e| format!("写入导出文件失败: {}", e))?;
+    Ok(format!(
+        "✅ 已导出 {} 条满意反馈为 alpaca 微调语料（LLaMA-Factory 可直接用）\n{}",
+        samples.len(),
+        out_path.display()
+    ))
+}
+
+/// 导出 DPO 偏好对：同一（source, question）下同时存在👍和👎答案时才构成一对
+/// {instruction, input, chosen, rejected}。DPO 训练就是让模型更喜欢 chosen、
+/// 更不喜欢 rejected——正好对应我们语料里 rating=1 / rating=0。
+/// 写入 out_dir/feedback_dpo_<时间戳>.json，返回摘要字符串。
+pub fn feedback_export_dpo(
+    data_dir: &std::path::Path,
+    out_dir: &std::path::Path,
+) -> Result<String, String> {
+    let file = feedback_dir(data_dir).join("feedback.jsonl");
+    let content = match std::fs::read_to_string(&file) {
+        Ok(c) => c,
+        Err(_) => return Err("还没有收集到任何反馈语料".into()),
+    };
+    // 按 (source, question) 分组：0=满意答案列表、1=不满意答案列表
+    let mut groups: std::collections::HashMap<(String, String), (Vec<String>, Vec<String>)> =
+        std::collections::HashMap::new();
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let Some(question) = v.get("question").and_then(|q| q.as_str()).map(|s| s.trim().to_string())
+        else {
+            continue;
+        };
+        let Some(answer) = v.get("answer").and_then(|a| a.as_str()).map(|s| s.trim().to_string())
+        else {
+            continue;
+        };
+        if question.is_empty() || answer.is_empty() {
+            continue;
+        }
+        let source = v
+            .get("source")
+            .and_then(|s| s.as_str())
+            .unwrap_or("unknown")
+            .to_string();
+        let entry = groups.entry((source, question)).or_default();
+        if v.get("rating").and_then(|r| r.as_u64()) == Some(1) {
+            entry.0.push(answer);
+        } else {
+            entry.1.push(answer);
+        }
+    }
+    let mut pairs: Vec<serde_json::Value> = Vec::new();
+    for ((_source, question), (ups, downs)) in &groups {
+        if ups.is_empty() || downs.is_empty() {
+            continue; // 只有一边评价的不能构成偏好对，跳过
+        }
+        // 用 min 条配对：ups[i] 当 chosen、downs[i] 当 rejected
+        let n = ups.len().min(downs.len());
+        for i in 0..n {
+            pairs.push(serde_json::json!({
+                "instruction": question,
+                "input": "",
+                "chosen": ups[i],
+                "rejected": downs[i],
+            }));
+        }
+    }
+    if pairs.is_empty() {
+        return Err("还没有同一问题的👍/👎成对反馈——同一个问题至少要各评一次才能组成 DPO 偏好对".into());
+    }
+    std::fs::create_dir_all(out_dir).map_err(|e| format!("无法创建导出目录: {}", e))?;
+    let ts = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
+    let out_path = out_dir.join(format!("feedback_dpo_{}.json", ts));
+    let json_text =
+        serde_json::to_string_pretty(&pairs).map_err(|e| format!("语料序列化失败: {}", e))?;
+    std::fs::write(&out_path, json_text).map_err(|e| format!("写入导出文件失败: {}", e))?;
+    Ok(format!(
+        "✅ 已导出 {} 对 DPO 偏好数据（LLaMA-Factory 可用）\n{}",
+        pairs.len(),
+        out_path.display()
+    ))
 }
 
 #[cfg(test)]
@@ -3277,5 +3456,64 @@ mod tests {
         assert_eq!(s_after.count, 2, "空内容不应写入");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 语料反哺（V3 7.4）：统计含赞踩/来源分布；导出 alpaca 只含👍；
+    /// 导出 DPO 只含"同一问题两评"的偏好对
+    #[test]
+    fn test_feedback_export_alpaca_and_dpo() {
+        let dir = std::env::temp_dir().join("fs_feedback_export_test");
+        let out = std::env::temp_dir().join("fs_feedback_export_out");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&out);
+
+        // 同一问题两评（一赞一踩）→ 能组 DPO；另一条只有赞 → 只进 SFT
+        log_feedback(&dir, "kb", "营业额为什么降了？", "因为门诊人次下降。", 1).unwrap();
+        log_feedback(&dir, "kb", "营业额为什么降了？", "数字口径看错了。", 0).unwrap();
+        log_feedback(&dir, "rec", "先抓哪一类？", "建议优先白内障。", 1).unwrap();
+
+        // 统计：总数 + 赞踩 + 来源分布
+        let s = feedback_stats(&dir).expect("统计应成功");
+        assert_eq!(s.count, 3);
+        assert_eq!(s.up, 2);
+        assert_eq!(s.down, 1);
+        assert_eq!(s.kb, 2);
+        assert_eq!(s.rec, 1);
+
+        // alpaca 导出：只含 rating=1 的 2 条，字段 instruction/input/output 齐全
+        let msg = feedback_export_alpaca(&dir, &out).expect("alpaca 导出应成功");
+        assert!(msg.contains("2 条"), "摘要应含条数: {}", msg);
+        let alpaca_files: Vec<_> = std::fs::read_dir(&out)
+            .expect("导出目录应存在")
+            .filter_map(|f| f.ok())
+            .filter(|f| f.file_name().to_string_lossy().starts_with("feedback_alpaca_"))
+            .collect();
+        assert_eq!(alpaca_files.len(), 1, "应生成 1 个 alpaca 文件");
+        let content = std::fs::read_to_string(alpaca_files[0].path()).expect("alpaca 文件应可读");
+        let arr: Vec<serde_json::Value> = serde_json::from_str(&content).expect("alpaca 应为合法 JSON");
+        assert_eq!(arr.len(), 2);
+        assert!(arr.iter().all(|x| x["output"].as_str().is_some()));
+        assert!(arr.iter().all(|x| x["input"].as_str() == Some("")));
+        assert!(arr.iter().any(|x| x["instruction"] == "营业额为什么降了？"));
+        assert!(arr.iter().any(|x| x["instruction"] == "先抓哪一类？"));
+
+        // DPO 导出：只有"营业额为什么降了？"有正反对 → 1 对，chosen=👍答案、rejected=👎答案
+        let msg2 = feedback_export_dpo(&dir, &out).expect("DPO 导出应成功");
+        assert!(msg2.contains("1 对"), "摘要应含对数: {}", msg2);
+        let dpo_files: Vec<_> = std::fs::read_dir(&out)
+            .expect("导出目录应存在")
+            .filter_map(|f| f.ok())
+            .filter(|f| f.file_name().to_string_lossy().starts_with("feedback_dpo_"))
+            .collect();
+        assert_eq!(dpo_files.len(), 1, "应生成 1 个 DPO 文件");
+        let content2 = std::fs::read_to_string(dpo_files[0].path()).expect("DPO 文件应可读");
+        let arr2: Vec<serde_json::Value> = serde_json::from_str(&content2).expect("DPO 应为合法 JSON");
+        assert_eq!(arr2.len(), 1);
+        assert_eq!(arr2[0]["chosen"], "因为门诊人次下降。");
+        assert_eq!(arr2[0]["rejected"], "数字口径看错了。");
+
+        // 清理临时目录
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&out);
     }
 }

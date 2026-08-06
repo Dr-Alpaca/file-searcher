@@ -37,7 +37,7 @@
         </button>
       </nav>
       <div class="sidebar-footer">
-        <div id="sidebar-version">v2.14.1</div>
+        <div id="sidebar-version">v2.14.2</div>
         <button id="sidebar-toggle" class="sidebar-toggle" title="收起侧边栏">«</button>
       </div>
     </aside>
@@ -50,7 +50,7 @@
         <div class="topbar-brand">
           <span class="topbar-logo">⚡</span>
           <span class="topbar-title">Flash Searcher</span>
-          <span class="topbar-version" id="app-version">v2.14.1</span>
+          <span class="topbar-version" id="app-version">v2.14.2</span>
         </div>
         <div class="topbar-actions">
           <button id="btn-theme-toggle" class="topbar-btn" title="切换深色 / 浅色主题">🌙 深色模式</button>
@@ -381,6 +381,14 @@
           <button id="btn-llm-dislike" class="btn btn-small">👎 没用</button>
           <span id="llm-feedback-msg" style="font-size:19px;color:#10b981;"></span>
         </div>
+        <!-- V3 7.4：语料反哺——把👍/👎沉淀的反馈导出成微调语料（alpaca / DPO），供 V4 训练本地小模型 -->
+        <div class="batch-row" style="align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;border-top:1px solid var(--border);padding-top:10px;">
+          <span style="font-size:20px;font-weight:600;color:var(--text-secondary);">语料反哺（V4 微调准备）：</span>
+          <span id="feedback-stats" style="font-size:19px;color:var(--text-muted);">正在统计...</span>
+          <button id="feedback-export-alpaca-btn" class="btn btn-small">💾 导出微调语料（alpaca）</button>
+          <button id="feedback-export-dpo-btn" class="btn btn-small">🧬 导出 DPO 偏好对</button>
+        </div>
+        <div id="feedback-export-msg" style="font-size:19px;color:var(--text-secondary);margin-top:6px;white-space:pre-wrap;line-height:1.6;"></div>
       </div>
     </section>
     <!-- ============== 模板模式（每个功能一个模板窗口，后台生成标签页自动执行） ============== -->
@@ -528,7 +536,7 @@
 
   <!-- 版本号查询参数：WebView2 会缓存 tauri:// 协议的 JS 模块，改前端代码后必须同步递增，
        否则 CDP 验证/真机运行会一直加载旧版 main.js（2026-08-07 踩坑：改代码后页面行为不变） -->
-  <script type="module" src="main.js?v=20260807-73"></script>
+  <script type="module" src="main.js?v=20260807-74"></script>
   <script>
     window.addEventListener('error', function(e) {
       var bar = document.getElementById('status-text');

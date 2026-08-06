@@ -2183,6 +2183,47 @@ fn feedback_stats(app_handle: tauri::AppHandle) -> Result<knowledge::FeedbackSta
     knowledge::feedback_stats(&data_dir)
 }
 
+/// 导出 SFT 微调语料（alpaca 格式，V3 7.4）：把 feedback.jsonl 中 rating=1 的
+/// 满意反馈转成 LLaMA-Factory 可用的 [{instruction, input, output}] JSON，
+/// 写到用户选择的目录（文件名带时间戳）。量大时走 spawn_blocking 不卡 UI。
+#[tauri::command]
+async fn feedback_export_alpaca(
+    app_handle: tauri::AppHandle,
+    out_dir: String,
+) -> Result<String, String> {
+    let data_dir = app_handle
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("无法获取应用数据目录: {}", e))?;
+    let out_dir = std::path::PathBuf::from(out_dir);
+    let inner = tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+        knowledge::feedback_export_alpaca(&data_dir, &out_dir)
+    })
+    .await
+    .map_err(|e| format!("语料导出后台任务失败: {}", e))?;
+    inner
+}
+
+/// 导出 DPO 偏好对（V3 7.4）：同一问题同时有👍/👎答案时组成
+/// {instruction, input, chosen, rejected}，供 LLaMA-Factory 做偏好对齐训练。
+#[tauri::command]
+async fn feedback_export_dpo(
+    app_handle: tauri::AppHandle,
+    out_dir: String,
+) -> Result<String, String> {
+    let data_dir = app_handle
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("无法获取应用数据目录: {}", e))?;
+    let out_dir = std::path::PathBuf::from(out_dir);
+    let inner = tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+        knowledge::feedback_export_dpo(&data_dir, &out_dir)
+    })
+    .await
+    .map_err(|e| format!("语料导出后台任务失败: {}", e))?;
+    inner
+}
+
 // ============================================================
 // 多窗口：标签页拖出成新窗口 / 塞回主窗口
 // ============================================================
@@ -2256,7 +2297,7 @@ pub fn run() {
             Ok(())
         })
         // 注册命令：把 search_files 函数暴露给前端
-        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, export_results_to_excel, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes, analyze_category_stats, analyze_trend, analyze_correlation, analyze_correlation_target, analyze_recommendations, kb_learn, kb_status, kb_query, kb_clear, kb_vectorize, kb_model_status, kb_load_rerank, kb_rerank_status, llm_status, llm_download, llm_interpret, llm_recommendations, feedback_log, feedback_stats, create_detached_window, claim_detached_payload])
+        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, export_results_to_excel, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes, analyze_category_stats, analyze_trend, analyze_correlation, analyze_correlation_target, analyze_recommendations, kb_learn, kb_status, kb_query, kb_clear, kb_vectorize, kb_model_status, kb_load_rerank, kb_rerank_status, llm_status, llm_download, llm_interpret, llm_recommendations, feedback_log, feedback_stats, feedback_export_alpaca, feedback_export_dpo, create_detached_window, claim_detached_payload])
         // 加载配置并运行；用 build+run 回调的方式挂"退出清理"钩子
         .build(tauri::generate_context!())
         // 如果出错，直接崩溃并显示错误信息

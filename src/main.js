@@ -2466,6 +2466,59 @@ document.getElementById('btn-rec-ai-dislike')?.addEventListener('click', () => s
 document.getElementById('btn-llm-like')?.addEventListener('click', () => sendFeedback('kb', 1));
 document.getElementById('btn-llm-dislike')?.addEventListener('click', () => sendFeedback('kb', 0));
 
+// ============================================================
+// 语料反哺（V3 7.4）：把本地反馈语料导出成微调数据，供 V4 训练本地小模型
+//   - alpaca：rating=1 的满意反馈 → LLaMA-Factory SFT 数据集（instruction=input=output）
+//   - dpo：同一问题同时有👍/👎 → 偏好对齐训练集（chosen=👍答案、rejected=👎答案）
+// 完全本地操作，导出到用户自选目录（文件名带时间戳，不覆盖旧文件）。
+// 对应后端：feedback_export_alpaca / feedback_export_dpo（见 knowledge.rs）。
+// ============================================================
+
+const feedbackStatsEl = document.getElementById('feedback-stats');
+const feedbackExportMsg = document.getElementById('feedback-export-msg');
+const feedbackExportAlpacaBtn = document.getElementById('feedback-export-alpaca-btn');
+const feedbackExportDpoBtn = document.getElementById('feedback-export-dpo-btn');
+
+/** 刷新语料统计：总条数 / 👍 / 👎 / 来源分布（kb=知识库、rec=建议模式） */
+async function refreshFeedbackStats() {
+  if (!feedbackStatsEl) return;
+  try {
+    const s = await invoke('feedback_stats');
+    feedbackStatsEl.innerHTML = '已收集 <b>' + s.count + '</b> 条反馈（👍 ' + s.up +
+      ' / 👎 ' + s.down + '，知识库 ' + s.kb + ' / 建议模式 ' + s.rec + '）';
+  } catch (e) {
+    feedbackStatsEl.textContent = '语料统计失败: ' + (e?.message || e);
+  }
+}
+
+/** 导出微调语料：kind='alpaca'（SFT 正样本）或 'dpo'（偏好对） */
+async function exportFeedback(kind) {
+  if (!window.__TAURI__) {
+    if (feedbackExportMsg) feedbackExportMsg.textContent = '⚠ 非 Tauri 环境无法导出';
+    return;
+  }
+  // 先让用户选导出目录（与知识库"选择要学习的目录"同一套对话框）
+  const selected = await invoke('plugin:dialog|open', {
+    options: { directory: true, multiple: false, title: '选择导出目录（微调语料 JSON 将写入这里）' },
+  }).catch(() => null);
+  if (!selected) return; // 用户取消选择
+  if (feedbackExportMsg) feedbackExportMsg.textContent = '⏳ 正在导出，请稍候...';
+  try {
+    const msg = kind === 'dpo'
+      ? await invoke('feedback_export_dpo', { outDir: String(selected) })
+      : await invoke('feedback_export_alpaca', { outDir: String(selected) });
+    if (feedbackExportMsg) { feedbackExportMsg.style.color = '#10b981'; feedbackExportMsg.textContent = msg; }
+    try { statusText.textContent = '✅ ' + msg.split('\n')[0]; } catch (_) {}
+    await refreshFeedbackStats();
+  } catch (e) {
+    if (feedbackExportMsg) { feedbackExportMsg.style.color = '#dc2626'; feedbackExportMsg.textContent = '❌ ' + (e?.message || e); }
+  }
+}
+
+if (feedbackExportAlpacaBtn) feedbackExportAlpacaBtn.addEventListener('click', () => exportFeedback('alpaca'));
+if (feedbackExportDpoBtn) feedbackExportDpoBtn.addEventListener('click', () => exportFeedback('dpo'));
+refreshFeedbackStats();
+
 /** 建议模式结果 → 结果中心条目（相关字段证据表 + 分类洞察表） */
 function recommendDataToCenter(d) {
   if (!d) return null;
@@ -5449,5 +5502,7 @@ window.__FS__ = {
   get kbSemanticChecked() { return kbSemantic ? kbSemantic.checked : true; },
   showFeedbackBar,
   sendFeedback,
+  exportFeedback,
+  refreshFeedbackStats,
   get lastFeedback() { return lastFeedback; },
 };
