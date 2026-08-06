@@ -214,7 +214,7 @@ let activeTabId = null;   // 当前激活的标签 id
 const MODE_RESULT_BOXES = {
   advanced:  ['excel-results-list'],
   text:      ['results-list'],
-  analyze:   ['ana-category-result', 'ana-compare-result', 'ana-map-result', 'ana-correlation-result'],
+  analyze:   [],
   assistant: ['assistant-result'],
   recommend: ['rec-result'],
 };
@@ -246,12 +246,12 @@ function renderTabs() {
     icon.textContent = meta.icon;
     btn.appendChild(icon);
 
-    // 标题：点一下即可重命名（变成输入框，回车/失焦保存，Esc 取消）
+    // 标题：双击即可重命名（变成输入框，回车/失焦保存，Esc 取消）
     const label = document.createElement('span');
     label.className = 'tab-label';
     label.textContent = tabDisplayName(tab);
-    label.title = '点一下可重命名标签';
-    label.addEventListener('click', (e) => {
+    label.title = '双击可重命名标签';
+    label.addEventListener('dblclick', (e) => {
       e.stopPropagation();
       startRename(tab.id);
     });
@@ -281,7 +281,7 @@ function renderTabs() {
 let renamingTabId = null;   // 正在重命名的标签 id（null=没有）
 let renamingInput = null;   // 当前重命名输入框元素
 
-/** 点标签文字进入重命名：文字变成输入框，回车/失焦保存，Esc 取消 */
+/** 双击标签文字进入重命名：文字变成输入框，回车/失焦保存，Esc 取消 */
 function startRename(tabId) {
   commitRename();   // 先提交上一次没保存的重命名
   const tab = tabs.find(t => t.id === tabId);
@@ -414,6 +414,9 @@ function captureTabState(tab) {
   if (tab.mode === 'guide') {
     // 引导模式的全部状态都在 guide 对象里（step + answers，含搜索结果数据）
     s.guide = { step: guide.step, answers: JSON.parse(JSON.stringify(guide.answers || {})) };
+  } else if (tab.mode === 'analyze') {
+    // 分析模式同样是引导式：状态全在 analyzeGuide 对象里
+    s.analyze = { step: analyzeGuide.step, answers: JSON.parse(JSON.stringify(analyzeGuide.answers || {})) };
   } else {
     s.controls = capturePanelControls(MODE_META[tab.mode].panel);
     s.results = captureBoxes(tab.mode);
@@ -502,6 +505,19 @@ function restoreTabState(tab) {
     updateGuideNav();
     return;
   }
+  if (tab.mode === 'analyze') {
+    if (s.analyze) {
+      analyzeGuide.step = s.analyze.step || 0;
+      analyzeGuide.answers = s.analyze.answers || {};
+    } else {
+      analyzeGuide.step = 0;
+      analyzeGuide.answers = {};
+    }
+    analyzeGuide._ownerTab = tab.id;   // 标记分析面板当前属于哪个标签（异步结果按此归属）
+    renderAnalyzeGuide();
+    updateAnalyzeNav();
+    return;
+  }
   const panel = MODE_META[tab.mode].panel;
   restorePanelControls(panel, s.controls);
   // 该标签在后台完成过操作：逐个重放（会重建盒子并重新绑定事件）
@@ -529,7 +545,7 @@ function stashBackgroundResult(box, renderFn, writtenIds) {
     const owner = tabs.find(t => String(t.id) === ownerId);
     if (owner) {
       owner.state = owner.state || { mode: owner.mode };
-      // 同一标签可能有多条后台结果排队（如 对比结果 + 列名对应建议）
+      // 同一标签可能有多条后台结果排队（按发起顺序依次重放）
       if (!Array.isArray(owner.state.pending)) owner.state.pending = [];
       owner.state.pending.push({
         render() { renderFn(box); return writtenIds; }
@@ -567,9 +583,14 @@ function switchMode(mode) {
   } else if (mode === 'advanced') {
     statusText.textContent = '就绪 - 输入关键字搜索 Excel';
   } else if (mode === 'analyze') {
-    statusText.textContent = '分析模式 - 快速分类统计 / 双目录对比 / 相关性分析';
+    statusText.textContent = '分析模式 - 一问一答完成分类统计 / 相关性分析';
+    if (typeof analyzeGuide !== 'undefined' && analyzeGuide.answers._results && analyzeGuide.answers._results.data) {
+      analyzeGuide.step = analyzeGuide.steps.length - 1;
+    }
+    renderAnalyzeGuide();
+    updateAnalyzeNav();
   } else if (mode === 'assistant') {
-    statusText.textContent = '智能助手 - 用大白话描述你想做的事';
+    statusText.textContent = '智能助手 - 告诉我你想做的事';
   } else if (mode === 'recommend') {
     statusText.textContent = '建议模式 - 输入想提升的指标，软件综合分析数据并给出提升建议';
   } else if (mode === 'text') {
@@ -682,6 +703,21 @@ function setFieldValue(id, value) {
     'guide-input-search-cols': 'searchCols',
     'guide-input-search-sheets': 'searchSheets',
   };
+  // 分析模式（引导式）的答案映射：元素可能不在当前步骤，直接写入 answers，渲染时会回填
+  const analyzeKeyMap = {
+    'ana-guide-goal': 'goal',
+    'ana-cat-dir': 'searchDir',
+    'ana-cat-depth': 'searchDepth',
+    'ana-cat-filter-field': 'filterField',
+    'ana-cat-filter-value': 'filterValue',
+    'ana-cat-field': 'categoryField',
+    'ana-cat-sum': 'sumFields',
+    'ana-corr-dir': 'searchDir',
+    'ana-corr-depth': 'searchDepth',
+    'ana-corr-a': 'corrA',
+    'ana-corr-b': 'corrB',
+    'ana-corr-target': 'corrTarget',
+  };
   const el = document.getElementById(id);
   if (el) {
     if (el.type === 'checkbox') {
@@ -694,6 +730,7 @@ function setFieldValue(id, value) {
   }
   // 引导模式的元素可能不在当前步骤：直接写入 answers，渲染时会回填
   if (keyMap[id]) guide.answers[keyMap[id]] = value;
+  if (analyzeKeyMap[id]) analyzeGuide.answers[analyzeKeyMap[id]] = value;
 }
 
 function applyAssistantStep(step) {
@@ -707,6 +744,10 @@ function applyAssistantStep(step) {
     if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.focus(); }
   }
   if (a.click) {
+    if (a.click === 'ana-guide-run') {
+      if (typeof analyzeGuide !== 'undefined') analyzeGuide.run();
+      return;
+    }
     const el = document.getElementById(a.click);
     if (el) el.click();
   }
@@ -771,17 +812,18 @@ const ASSISTANT_RULES = [
       const money = assistantExtractNumericField(q, 'money');
       const steps = [];
       steps.push({ text: '打开「📊 分析模式」', action: { tab: 'analyze' } });
+      steps.push({ text: '第 1 步选择「🧮 快速分类统计」', action: { fills: [['ana-guide-goal', 'category']] } });
       if (path) {
         steps.push({ text: '数据目录已填：' + path, action: { fills: [['ana-cat-dir', path]] } });
       } else {
-        steps.push({ text: '在「数据目录/文件」填 Excel 文件夹路径（如 D:\\医院数据\\2026年）', action: { focus: 'ana-cat-dir' } });
+        steps.push({ text: '在「数据在哪里？」填 Excel 文件夹路径（如 D:\\医院数据\\2026年）', action: { focus: 'ana-input-dir' } });
       }
       if (filter) {
         steps.push({ text: '筛选字段填「' + filter.field + '」、筛选值填「' + filter.value + '」', action: { fills: [['ana-cat-filter-field', filter.field], ['ana-cat-filter-value', filter.value]] } });
       }
       steps.push({ text: '分类字段填「' + cat + '」', action: { fills: [['ana-cat-field', cat]] } });
       steps.push({ text: '（可选）求和字段填金额类字段，如 ' + (money || '金额'), action: { fills: [['ana-cat-sum', money || '金额']] } });
-      steps.push({ text: '点「🧮 开始统计」', action: { click: 'btn-ana-category' } });
+      steps.push({ text: '已填好所有条件，点「🚀 开始分析」', action: { click: 'ana-guide-run' } });
       return steps;
     },
   },
@@ -862,26 +904,6 @@ const ASSISTANT_RULES = [
     },
   },
   {
-    id: 'compare_dirs',
-    title: '双目录/文件对比',
-    keywords: ['对比', '比较', '差异', '对不上', '哪里不同', '哪个文件夹', '不一样', '差别', '核对', '对一下'],
-    explain: '比较两个目录（或两个文件）的文件、工作表、列名差异，快速定位「同样的数据两边字段对不上」的问题。',
-    build(q) {
-      const paths = q.match(/[A-Za-z]:[\\/][^\s,，。;；'"]+/g) || [];
-      const steps = [];
-      steps.push({ text: '打开「📊 分析模式」', action: { tab: 'analyze' } });
-      if (paths.length >= 2) {
-        steps.push({ text: '目录 A 已填：' + paths[0], action: { fills: [['ana-cmp-a', paths[0]]] } });
-        steps.push({ text: '目录 B 已填：' + paths[1], action: { fills: [['ana-cmp-b', paths[1]]] } });
-      } else {
-        steps.push({ text: '在「目录/文件 A」填第一个文件夹（如 D:\\数据\\2025年）', action: { focus: 'ana-cmp-a' } });
-        steps.push({ text: '在「目录/文件 B」填第二个文件夹（如 D:\\数据\\2026年）', action: { focus: 'ana-cmp-b' } });
-      }
-      steps.push({ text: '点「🔀 开始对比」', action: { click: 'btn-ana-compare' } });
-      return steps;
-    },
-  },
-  {
     id: 'correlation',
     title: '相关性分析',
     keywords: ['相关', '关系', '有关', '原因', '为什么', '下降', '影响因素', '跟什么', '关联', '有关系', '因素', '趋势', '走向'],
@@ -896,15 +918,19 @@ const ASSISTANT_RULES = [
       const money = assistantExtractNumericField(q, 'money');
       const steps = [];
       steps.push({ text: '打开「📊 分析模式」', action: { tab: 'analyze' } });
-      if (path) steps.push({ text: '数据目录已填：' + path, action: { fills: [['ana-corr-dir', path]] } });
-      else steps.push({ text: '在「数据目录/文件」填 Excel 文件夹路径', action: { focus: 'ana-corr-dir' } });
       if (money) {
-        steps.push({ text: '目标列填「' + money + '」，点「🎯 找相关字段」', action: { fills: [['ana-corr-target', money]] } });
-        steps.push({ text: '点「🎯 找相关字段」', action: { click: 'btn-ana-corr-target' } });
+        steps.push({ text: '第 1 步选择「🎯 找相关字段」', action: { fills: [['ana-guide-goal', 'corrTarget']] } });
       } else {
-        steps.push({ text: '列 A 填要分析的字段（如 营业额），列 B 填另一字段（如 门诊人次）', action: { focus: 'ana-corr-a' } });
-        steps.push({ text: '点「📈 计算相关」', action: { click: 'btn-ana-corr' } });
+        steps.push({ text: '第 1 步选择「📈 相关性分析」', action: { fills: [['ana-guide-goal', 'corr']] } });
       }
+      if (path) steps.push({ text: '数据目录已填：' + path, action: { fills: [['ana-corr-dir', path]] } });
+      else steps.push({ text: '在「数据在哪里？」填 Excel 文件夹路径', action: { focus: 'ana-input-dir' } });
+      if (money) {
+        steps.push({ text: '目标列填「' + money + '」', action: { fills: [['ana-corr-target', money]] } });
+      } else {
+        steps.push({ text: '列 A 填要分析的字段（如 营业额），列 B 填另一字段（如 门诊人次）', action: { fills: [['ana-corr-a', '营业额'], ['ana-corr-b', '门诊人次']] } });
+      }
+      steps.push({ text: '已填好所有条件，点「🚀 开始分析」', action: { click: 'ana-guide-run' } });
       return steps;
     },
   },
@@ -981,7 +1007,6 @@ const ASSISTANT_EXAMPLES = [
   '搜索住院号12345的记录',
   '统计住院号12345出现多少次',
   '统计2026年每个月的收入合计',
-  '对比 D:\\数据\\2025年 和 D:\\数据\\2026年 两个文件夹，字段哪里对不上',
   '营业额下降，和哪些字段最相关',
   '把搜索结果导出成 Excel',
 ];
@@ -1010,7 +1035,7 @@ function renderAssistantResult(q, res) {
   box.style.display = 'block';
   let html = '<div class="ana-note" style="font-weight:600;">🔎 你的问题：' + escapeHtml(q) + '</div>';
   if (!res.rule) {
-    html += '<div style="margin-top:8px;font-size:13px;">我暂时没听懂你的意思 😅 可以换一种更直白的说法（比如带「统计/搜索/对比/是否出现」这些词），或者点下方示例试试。</div>';
+    html += '<div style="margin-top:8px;font-size:13px;">我暂时没听懂你的意思 😅 可以换一种更直白的说法（比如带「统计/搜索/是否出现/相关」这些词），或者点下方示例试试。</div>';
     html += '<div style="margin-top:10px;font-size:13px;color:var(--text-secondary);">也可以直接打开对应页面：'
       + '<button class="btn btn-small" data-tab="guide">🧭 引导模式</button> '
       + '<button class="btn btn-small" data-tab="advanced">📋 高级模式</button> '
@@ -1052,10 +1077,12 @@ document.getElementById('btn-assistant-ask').addEventListener('click', () => {
 renderAssistantExamples();
 
 // ============================================================
-// 分析模式（医院财务）：浏览按钮 + 三个工具
+// 分析模式（医院财务，引导式问答）：像引导模式一样一问一答
+//   提供三类分析：快速分类统计 / 相关性分析 / 找相关字段
+//   （双目录/文件对比功能已移除）
 // ============================================================
 
-// 目录浏览按钮（面板内所有 .ana-browse-dir）
+// 目录浏览按钮（面板内所有 .ana-browse-dir，建议模式仍在使用）
 document.querySelectorAll('.ana-browse-dir').forEach(btn => {
   btn.addEventListener('click', async () => {
     const input = btn.closest('.dir-input').querySelector('input');
@@ -1066,39 +1093,340 @@ document.querySelectorAll('.ana-browse-dir').forEach(btn => {
   });
 });
 
-// ---------- 工具1: 快速分类统计 ----------
-document.getElementById('btn-ana-category').addEventListener('click', runAnalyzeCategory);
+// analyzeGuide 与引导模式同构：
+//   step    - 当前步骤索引
+//   answers - 用户答案（key=步骤key, value=答案）。特殊键：
+//              _results - 分析结果 {loading, error, data}
+//   steps   - 步骤定义，每步有 condition() 控制是否显示（条件分支）
+// 【流程】start()->填步骤->next()->条件跳转->confirm->run()->results步骤显示结果
+// 【条件保留】切换标签页再回来，step 和 answers 都保留，不重置
+var analyzeGuide = {
+  step: 0,
+  answers: {},
+  steps: [
+    // 步骤0: 您想做什么？（第一步先让用户搞清自己的目标）
+    { key: 'goal', title: '您想做什么？', desc: '选择这次想分析什么：把数据分类统计，还是研究数字之间的关系', type: 'choice',
+      options: [
+        { value: 'category', label: '🧮 快速分类统计', desc: '例：筛选 医生=张三，按 病人类别 分组，看每类病人多少' },
+        { value: 'corr', label: '📈 相关性分析', desc: '看两列数字有没有关系（如 营业额 和 门诊人次）' },
+        { value: 'corrTarget', label: '🎯 找相关字段', desc: '给定一个指标（如 营业额），找出和它最相关的其它字段' }
+      ] },
+    // 步骤1: 数据范围
+    { key: 'scope', title: '数据在哪里？', desc: '选择或输入 Excel 目录/文件，可选搜索深度（0=不限）', type: 'scopeInput' },
+    // 步骤2: 分类统计专用：筛选
+    { key: 'filter', title: '要先筛出一部分数据吗？', desc: '可选：只统计符合条件的一类记录（如 医生=张三）。不需要就点「跳过」', type: 'filterInput',
+      condition: () => analyzeGuide.answers.goal === 'category' },
+    // 步骤3: 分类统计专用：分类字段
+    { key: 'category', title: '按哪个字段分类？', desc: '填写分类字段名（如 病人类别 / 科室 / 收费项目）', type: 'categoryInput',
+      condition: () => analyzeGuide.answers.goal === 'category' },
+    // 步骤4: 分类统计专用：求和
+    { key: 'sum', title: '每类要加总哪些金额？', desc: '可选：对每类加总金额字段（逗号分隔）。不需要就点「跳过」', type: 'sumInput',
+      condition: () => analyzeGuide.answers.goal === 'category' },
+    // 步骤5: 相关性专用：两列
+    { key: 'corrCols', title: '比较哪两列？', desc: '填写两个数值列名（如 营业额 和 门诊人次）', type: 'corrColsInput',
+      condition: () => analyzeGuide.answers.goal === 'corr' },
+    // 步骤6: 找相关字段专用：目标列
+    { key: 'corrTarget', title: '目标指标是哪一列？', desc: '填写要研究的指标列名（如 营业额）', type: 'corrTargetInput',
+      condition: () => analyzeGuide.answers.goal === 'corrTarget' },
+    // 步骤7: 确认
+    { key: 'confirm', title: '确认并开始分析', desc: '请确认以下设置无误', type: 'confirm' },
+    { key: 'results', title: '分析结果', desc: '', type: 'results' }
+  ],
 
-async function runAnalyzeCategory() {
-  const root = document.getElementById('ana-cat-dir').value.trim();
-  const field = document.getElementById('ana-cat-field').value.trim();
-  if (!root) { statusText.textContent = '⚠️ 请填写数据目录/文件'; return; }
-  if (!field) { statusText.textContent = '⚠️ 请填写分类字段'; return; }
-  const config = {
-    root_dirs: [root],
-    search_depth: parseInt(document.getElementById('ana-cat-depth').value, 10) || 0,
-    filter_field: document.getElementById('ana-cat-filter-field').value.trim(),
-    filter_value: document.getElementById('ana-cat-filter-value').value.trim(),
-    category_field: field,
-    sum_fields: document.getElementById('ana-cat-sum').value.trim().split(/[,，;；]/).map(s => s.trim()).filter(Boolean),
-  };
-  const box = document.getElementById('ana-category-result');
-  box.dataset.opOwner = String(activeTabId);   // 标记结果归属的标签
-  box.innerHTML = '<div class="placeholder">⏳ 正在统计（首次使用该目录会自动建索引，之后很快）...</div>';
-  statusText.textContent = '🧮 正在分类统计...';
-  try {
-    const data = await invoke('analyze_category_stats', { config });
-    if (stashBackgroundResult(box, () => renderCategoryStats(box, data), ['ana-category-result'])) return;
-    renderCategoryStats(box, data);
-    statusText.textContent = '✅ 分类统计完成（' + data.stats.length + ' 类）';
-  } catch (e) {
-    if (stashBackgroundResult(box, () => { box.innerHTML = '<div style="color:#dc2626;">❌ ' + escapeHtml(String(e)) + '</div>'; }, ['ana-category-result'])) return;
-    box.innerHTML = '<div style="color:#dc2626;">❌ ' + escapeHtml(String(e)) + '</div>';
-    statusText.textContent = '❌ 分类统计失败';
+  start() {
+    this.step = 0;
+    renderAnalyzeGuide();
+    updateAnalyzeNav();
+  },
+
+  reset() {
+    this.step = 0;
+    this.answers = {};
+    renderAnalyzeGuide();
+    updateAnalyzeNav();
+  },
+
+  prev() {
+    if (this.step > 0) {
+      this.step = findPrevAnalyzeStep(this.step);
+      renderAnalyzeGuide();
+      updateAnalyzeNav();
+    }
+  },
+
+  next() {
+    const s = this.steps[this.step];
+    if (s.type === 'choice' && !this.answers[s.key]) return;
+    if (s.type === 'confirm') { this.run(); return; }
+    const next = findNextAnalyzeStep(this.step);
+    if (next < this.steps.length) {
+      this.step = next;
+      renderAnalyzeGuide();
+      updateAnalyzeNav();
+    } else {
+      this.run();
+    }
+  },
+
+  skip() {
+    this.answers[this.steps[this.step].key] = '';
+    const next = findNextAnalyzeStep(this.step);
+    if (next < this.steps.length) {
+      this.step = next;
+      renderAnalyzeGuide();
+      updateAnalyzeNav();
+    } else {
+      this.run();
+    }
+  },
+
+  run() {
+    const a = this.answers;
+    const goal = a.goal;
+    const root = (a.searchFile || a.searchDir || '').trim();
+    const depth = parseInt(a.searchDepth, 10) || 0;
+    if (!['category', 'corr', 'corrTarget'].includes(goal)) { statusText.textContent = '⚠️ 请先在第一步选择要做什么'; return; }
+    if (!root) { statusText.textContent = '⚠️ 请填写数据目录/文件'; return; }
+    if (goal === 'category' && !(a.categoryField || '').trim()) { statusText.textContent = '⚠️ 请填写分类字段'; return; }
+    if (goal === 'corr' && (!(a.corrA || '').trim() || !(a.corrB || '').trim())) { statusText.textContent = '⚠️ 请填写列 A 和列 B'; return; }
+    if (goal === 'corrTarget' && !(a.corrTarget || '').trim()) { statusText.textContent = '⚠️ 请填写目标列'; return; }
+
+    let config;
+    if (goal === 'category') {
+      config = {
+        root_dirs: [root],
+        search_depth: depth,
+        filter_field: (a.filterField || '').trim(),
+        filter_value: (a.filterValue || '').trim(),
+        category_field: (a.categoryField || '').trim(),
+        sum_fields: (a.sumFields || '').split(/[,，;；]/).map(s => s.trim()).filter(Boolean),
+      };
+    } else if (goal === 'corr') {
+      config = {
+        root_dirs: [root],
+        search_depth: depth,
+        col_a: (a.corrA || '').trim(),
+        col_b: (a.corrB || '').trim(),
+      };
+    } else {
+      config = {
+        root_dirs: [root],
+        search_depth: depth,
+        target_col: (a.corrTarget || '').trim(),
+        max_columns: 40,
+      };
+    }
+
+    // 显示"分析中"步骤
+    this.answers._results = { loading: true, error: null, data: null };
+    this.step = this.steps.length - 1; // 结果步骤
+    renderAnalyzeGuide();
+    updateAnalyzeNav();
+
+    // 记录发起分析的标签：完成后如果该标签已不在前台，写进它的存档，不污染当前标签
+    const ownerTabId = this._ownerTab || activeTabId;
+    const applyResult = (result) => {
+      if (ownerTabId === activeTabId) {
+        this.answers._results = result;
+        this.step = this.steps.length - 1;
+        renderAnalyzeGuide();
+        updateAnalyzeNav();
+      } else {
+        const owner = tabs.find(t => t.id === ownerTabId);
+        if (owner) {
+          owner.state = owner.state || { mode: 'analyze' };
+          owner.state.analyze = owner.state.analyze || { step: 0, answers: {} };
+          owner.state.analyze.answers._results = result;
+          owner.state.analyze.step = this.steps.length - 1;
+        }
+        statusText.textContent = '✅ 后台标签的分析已完成，切过去即可查看';
+      }
+    };
+    const doRun = async () => {
+      try {
+        let data;
+        if (goal === 'category') {
+          data = await invoke('analyze_category_stats', { config });
+        } else if (goal === 'corr') {
+          data = await invoke('analyze_correlation', { config });
+        } else {
+          data = await invoke('analyze_correlation_target', { config });
+        }
+        applyResult({ loading: false, error: null, data });
+      } catch (e) {
+        applyResult({ loading: false, error: String(e), data: null });
+      }
+    };
+    doRun();
+  }
+};
+
+function findNextAnalyzeStep(current) {
+  for (let i = current + 1; i < analyzeGuide.steps.length; i++) {
+    if (!analyzeGuide.steps[i].condition || analyzeGuide.steps[i].condition()) return i;
+  }
+  return analyzeGuide.steps.length;
+}
+function findPrevAnalyzeStep(current) {
+  for (let i = current - 1; i >= 0; i--) {
+    if (!analyzeGuide.steps[i].condition || analyzeGuide.steps[i].condition()) return i;
+  }
+  return 0;
+}
+function renderAnalyzeGuide() {
+  const content = document.getElementById('ana-guide-content');
+  if (!content) { console.error('ana-guide-content 不存在'); return; }
+  const s = analyzeGuide.steps[analyzeGuide.step];
+  if (!s) { console.error('analyzeGuide.step 无效:', analyzeGuide.step); return; }
+
+  // 进度条（复用引导模式的样式类）
+  let idx = 0;
+  document.getElementById('ana-progress').innerHTML = analyzeGuide.steps.map((st, i) => {
+    if (st.condition && !st.condition()) return '';
+    const cur = idx++;
+    const cls = cur < analyzeGuide.step ? 'done' : cur === analyzeGuide.step ? 'active' : '';
+    const line = i < analyzeGuide.steps.length - 1 ? '<div class="guide-step-line' + (cur < analyzeGuide.step ? ' done' : '') + '"></div>' : '';
+    return '<div class="guide-dot ' + cls + '">' + (cur + 1) + '</div>' + line;
+  }).join('');
+
+  // 问题卡片
+  let html = '<div class="guide-card"><h4>' + s.title + '</h4><p>' + s.desc + '</p>';
+
+  if (s.type === 'choice') {
+    html += '<div class="guide-options">';
+    s.options.forEach(o => {
+      const sel = analyzeGuide.answers[s.key] === o.value ? ' selected' : '';
+      html += '<div class="guide-option' + sel + '" data-value="' + o.value + '">' + o.label + '<br><small style="font-weight:400;font-size:11px;color:#64748b;">' + o.desc + '</small></div>';
+    });
+    html += '</div>';
+  } else if (s.type === 'scopeInput') {
+    html += '<div class="guide-row">';
+    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">📂 数据目录 / 文件</label><input type="text" id="ana-input-dir" placeholder="选择或输入 Excel 目录/文件..." value="' + escapeHtml(analyzeGuide.answers.searchDir || '') + '" /><button class="btn btn-small" id="ana-browse-dir">📁 浏览</button></div>';
+    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">📄 指定文件（可选，填了只分析该文件）</label><input type="text" id="ana-input-file" placeholder="指定 Excel 文件路径..." value="' + escapeHtml(analyzeGuide.answers.searchFile || '') + '" /><button class="btn btn-small" id="ana-browse-file">📁 浏览</button></div>';
+    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">⏬ 搜索深度</label><input type="number" id="ana-input-depth" value="' + (analyzeGuide.answers.searchDepth || '1') + '" min="0" max="20" style="width:80px;" title="1=只搜根目录，2=进一层子文件夹，0=不限" /></div>';
+    html += '</div>';
+  } else if (s.type === 'filterInput') {
+    html += '<div class="guide-row">';
+    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">筛选字段（可选）</label><input type="text" id="ana-input-filter-field" placeholder="如: 医生" value="' + escapeHtml(analyzeGuide.answers.filterField || '') + '" /></div>';
+    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">筛选值（可选）</label><input type="text" id="ana-input-filter-value" placeholder="如: 张三" value="' + escapeHtml(analyzeGuide.answers.filterValue || '') + '" /></div>';
+    html += '</div>';
+  } else if (s.type === 'categoryInput') {
+    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">📊 分类字段</label><input type="text" id="ana-input-category-field" placeholder="如: 病人类别 / 科室 / 收费项目" value="' + escapeHtml(analyzeGuide.answers.categoryField || '') + '" /></div>';
+  } else if (s.type === 'sumInput') {
+    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">➕ 求和字段（可选，逗号分隔）</label><input type="text" id="ana-input-sum-fields" placeholder="如: 金额,押金" value="' + escapeHtml(analyzeGuide.answers.sumFields || '') + '" /></div>';
+  } else if (s.type === 'corrColsInput') {
+    html += '<div class="guide-row">';
+    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">列 A</label><input type="text" id="ana-input-corr-a" placeholder="如: 营业额" value="' + escapeHtml(analyzeGuide.answers.corrA || '') + '" /></div>';
+    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">列 B</label><input type="text" id="ana-input-corr-b" placeholder="如: 门诊人次" value="' + escapeHtml(analyzeGuide.answers.corrB || '') + '" /></div>';
+    html += '</div>';
+  } else if (s.type === 'corrTargetInput') {
+    html += '<div><label style="font-size:12px;font-weight:600;color:#475569;">🎯 目标列</label><input type="text" id="ana-input-corr-target" placeholder="如: 营业额" value="' + escapeHtml(analyzeGuide.answers.corrTarget || '') + '" /></div>';
+  } else if (s.type === 'confirm') {
+    html += '<div class="ana-note" style="line-height:1.9;">' + buildAnalyzeConfirmSummary() + '</div>';
+  } else if (s.type === 'results') {
+    html += renderAnalyzeResults();
+  }
+
+  html += '</div>';
+  content.innerHTML = html;
+
+  // 绑定事件
+  if (s.type === 'choice') {
+    content.querySelectorAll('.guide-option').forEach(el => {
+      el.addEventListener('click', () => {
+        content.querySelectorAll('.guide-option').forEach(opt => opt.classList.remove('selected'));
+        el.classList.add('selected');
+        analyzeGuide.answers[s.key] = el.dataset.value;
+      });
+    });
+  }
+  if (s.type === 'scopeInput') {
+    const dirEl = document.getElementById('ana-input-dir');
+    if (dirEl) dirEl.addEventListener('input', () => { analyzeGuide.answers.searchDir = dirEl.value; });
+    const fileEl = document.getElementById('ana-input-file');
+    if (fileEl) fileEl.addEventListener('input', () => { analyzeGuide.answers.searchFile = fileEl.value; });
+    const depthEl = document.getElementById('ana-input-depth');
+    if (depthEl) depthEl.addEventListener('input', () => { analyzeGuide.answers.searchDepth = depthEl.value; });
+    const browseDirBtn = document.getElementById('ana-browse-dir');
+    if (browseDirBtn) {
+      browseDirBtn.addEventListener('click', async () => {
+        const selected = await invoke('plugin:dialog|open', { options: { directory: true, title: '选择数据目录' } });
+        if (selected) {
+          document.getElementById('ana-input-dir').value = selected;
+          analyzeGuide.answers.searchDir = selected;
+        }
+      });
+    }
+    const browseFileBtn = document.getElementById('ana-browse-file');
+    if (browseFileBtn) {
+      browseFileBtn.addEventListener('click', async () => {
+        const selected = await invoke('plugin:dialog|open', { options: { title: '选择 Excel 文件' } });
+        if (selected) {
+          document.getElementById('ana-input-file').value = selected;
+          analyzeGuide.answers.searchFile = selected;
+        }
+      });
+    }
+  }
+  if (s.type === 'filterInput') {
+    const fEl = document.getElementById('ana-input-filter-field');
+    if (fEl) fEl.addEventListener('input', () => { analyzeGuide.answers.filterField = fEl.value; });
+    const vEl = document.getElementById('ana-input-filter-value');
+    if (vEl) vEl.addEventListener('input', () => { analyzeGuide.answers.filterValue = vEl.value; });
+  }
+  if (s.type === 'categoryInput') {
+    const el = document.getElementById('ana-input-category-field');
+    if (el) el.addEventListener('input', () => { analyzeGuide.answers.categoryField = el.value; });
+  }
+  if (s.type === 'sumInput') {
+    const el = document.getElementById('ana-input-sum-fields');
+    if (el) el.addEventListener('input', () => { analyzeGuide.answers.sumFields = el.value; });
+  }
+  if (s.type === 'corrColsInput') {
+    const aEl = document.getElementById('ana-input-corr-a');
+    if (aEl) aEl.addEventListener('input', () => { analyzeGuide.answers.corrA = aEl.value; });
+    const bEl = document.getElementById('ana-input-corr-b');
+    if (bEl) bEl.addEventListener('input', () => { analyzeGuide.answers.corrB = bEl.value; });
+  }
+  if (s.type === 'corrTargetInput') {
+    const el = document.getElementById('ana-input-corr-target');
+    if (el) el.addEventListener('input', () => { analyzeGuide.answers.corrTarget = el.value; });
   }
 }
 
-function renderCategoryStats(box, data) {
+function buildAnalyzeConfirmSummary() {
+  const a = analyzeGuide.answers;
+  const goalLabels = { category: '🧮 快速分类统计', corr: '📈 相关性分析', corrTarget: '🎯 找相关字段' };
+  const path = (a.searchFile || a.searchDir || '').trim();
+  const depth = parseInt(a.searchDepth, 10) || 0;
+  let rows = [];
+  rows.push('目标：' + (goalLabels[a.goal] || '未选择'));
+  rows.push('数据：' + escapeHtml(path || '（未填）') + '（深度 ' + (depth === 0 ? '不限' : depth) + '）');
+  if (a.goal === 'category') {
+    rows.push('筛选：' + (a.filterField ? escapeHtml(a.filterField + '=' + a.filterValue) : '不过滤'));
+    rows.push('分类字段：' + escapeHtml(a.categoryField || '（未填）'));
+    rows.push('求和字段：' + (a.sumFields ? escapeHtml(a.sumFields) : '不加总'));
+  } else if (a.goal === 'corr') {
+    rows.push('比较：' + escapeHtml((a.corrA || '?') + ' ↔ ' + (a.corrB || '?')));
+  } else if (a.goal === 'corrTarget') {
+    rows.push('目标列：' + escapeHtml(a.corrTarget || '（未填）'));
+  }
+  return rows.join('<br>');
+}
+
+function renderAnalyzeResults() {
+  const r = analyzeGuide.answers._results;
+  if (!r) return '<div class="placeholder">请先完成前面的设置，点「下一步」开始分析</div>';
+  if (r.loading) return '<div class="placeholder">⏳ 正在分析（首次使用该目录会自动建索引，之后很快）...</div>';
+  if (r.error) return '<div style="color:#dc2626;">❌ ' + escapeHtml(r.error) + '</div>';
+  const d = r.data;
+  const goal = analyzeGuide.answers.goal;
+  if (goal === 'category') return renderCategoryStatsHtml(d);
+  if (goal === 'corr') return renderCorrPairHtml(d);
+  return renderCorrTargetHtml(d, analyzeGuide.answers.corrTarget || '');
+}
+
+function renderCategoryStatsHtml(data) {
   const sumFields = [];
   for (const st of data.stats) {
     for (const s of st.sums) {
@@ -1118,204 +1446,68 @@ function renderCategoryStats(box, data) {
     html += '</tr>';
   }
   html += '</tbody></table>';
-  box.innerHTML = html;
+  return html;
 }
 
-// ---------- 工具2: 双目录/文件对比 ----------
-document.getElementById('btn-ana-compare').addEventListener('click', runAnalyzeCompare);
-
-async function runAnalyzeCompare() {
-  const a = document.getElementById('ana-cmp-a').value.trim();
-  const b = document.getElementById('ana-cmp-b').value.trim();
-  if (!a || !b) { statusText.textContent = '⚠️ 请填写目录 A 和目录 B'; return; }
-  const config = {
-    dir_a: a,
-    dir_b: b,
-    search_depth: parseInt(document.getElementById('ana-cmp-depth').value, 10) || 0,
-  };
-  const box = document.getElementById('ana-compare-result');
-  box.dataset.opOwner = String(activeTabId);   // 标记结果归属的标签
-  box.innerHTML = '<div class="placeholder">⏳ 正在对比（首次会对两边建索引，可能较慢）...</div>';
-  statusText.textContent = '🔀 正在对比...';
-  try {
-    const data = await invoke('analyze_compare_dirs', { config });
-    // 阶段3：对比完成后自动做"智能列名对应建议"（本地同义词+相似度引擎）
-    const chainColumnMap = () => {
-      const mapBox = document.getElementById('ana-map-result');
-      if (mapBox) { mapBox.style.display = 'none'; mapBox.innerHTML = ''; }
-      if (data.common_files.length > 0) loadColumnMapSuggestions(a, b, config.search_depth);
-    };
-    // 后台完成时：对比结果 + 列名建议一起排队，切回该标签后按序重放
-    if (stashBackgroundResult(box, () => { renderCompareResult(box, data); chainColumnMap(); }, ['ana-compare-result', 'ana-map-result'])) return;
-    renderCompareResult(box, data);
-    statusText.textContent = '✅ 对比完成';
-    chainColumnMap();
-  } catch (e) {
-    if (stashBackgroundResult(box, () => { box.innerHTML = '<div style="color:#dc2626;">❌ ' + escapeHtml(String(e)) + '</div>'; }, ['ana-compare-result'])) return;
-    box.innerHTML = '<div style="color:#dc2626;">❌ ' + escapeHtml(String(e)) + '</div>';
-    statusText.textContent = '❌ 对比失败';
-  }
-}
-
-function renderCompareResult(box, data) {
-  let html = '<div class="ana-note">A：' + escapeHtml(data.dir_a) + ' ｜ B：' + escapeHtml(data.dir_b) + '</div>';
-  html += '<div class="ana-note">仅 A 有 ' + data.files_only_a.length + ' 个文件 ｜ 仅 B 有 ' + data.files_only_b.length + ' 个文件 ｜ 两边同名 ' + data.common_files.length + ' 个文件</div>';
-  if (data.files_only_a.length > 0) {
-    html += '<div style="margin-top:8px;font-weight:600;">📁 仅 A 有的文件</div>';
-    html += '<table class="excel-table"><thead><tr><th>文件名</th><th>行数</th></tr></thead><tbody>';
-    for (const f of data.files_only_a) html += '<tr><td>' + escapeHtml(f.file_name) + '</td><td>' + f.row_count + '</td></tr>';
-    html += '</tbody></table>';
-  }
-  if (data.files_only_b.length > 0) {
-    html += '<div style="margin-top:8px;font-weight:600;">📁 仅 B 有的文件</div>';
-    html += '<table class="excel-table"><thead><tr><th>文件名</th><th>行数</th></tr></thead><tbody>';
-    for (const f of data.files_only_b) html += '<tr><td>' + escapeHtml(f.file_name) + '</td><td>' + f.row_count + '</td></tr>';
-    html += '</tbody></table>';
-  }
-  if (data.common_files.length > 0) {
-    html += '<div style="margin-top:8px;font-weight:600;">🔍 两边同名文件的差异</div>';
-    html += '<table class="excel-table"><thead><tr><th>文件</th><th>A行数</th><th>B行数</th><th>仅A表</th><th>仅B表</th><th>仅A列</th><th>仅B列</th></tr></thead><tbody>';
-    for (const f of data.common_files) {
-      html += '<tr><td>' + escapeHtml(f.file_name) + '</td><td>' + f.rows_a + '</td><td>' + f.rows_b + '</td>'
-        + '<td>' + f.sheets_only_a.map(escapeHtml).join('<br>') + '</td>'
-        + '<td>' + f.sheets_only_b.map(escapeHtml).join('<br>') + '</td>'
-        + '<td>' + f.cols_only_a.map(escapeHtml).join('<br>') + '</td>'
-        + '<td>' + f.cols_only_b.map(escapeHtml).join('<br>') + '</td></tr>';
-    }
-    html += '</tbody></table>';
-  }
-  box.innerHTML = html;
-}
-
-// ---------- 工具2.5: 智能列名对应建议（阶段3） ----------
-// 原理：本地同义词词典 + 字符重叠/编辑距离相似度，无网络依赖；
-// 用于把 B 里"费用金额/患者姓名/病案号"这样的列，自动对应回 A 的"金额/姓名/住院号"。
-async function loadColumnMapSuggestions(dirA, dirB, depth) {
-  const box = document.getElementById('ana-map-result');
-  if (!box) return;
-  box.dataset.opOwner = String(activeTabId);   // 标记结果归属的标签
-  box.style.display = 'block';
-  box.innerHTML = '<div class="placeholder">💡 正在智能匹配两边列名（同义词+相似度）...</div>';
-  try {
-    const d = await invoke('analyze_column_map', {
-      config: { dir_a: dirA, dir_b: dirB, search_depth: depth, threshold: 0.5 }
-    });
-    if (stashBackgroundResult(box, () => renderColumnMap(box, d), ['ana-map-result'])) return;
-    renderColumnMap(box, d);
-  } catch (e) {
-    if (stashBackgroundResult(box, () => { box.innerHTML = '<div style="color:#dc2626;">❌ 列名匹配失败：' + escapeHtml(String(e)) + '</div>'; }, ['ana-map-result'])) return;
-    box.innerHTML = '<div style="color:#dc2626;">❌ 列名匹配失败：' + escapeHtml(String(e)) + '</div>';
-  }
-}
-
-function renderColumnMap(box, d) {
-  let html = '<div style="font-weight:600;">💡 智能列名对应建议（同义词+字符相似度，仅供核对）</div>';
-  if (d.exact_common.length > 0) {
-    const shown = d.exact_common.slice(0, 20).map(escapeHtml).join('、');
-    html += '<div class="ana-note" style="margin-top:4px;">两边完全一致的列（' + d.exact_common.length + ' 个）：' + shown + (d.exact_common.length > 20 ? '…' : '') + '</div>';
-  }
-  if (!d.suggestions.length) {
-    html += '<div class="ana-note" style="margin-top:4px;">没有发现明显可对应的列名（可能需要人工核对）。</div>';
+function renderCorrPairHtml(d) {
+  let html = '<div class="ana-note">' + escapeHtml(d.col_a) + ' ↔ ' + escapeHtml(d.col_b) + ' ｜ 两列都有数值的行：' + d.pair_count + '</div>';
+  if (d.pearson_r == null) {
+    html += '<div style="color:#b45309;">' + escapeHtml(d.note) + '</div>';
   } else {
-    html += '<table class="excel-table" style="margin-top:6px;"><thead><tr><th>A 的列</th><th>B 的列</th><th>置信度</th><th>依据</th></tr></thead><tbody>';
-    for (const s of d.suggestions) {
-      html += '<tr><td>' + escapeHtml(s.col_a) + '</td><td>' + escapeHtml(s.col_b) + '</td><td>' + (s.score * 100).toFixed(0) + '%</td><td>' + escapeHtml(s.reason) + '</td></tr>';
-    }
+    html += '<table class="excel-table"><thead><tr><th>指标</th><th>值</th></tr></thead><tbody>';
+    html += '<tr><td>Pearson 相关系数 r</td><td style="font-weight:bold;color:#0284c7;">' + d.pearson_r.toFixed(3) + '</td></tr>';
+    html += '<tr><td>决定系数 R²</td><td>' + d.r2.toFixed(3) + '</td></tr>';
+    html += '<tr><td>列 A 均值</td><td>' + d.mean_a.toFixed(2) + '</td></tr>';
+    html += '<tr><td>列 B 均值</td><td>' + d.mean_b.toFixed(2) + '</td></tr>';
     html += '</tbody></table>';
+    html += '<div style="margin-top:6px;font-size:13px;">📌 ' + escapeHtml(d.note) + '</div>';
   }
-  box.innerHTML = html;
+  return html;
 }
 
-// ---------- 工具3: 相关性分析 ----------
-document.getElementById('btn-ana-corr').addEventListener('click', runAnalyzeCorr);
-document.getElementById('btn-ana-corr-target').addEventListener('click', runAnalyzeCorrTarget);
+function renderCorrTargetHtml(list, target) {
+  if (!list.length) {
+    return '<div class="ana-note">没有找到足够数值样本的其它字段（需要目标列与另一字段至少 3 行同时有数值）</div>';
+  }
+  let html = '<div class="ana-note">与「' + escapeHtml(target) + '」最相关的字段（按 |r| 从大到小）：</div>';
+  html += '<table class="excel-table"><thead><tr><th>字段</th><th>r</th><th>R²</th><th>样本行数</th><th>解读</th></tr></thead><tbody>';
+  for (const p of list) {
+    html += '<tr><td>' + escapeHtml(p.field) + '</td><td style="font-weight:bold">' + p.pearson_r.toFixed(3) + '</td><td>' + p.r2.toFixed(3) + '</td><td>' + p.pair_count + '</td><td>' + corrLabel(p.pearson_r) + '</td></tr>';
+  }
+  html += '</tbody></table>';
+  return html;
+}
 
+/** 相关系数的通俗解读（正/负 + 强弱） */
 function corrLabel(r) {
   const a = Math.abs(r);
   const strength = a >= 0.8 ? '强相关' : a >= 0.5 ? '中等相关' : a >= 0.3 ? '弱相关' : '几乎无关';
   return (r >= 0 ? '正向' : '负向') + strength;
 }
 
-async function runAnalyzeCorr() {
-  const root = document.getElementById('ana-corr-dir').value.trim();
-  const a = document.getElementById('ana-corr-a').value.trim();
-  const b = document.getElementById('ana-corr-b').value.trim();
-  if (!root || !a || !b) { statusText.textContent = '⚠️ 请填写数据目录、列 A、列 B'; return; }
-  const config = {
-    root_dirs: [root],
-    search_depth: parseInt(document.getElementById('ana-corr-depth').value, 10) || 0,
-    col_a: a,
-    col_b: b,
-  };
-  const box = document.getElementById('ana-correlation-result');
-  box.dataset.opOwner = String(activeTabId);   // 标记结果归属的标签
-  box.innerHTML = '<div class="placeholder">⏳ 计算中...</div>';
-  statusText.textContent = '📈 正在计算相关性...';
-  try {
-    const d = await invoke('analyze_correlation', { config });
-    const render = () => {
-      let html = '<div class="ana-note">' + escapeHtml(d.col_a) + ' ↔ ' + escapeHtml(d.col_b) + ' ｜ 两列都有数值的行：' + d.pair_count + '</div>';
-      if (d.pearson_r == null) {
-        html += '<div style="color:#b45309;">' + escapeHtml(d.note) + '</div>';
-      } else {
-        html += '<table class="excel-table"><thead><tr><th>指标</th><th>值</th></tr></thead><tbody>';
-        html += '<tr><td>Pearson 相关系数 r</td><td style="font-weight:bold;color:#0284c7;">' + d.pearson_r.toFixed(3) + '</td></tr>';
-        html += '<tr><td>决定系数 R²</td><td>' + d.r2.toFixed(3) + '</td></tr>';
-        html += '<tr><td>列 A 均值</td><td>' + d.mean_a.toFixed(2) + '</td></tr>';
-        html += '<tr><td>列 B 均值</td><td>' + d.mean_b.toFixed(2) + '</td></tr>';
-        html += '</tbody></table>';
-        html += '<div style="margin-top:6px;font-size:13px;">📌 ' + escapeHtml(d.note) + '</div>';
-      }
-      box.innerHTML = html;
-    };
-    if (stashBackgroundResult(box, render, ['ana-correlation-result'])) return;
-    render();
-    statusText.textContent = '✅ 相关性计算完成';
-  } catch (e) {
-    if (stashBackgroundResult(box, () => { box.innerHTML = '<div style="color:#dc2626;">❌ ' + escapeHtml(String(e)) + '</div>'; }, ['ana-correlation-result'])) return;
-    box.innerHTML = '<div style="color:#dc2626;">❌ ' + escapeHtml(String(e)) + '</div>';
-    statusText.textContent = '❌ 相关性计算失败';
-  }
+function updateAnalyzeNav() {
+  const s = analyzeGuide.steps[analyzeGuide.step];
+  if (!s) return;
+  const prevBtn = document.getElementById('ana-prev');
+  const nextBtn = document.getElementById('ana-next');
+  const skipBtn = document.getElementById('ana-skip');
+  const resetBtn = document.getElementById('ana-reset');
+  const isResults = s.type === 'results';
+  const isConfirm = s.type === 'confirm';
+  prevBtn.style.visibility = (analyzeGuide.step > 0) ? 'visible' : 'hidden';
+  resetBtn.style.visibility = (analyzeGuide.step > 0 && !isResults) ? 'visible' : 'hidden';
+  nextBtn.style.display = isResults ? 'none' : '';
+  nextBtn.textContent = isConfirm ? '🚀 开始分析' : '下一步 ➡';
+  skipBtn.style.visibility = (isConfirm || isResults) ? 'hidden' : 'visible';
 }
 
-async function runAnalyzeCorrTarget() {
-  const root = document.getElementById('ana-corr-dir').value.trim();
-  const target = document.getElementById('ana-corr-target').value.trim();
-  if (!root || !target) { statusText.textContent = '⚠️ 请填写数据目录和目标列'; return; }
-  const config = {
-    root_dirs: [root],
-    search_depth: parseInt(document.getElementById('ana-corr-depth').value, 10) || 0,
-    target_col: target,
-    max_columns: 40,
-  };
-  const box = document.getElementById('ana-correlation-result');
-  box.dataset.opOwner = String(activeTabId);   // 标记结果归属的标签
-  box.innerHTML = '<div class="placeholder">⏳ 正在扫描相关字段（需对每个字段算一次相关，稍等）...</div>';
-  statusText.textContent = '🎯 正在找相关字段...';
-  try {
-    const list = await invoke('analyze_correlation_target', { config });
-    const render = () => {
-      if (!list.length) {
-        box.innerHTML = '<div class="ana-note">没有找到足够数值样本的其它字段（需要目标列与另一字段至少 3 行同时有数值）</div>';
-        return;
-      }
-      let html = '<div class="ana-note">与「' + escapeHtml(target) + '」最相关的字段（按 |r| 从大到小）：</div>';
-      html += '<table class="excel-table"><thead><tr><th>字段</th><th>r</th><th>R²</th><th>样本行数</th><th>解读</th></tr></thead><tbody>';
-      for (const p of list) {
-        html += '<tr><td>' + escapeHtml(p.field) + '</td><td style="font-weight:bold">' + p.pearson_r.toFixed(3) + '</td><td>' + p.r2.toFixed(3) + '</td><td>' + p.pair_count + '</td><td>' + corrLabel(p.pearson_r) + '</td></tr>';
-      }
-      html += '</tbody></table>';
-      box.innerHTML = html;
-    };
-    if (stashBackgroundResult(box, render, ['ana-correlation-result'])) return;
-    render();
-    statusText.textContent = '✅ 相关字段扫描完成';
-  } catch (e) {
-    if (stashBackgroundResult(box, () => { box.innerHTML = '<div style="color:#dc2626;">❌ ' + escapeHtml(String(e)) + '</div>'; }, ['ana-correlation-result'])) return;
-    box.innerHTML = '<div style="color:#dc2626;">❌ ' + escapeHtml(String(e)) + '</div>';
-    statusText.textContent = '❌ 相关字段扫描失败';
-  }
-}
+// 上一步/下一步/跳过/重新开始
+document.getElementById('ana-prev').addEventListener('click', () => analyzeGuide.prev());
+document.getElementById('ana-next').addEventListener('click', () => analyzeGuide.next());
+document.getElementById('ana-skip').addEventListener('click', () => analyzeGuide.skip());
+document.getElementById('ana-reset').addEventListener('click', () => {
+  if (confirm('确定要清空所有已填条件，重新开始吗？')) analyzeGuide.reset();
+});
 
 
 // ============================================================
@@ -2287,7 +2479,7 @@ setupListeners();
 setTimeout(() => { try { guide.start(); } catch (e) { console.error('引导模式初始化失败:', e); } }, 50);
 
 statusText.textContent = '就绪 - 输入关键字搜索 Excel';
-console.log('Flash Searcher v2.2 已加载');
+console.log('Flash Searcher v2.9.2 已加载');
 
 // ============================================================
 // 引导式提问界面

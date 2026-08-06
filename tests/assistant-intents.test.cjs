@@ -40,7 +40,7 @@ function checkIntent(q, expectedId) {
   check('意图[' + q + ']', got, expectedId);
 }
 
-console.log('== 一、意图识别（21 例）==');
+console.log('== 一、意图识别（19 例）==');
 checkIntent('统计张三医生的病人分为几类，每类多少', 'category_stats');
 checkIntent('统计每个科室的病人数量', 'category_stats');
 checkIntent('病人有哪些类别', 'category_stats');
@@ -52,8 +52,6 @@ checkIntent('统计住院号12345出现多少次', 'count');
 checkIntent('这个名单里每个人出现几回', 'count');
 checkIntent('统计2026年每个月的收入合计', 'aggregate');
 checkIntent('费用总额是多少', 'aggregate');
-checkIntent('对比 D:\\数据\\2025年 和 D:\\数据\\2026年 两个文件夹，字段哪里对不上', 'compare_dirs');
-checkIntent('核对一下两边数据有什么不一样', 'compare_dirs');
 checkIntent('营业额下降，和哪些字段最相关', 'correlation');
 checkIntent('什么因素影响收入', 'correlation');
 checkIntent('把搜索结果导出成 Excel', 'export');
@@ -70,25 +68,21 @@ check('筛选：每个科室不误判', assistantExtractFilter('统计每个科�
 check('分类：科室', assistantExtractCategory('统计每个科室的病人数量'), '科室');
 check('分类：默认病人类别', assistantExtractCategory('统计一下有多少种病人'), '病人类别');
 check('关键字：搜索住院号', assistantExtractKeyword('搜索住院号12345的记录'), '住院号12345');
-check('路径：D盘目录', assistantExtractPath('对比 D:\\数据\\2025年 和 B 文件夹'), 'D:\\数据\\2025年');
+check('路径：D盘目录', assistantExtractPath('数据目录 D:\\数据\\2025年 和 B 文件夹'), 'D:\\数据\\2025年');
 check('金额字段：营业额', assistantExtractNumericField('营业额下降了', 'money'), '营业额');
 
-console.log('== 三、步骤生成（抽查 4 例）==');
+console.log('== 三、步骤生成（抽查 3 例）==');
 const r1 = matchAssistant('统计张三医生的病人分为几类，每类多少');
 const s1 = r1.rule.build('统计张三医生的病人分为几类，每类多少');
-check('分类步骤数（应为6步）', s1.length, 6);
+check('分类步骤数（应为7步）', s1.length, 7);
 check('分类步骤含筛选张三', s1.some(s => s.text.includes('张三')), true);
 check('分类步骤含分类字段', s1.some(s => s.text.includes('分类字段填')), true);
+check('分类步骤以开始分析收尾', s1.some(s => s.action && s.action.click === 'ana-guide-run'), true);
 
 const r2 = matchAssistant('营业额下降，和哪些字段最相关');
 const s2 = r2.rule.build('营业额下降，和哪些字段最相关');
 check('相关步骤含目标列', s2.some(s => s.text.includes('营业额')), true);
-check('相关步骤含找相关字段', s2.some(s => s.action && s.action.click === 'btn-ana-corr-target'), true);
-
-const r3 = matchAssistant('对比 D:\\数据\\2025年 和 D:\\数据\\2026年 两个文件夹，字段哪里对不上');
-const s3 = r3.rule.build('对比 D:\\数据\\2025年 和 D:\\数据\\2026年 两个文件夹，字段哪里对不上');
-check('对比步骤含A目录', s3.some(s => s.text.includes('2025年')), true);
-check('对比步骤含B目录', s3.some(s => s.text.includes('2026年')), true);
+check('相关步骤以开始分析收尾', s2.some(s => s.action && s.action.click === 'ana-guide-run'), true);
 
 const r4 = matchAssistant('怎么提升营业额');
 const s4 = r4.rule.build('怎么提升营业额');

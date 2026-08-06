@@ -72,6 +72,10 @@ const panelRecommend = makeEl('recommend-panel');
 const guide = { step: 0, answers: {}, steps: [] };
 function renderGuide() {}
 function updateGuideNav() {}
+// 分析模式（引导式）全局状态桩
+const analyzeGuide = { step: 0, answers: {}, steps: [] };
+function renderAnalyzeGuide() {}
+function updateAnalyzeNav() {}
 
 // 把多标签内部状态显式导出（eval 里的 const/let 不会泄漏到外部作用域）
 const evalCode = src.slice(start, end) + '\n;globalThis.__multiTabTest = { get tabs() { return tabs; }, get activeTabId() { return activeTabId; }, get tabListEl() { return tabListEl; }, get tabMenuEl() { return tabMenuEl; }, openTab, createTab, closeTab, focusTab, renderTabMenu, renderTabs, captureTabState, restoreTabState, stashBackgroundResult, tabDisplayName, commitRename, get renamingTabId() { return renamingTabId; }, set renamingTabId(v) { renamingTabId = v; }, get renamingInput() { return renamingInput; }, set renamingInput(v) { renamingInput = v; } };';
