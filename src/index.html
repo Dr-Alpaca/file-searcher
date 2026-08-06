@@ -34,6 +34,10 @@
           <span class="sidebar-icon">💡</span>
           <span class="sidebar-label">建议模式</span>
         </button>
+        <button class="sidebar-item" data-target="template-panel" title="模板模式">
+          <span class="sidebar-icon">📋</span>
+          <span class="sidebar-label">模板模式</span>
+        </button>
         <button class="sidebar-item" data-target="center-panel" title="结果中心">
           <span class="sidebar-icon">📚</span>
           <span class="sidebar-label">结果中心</span>
@@ -250,6 +254,23 @@
           <button id="center-export" class="btn btn-primary">📥 导出选中到 Excel（多表）</button>
         </div>
         <div id="center-list" class="ana-result"></div>
+      </div>
+    </section>
+
+    <!-- ============== 模板模式（粘贴一段描述，后台生成标签页自动执行） ============== -->
+    <section id="template-panel" class="search-panel" style="display:none;">
+      <div class="batch-section">
+        <div class="batch-header">📋 模板模式 — 像填表格一样写清「目标 / 数据 / 比较…」，软件自动解析，在后台生成一个标签页执行（不打断当前页面）</div>
+        <div>
+          <label style="font-size:19px;font-weight:600;color:var(--text-secondary);">✏️ 描述（整段文字都可直接删改，字段名如「目标：」也一样）</label>
+          <textarea id="tpl-input" rows="8" placeholder="目标：📈 相关性分析&#10;数据：D:\医院数据\2026年（深度 不限）&#10;比较：病种 ↔ 医保" style="width:100%;box-sizing:border-box;padding:8px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:21px;font-family:var(--font-sans);outline:none;resize:vertical;"></textarea>
+        </div>
+        <div class="center-toolbar" style="margin-top:10px;">
+          <button id="tpl-example" class="btn btn-small">📋 填入示例</button>
+          <button id="tpl-run" class="btn btn-primary">🚀 后台生成并执行</button>
+          <span style="font-size:19px;color:var(--text-muted);align-self:center;">点下方字段卡片可定位到对应文字进行补充</span>
+        </div>
+        <div id="tpl-cards" class="ana-result"></div>
       </div>
     </section>
 

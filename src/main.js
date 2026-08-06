@@ -50,6 +50,7 @@ const panelAnalyze = document.getElementById('analyze-panel');
 const panelAssistant = document.getElementById('assistant-panel');
 const panelRecommend = document.getElementById('recommend-panel');
 const panelCenter = document.getElementById('center-panel');
+const panelTemplate = document.getElementById('template-panel');
 
 // --- 批量搜索 ---
 const inputSourceFile = document.getElementById('input-source-file');
@@ -186,6 +187,7 @@ const panelMap = {
   'analyze-panel': 'analyze',
   'assistant-panel': 'assistant',
   'recommend-panel': 'recommend',
+  'template-panel': 'template',
   'center-panel': 'center',
   'search-panel-text': 'text',
 };
@@ -196,6 +198,7 @@ const MODE_META = {
   analyze:   { name: '分析模式', icon: '📊', panel: panelAnalyze },
   assistant: { name: '智能模式', icon: '🤖', panel: panelAssistant },
   recommend: { name: '建议模式', icon: '💡', panel: panelRecommend },
+  template:  { name: '模板模式', icon: '📋', panel: panelTemplate },
   center:    { name: '结果中心', icon: '📚', panel: panelCenter },
   text:      { name: '文本搜索', icon: '📄', panel: panelText },
 };
@@ -216,6 +219,7 @@ const MODE_RESULT_BOXES = {
   analyze:   [],
   assistant: ['assistant-result'],
   recommend: ['rec-result'],
+  template:  [],
   center:    [],
 };
 
@@ -267,14 +271,72 @@ function renderTabs() {
     }
 
     btn.addEventListener('click', (e) => {
+      if (suppressTabClick) { suppressTabClick = false; return; }   // 拖拽结束后的残留 click 不触发切换
       if (e.target.classList.contains('tab-close')) {
         closeTab(tab.id);   // 点 × 关闭标签
       } else if (!e.target.classList.contains('tab-rename-input')) {
         focusTab(tab.id);   // 点标签其它区域切换
       }
     });
+
+    // 浏览器式拖拽排序：拖动标签改变排列顺序（重命名输入框打开时不参与）
+    if (!renamingInput || renamingInput.dataset.tabId !== String(tab.id)) {
+      btn.draggable = true;
+      btn.addEventListener('dragstart', (e) => {
+        dragTabId = tab.id;
+        btn.classList.add('dragging');
+        e.dataTransfer.effectAllowed = 'move';
+        try { e.dataTransfer.setData('text/plain', String(tab.id)); } catch (_) { /* 部分环境不允许 */ }
+      });
+      btn.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        if (dragOverTabId && dragOverTabId !== tab.id) {
+          const prev = tabListEl.querySelector('[data-tab-id="' + dragOverTabId + '"]');
+          if (prev) prev.classList.remove('drag-over');
+        }
+        dragOverTabId = tab.id;
+        btn.classList.add('drag-over');
+      });
+      btn.addEventListener('dragleave', () => {
+        btn.classList.remove('drag-over');
+        if (dragOverTabId === tab.id) dragOverTabId = null;
+      });
+      btn.addEventListener('drop', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        btn.classList.remove('drag-over');
+        const fromId = parseInt((e.dataTransfer.getData('text/plain') || '') || dragTabId, 10);
+        dragTabId = null;
+        dragOverTabId = null;
+        if (!fromId || fromId === tab.id) return;
+        reorderTab(fromId, tab.id);
+      });
+      btn.addEventListener('dragend', () => {
+        btn.classList.remove('dragging');
+        tabListEl.querySelectorAll('.drag-over').forEach(el => el.classList.remove('drag-over'));
+        dragTabId = null;
+        dragOverTabId = null;
+        suppressTabClick = true;
+      });
+    }
     tabListEl.appendChild(btn);
   }
+}
+
+// ---- 标签拖拽排序状态 ----
+let dragTabId = null;        // 正在拖拽的标签 id
+let dragOverTabId = null;    // 当前悬停的目标标签 id
+let suppressTabClick = false; // 拖拽结束后丢弃一次残留 click
+
+/** 把 fromId 标签移动到 toId 标签的位置（浏览器式拖拽排序） */
+function reorderTab(fromId, toId) {
+  const from = tabs.findIndex(t => t.id === fromId);
+  const to = tabs.findIndex(t => t.id === toId);
+  if (from < 0 || to < 0 || from === to) return;
+  const [moved] = tabs.splice(from, 1);
+  tabs.splice(to, 0, moved);
+  renderTabs();
 }
 
 // ---- 标签重命名 ----
@@ -336,12 +398,19 @@ function openTab(mode) {
   createTab(mode);
 }
 
-/** 新建标签（允许与已开标签同模式——比如同时开两个查询搜索） */
-function createTab(mode) {
+/** 新建标签（允许与已开标签同模式——比如同时开两个查询搜索）。
+ *  opts.background=true 时只在后台创建（不跳转），用于模板模式自动执行。 */
+function createTab(mode, opts) {
   if (!MODE_META[mode]) return;
   const id = nextTabId++;
-  tabs.push({ id, mode, state: null });
+  const tab = { id, mode, state: null };
+  tabs.push(tab);
+  if (opts && opts.background) {
+    renderTabs();   // 后台标签：显示在标签栏但不跳转
+    return tab;
+  }
   focusTab(id);
+  return tab;
 }
 
 /** 关闭一个标签；至少保留一个标签页（与浏览器一致，防止空白页面） */
@@ -568,7 +637,7 @@ function switchMode(mode) {
     item.classList.toggle('active', m === mode);
   });
   // 切换面板显隐
-  const panels = { guide: guidePanel, analyze: panelAnalyze, assistant: panelAssistant, recommend: panelRecommend, center: panelCenter, text: panelText };
+  const panels = { guide: guidePanel, analyze: panelAnalyze, assistant: panelAssistant, recommend: panelRecommend, template: panelTemplate, center: panelCenter, text: panelText };
   currentMode = mode;
   for (const k of Object.keys(panels)) panels[k].style.display = (k === mode) ? 'block' : 'none';
   // 结果面板只在 文本 模式显示；其它模式内容都在面板内滚动，避免下方出现空占位
@@ -596,6 +665,9 @@ function switchMode(mode) {
     statusText.textContent = '智能模式 - 告诉我你想做的事';
   } else if (mode === 'recommend') {
     statusText.textContent = '建议模式 - 输入想提升的指标，软件综合分析数据并给出提升建议';
+  } else if (mode === 'template') {
+    statusText.textContent = '模板模式 - 粘贴「目标/数据/比较…」描述，后台生成标签页自动执行';
+    renderTemplateCards();
   } else if (mode === 'center') {
     statusText.textContent = '结果中心 - 各模式结果自动汇总，可勾选合并导出到同一个 Excel';
     renderCenterList();
@@ -2055,6 +2127,382 @@ function saveSearchDataToCenter(data, modeName) {
   if (!entry) return;
   entry.modeName = modeName;
   saveToResultCenter(entry);
+}
+
+// ============================================================
+// 模板模式（阶段D）：粘贴一段「目标/数据/比较…」描述，
+// 解析后自动在后台生成一个标签页执行（不跳转、不打断当前页面）
+// ============================================================
+
+/** 识别目标行 → 对应模式与目标类型 */
+function detectTemplateGoal(text) {
+  if (text.includes('找相关') || text.includes('最相关')) return { mode: 'analyze', goal: 'corrTarget' };
+  if (text.includes('相关性分析') || text.includes('相关')) return { mode: 'analyze', goal: 'corr' };
+  if (text.includes('分类统计') || text.includes('分类')) return { mode: 'analyze', goal: 'category' };
+  if (text.includes('趋势')) return { mode: 'analyze', goal: 'trend' };
+  if (text.includes('建议') || text.includes('提升') || text.includes('提高') || text.includes('怎么涨')) return { mode: 'recommend', goal: 'recommend' };
+  if (text.includes('判断是否出现') || text.includes('是否出现') || text.includes('在不在')) return { mode: 'guide', goal: 'presence' };
+  if (text.includes('出现多少次') || text.includes('出现几次') || text.includes('次数')) return { mode: 'guide', goal: 'count' };
+  if (text.includes('聚合') || text.includes('求和') || text.includes('合计')) return { mode: 'guide', goal: 'aggregate' };
+  if (text.includes('文本搜索')) return { mode: 'text', goal: 'text' };
+  if (text.includes('搜索')) return { mode: 'guide', goal: 'search' };
+  return null;
+}
+
+/** 从「数据」行提取路径与深度：D:\...xlsx（深度 不限） */
+function extractTemplatePathAndDepth(line) {
+  let path = line;
+  let depth = null;
+  const m = line.match(/[（(]\s*深度\s*[:：]?\s*([^\s）)]+)\s*[）)]/);
+  if (m) {
+    const d = m[1];
+    depth = (d === '不限' || d === '无限' || d === '0') ? 0 : (parseInt(d, 10) || 0);
+    path = line.replace(m[0], '').trim();
+  } else {
+    const m2 = line.match(/深度\s*[:：]?\s*([^\s]+)/);
+    if (m2) {
+      const d = m2[1];
+      depth = (d === '不限' || d === '无限' || d === '0') ? 0 : (parseInt(d, 10) || 0);
+      path = line.replace(m2[0], '').trim();
+    }
+  }
+  return { path, depth };
+}
+
+/** 拆「比较」行：病种 ↔ 医保 → ['病种','医保'] */
+function splitTemplateCompare(v) {
+  return v.split(/\s*(?:↔|←|→|vs\.?|VS\.?|和|与|、|,|，|;|；)\s*/).map(s => s.trim()).filter(Boolean);
+}
+
+/** 拆「筛选」行：医生=张三 → { field, value } */
+function splitTemplateFilter(v) {
+  const m = v.match(/^([^=＝:：]+)\s*[=＝:：]\s*(.+)$/);
+  return m ? { field: m[1].trim(), value: m[2].trim() } : null;
+}
+
+/**
+ * 解析模板文本（整段可编辑的自由文字）。
+ * 返回 { goal, mode, goalText, cards, answers, error }
+ * cards 用于展示板：{ key, value, start, end }，start/end 是整段文本中的字符偏移。
+ */
+function parseTemplateText(text) {
+  const norm = String(text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const rawLines = norm.split('\n');
+  const kv = {};
+  const cards = [];
+  let offset = 0;
+  for (const raw of rawLines) {
+    const line = raw.trim();
+    const m = line.match(/^([^\s:：]+)\s*[:：]\s*(.*)$/);
+    if (m && m[2].trim()) {
+      const key = m[1].trim();
+      kv[key] = m[2].trim();
+      cards.push({ key, value: m[2].trim(), start: offset, end: offset + raw.length });
+    }
+    offset += raw.length + 1;
+  }
+  const goalText = (kv['目标'] || '').trim();
+  const detected = goalText ? detectTemplateGoal(goalText) : null;
+  const dataLine = (kv['数据'] || kv['目录'] || '').trim();
+  const { path, depth } = extractTemplatePathAndDepth(dataLine);
+  const answers = { searchDir: path, searchDepth: depth };
+  if (kv['深度'] !== undefined) {
+    const d = (kv['深度'] || '').trim();
+    answers.searchDepth = (d === '不限' || d === '无限' || d === '0') ? 0 : (parseInt(d, 10) || 0);
+  }
+
+  if (!detected) {
+    return { goal: null, mode: null, goalText, cards, answers, error: goalText ? '无法识别目标（示例：目标：📈 相关性分析 / 🧮 快速分类统计 / 💡 建议模式 / ✅ 判断是否出现）' : '缺少「目标」行（示例：目标：📈 相关性分析）' };
+  }
+
+  const a = answers;
+  const g = detected.goal;
+  if (g === 'corr') {
+    const cols = splitTemplateCompare(kv['比较'] || '');
+    a.corrA = cols[0] || '';
+    a.corrB = cols[1] || '';
+  } else if (g === 'corrTarget') {
+    a.corrTarget = (kv['目标列'] || kv['指标'] || '').trim();
+  } else if (g === 'category') {
+    a.categoryField = (kv['分类字段'] || '').trim();
+    a.categoryFields = (kv['透视'] || '').trim();
+    const f = splitTemplateFilter(kv['筛选'] || '');
+    a.filterField = f ? f.field : '';
+    a.filterValue = f ? f.value : '';
+    a.sumFields = (kv['求和字段'] || '').trim();
+  } else if (g === 'trend') {
+    a.trendField = (kv['数值列'] || kv['指标'] || '').trim();
+  } else if (g === 'recommend') {
+    a.target = (kv['指标'] || kv['目标列'] || kv['想提升的指标'] || '').trim();
+  } else if (g === 'aggregate') {
+    a.keywords = (kv['关键字'] || '').trim();
+    a.sumFields = (kv['求和字段'] || '').trim();
+  } else if (g === 'presence' || g === 'count' || g === 'search') {
+    a.keywords = (kv['关键字'] || '').trim();
+  } else if (g === 'text') {
+    a.keywords = (kv['关键字'] || '').trim();
+  }
+
+  // 校验必填项
+  let error = '';
+  if (!a.searchDir) error = '缺少「数据」（示例：数据：D:\\医院数据\\2026年，或具体文件路径）';
+  else if (g === 'corr' && (!a.corrA || !a.corrB)) error = '缺少「比较」两列（示例：比较：病种 ↔ 医保）';
+  else if (g === 'category' && !a.categoryField) error = '缺少「分类字段」（示例：分类字段：病人类别）';
+  else if (g === 'corrTarget' && !a.corrTarget) error = '缺少「目标列」（示例：目标列：营业额）';
+  else if (g === 'trend' && !a.trendField) error = '缺少「数值列」（示例：数值列：金额）';
+  else if (g === 'recommend' && !a.target) error = '缺少「指标」（示例：指标：营业额）';
+  else if ((g === 'presence' || g === 'count' || g === 'search' || g === 'text') && !a.keywords) error = '缺少「关键字」（多个用分号分隔）';
+  else if (g === 'aggregate' && !a.keywords) error = '缺少「关键字」（多个用分号分隔）';
+
+  return { goal: g, mode: detected.mode, goalText, cards, answers: a, error };
+}
+
+/** 展示板：把模板文本解析成一张张字段卡片，点击卡片定位到对应文字 */
+function renderTemplateCards() {
+  const area = document.getElementById('tpl-cards');
+  const ta = document.getElementById('tpl-input');
+  if (!area || !ta) return;
+  const parsed = parseTemplateText(ta.value);
+  if (!parsed.cards.length) {
+    area.innerHTML = '<div class="placeholder">还没有字段。在左边大框里写「目标：… / 数据：… / 比较：…」，这里会自动变成可点击的字段卡片。</div>';
+    return;
+  }
+  let html = '';
+  for (const c of parsed.cards) {
+    const isGoal = c.key === '目标';
+    html += '<div class="tpl-card" data-start="' + c.start + '" data-end="' + c.end + '">' +
+      '<span class="tpl-card-key">' + escapeHtml(c.key) + '</span>' +
+      '<div style="flex:1;min-width:0;">' +
+        '<div class="tpl-card-value">' + escapeHtml(c.value) + '</div>' +
+        (isGoal && !parsed.goal ? '<div class="tpl-card-hint" style="color:#dc2626;">⚠️ ' + escapeHtml(parsed.error || '无法识别') + '</div>' : '') +
+      '</div>' +
+      '<span style="font-size:17px;color:var(--text-muted);align-self:center;flex-shrink:0;">✏️ 点击编辑</span>' +
+    '</div>';
+  }
+  area.innerHTML = html;
+  area.querySelectorAll('.tpl-card').forEach(card => {
+    card.addEventListener('click', () => {
+      ta.focus();
+      ta.setSelectionRange(parseInt(card.dataset.start, 10), parseInt(card.dataset.end, 10));
+      const lineStart = ta.value.slice(0, parseInt(card.dataset.start, 10)).split('\n').length;
+      const lineHeight = parseFloat(getComputedStyle(ta).lineHeight) || 24;
+      ta.scrollTop = Math.max(0, (lineStart - 3) * lineHeight);
+    });
+  });
+}
+
+document.getElementById('tpl-run').addEventListener('click', runTemplate);
+document.getElementById('tpl-example').addEventListener('click', () => {
+  document.getElementById('tpl-input').value =
+    '目标：📈 相关性分析\n数据：D:\\正式1\\2026\\2026年患者检查汇总.xlsx（深度 不限）\n比较：病种 ↔ 医保';
+  renderTemplateCards();
+});
+document.getElementById('tpl-input').addEventListener('input', renderTemplateCards);
+
+/** 模板模式主流程：解析 → 后台创建标签页 → 自动执行（不跳转） */
+async function runTemplate() {
+  const ta = document.getElementById('tpl-input');
+  const parsed = parseTemplateText(ta.value);
+  if (!parsed.goal) { statusText.textContent = '⚠️ ' + (parsed.error || '无法解析模板'); return; }
+  if (parsed.error) { statusText.textContent = '⚠️ ' + parsed.error; return; }
+  const tab = createTab(parsed.mode, { background: true });
+  if (!tab) { statusText.textContent = '⚠️ 创建后台标签失败'; return; }
+  statusText.textContent = '⚡ 正在后台生成「' + MODE_META[parsed.mode].name + '」标签页并执行...';
+  try {
+    await runBackgroundTemplateTab(tab, parsed);
+    statusText.textContent = '✅ 已在后台生成「' + MODE_META[parsed.mode].name + '」标签页并执行完成，切过去即可查看';
+  } catch (e) {
+    statusText.textContent = '❌ 后台执行失败: ' + e;
+  }
+}
+
+/** 后台执行：把解析结果写入新标签的存档，invoke 完成后结果留在该标签，切换时自动渲染 */
+async function runBackgroundTemplateTab(tab, parsed) {
+  const a = parsed.answers;
+  const depth = (a.searchDepth === null || a.searchDepth === undefined) ? null : a.searchDepth;
+  if (parsed.mode === 'analyze') {
+    const defDepth = (depth === null) ? 1 : depth;
+    const stateAnswers = {
+      goal: parsed.goal,
+      searchDir: a.searchDir || '',
+      searchFile: '',
+      searchDepth: String(defDepth),
+      filterField: a.filterField || '',
+      filterValue: a.filterValue || '',
+      categoryField: a.categoryField || '',
+      categoryFields: a.categoryFields || '',
+      sumFields: a.sumFields || '',
+      corrA: a.corrA || '',
+      corrB: a.corrB || '',
+      corrTarget: a.corrTarget || '',
+      trendField: a.trendField || '',
+      _results: { loading: true, error: null, data: null },
+    };
+    tab.state = { mode: 'analyze', analyze: { step: analyzeGuide.steps.length - 1, answers: stateAnswers } };
+    let config;
+    if (parsed.goal === 'category') {
+      config = {
+        root_dirs: [a.searchDir], search_depth: defDepth,
+        filter_field: a.filterField || '', filter_value: a.filterValue || '',
+        category_field: a.categoryField || '',
+        category_fields: (a.categoryFields || '').split(/[,，;；]/).map(s => s.trim()).filter(Boolean),
+        sum_fields: (a.sumFields || '').split(/[,，;；]/).map(s => s.trim()).filter(Boolean),
+      };
+    } else if (parsed.goal === 'corr') {
+      config = { root_dirs: [a.searchDir], search_depth: defDepth, col_a: a.corrA, col_b: a.corrB };
+    } else if (parsed.goal === 'corrTarget') {
+      config = { root_dirs: [a.searchDir], search_depth: defDepth, target_col: a.corrTarget, max_columns: 40 };
+    } else {
+      config = { root_dirs: [a.searchDir], search_depth: defDepth, value_field: a.trendField };
+    }
+    try {
+      let data;
+      if (parsed.goal === 'category') data = await invoke('analyze_category_stats', { config });
+      else if (parsed.goal === 'corr') data = await invoke('analyze_correlation', { config });
+      else if (parsed.goal === 'corrTarget') data = await invoke('analyze_correlation_target', { config });
+      else data = await invoke('analyze_trend', { config });
+      const result = { loading: false, error: null, data };
+      if (tab.id === activeTabId) {
+        analyzeGuide.answers._results = result;
+        analyzeGuide.step = analyzeGuide.steps.length - 1;
+        renderAnalyzeGuide();
+        updateAnalyzeNav();
+      } else {
+        tab.state.analyze.answers._results = result;
+      }
+    } catch (e) {
+      const result = { loading: false, error: String(e), data: null };
+      if (tab.id === activeTabId) {
+        analyzeGuide.answers._results = result;
+        analyzeGuide.step = analyzeGuide.steps.length - 1;
+        renderAnalyzeGuide();
+        updateAnalyzeNav();
+      } else {
+        tab.state.analyze.answers._results = result;
+      }
+    }
+    return;
+  }
+
+  if (parsed.mode === 'guide') {
+    const defDepth = (depth === null) ? 1 : depth;
+    tab.state = {
+      mode: 'guide',
+      guide: {
+        step: guide.steps.length - 1,
+        answers: {
+          mode: parsed.goal,
+          searchType: 'single',
+          keyword: a.keywords || '',
+          searchDir: a.searchDir || '',
+          searchFile: '',
+          searchSheets: '',
+          searchCols: '',
+          searchDepth: String(defDepth),
+          sumFields: a.sumFields || '',
+          distinctFields: '',
+          totalFields: '',
+          _results: { loading: true, error: null, data: null },
+        },
+      },
+    };
+    const config = {
+      keywords: (a.keywords || '').split(/[;；\r\n]+/).map(s => s.trim()).filter(Boolean),
+      root_dirs: [a.searchDir],
+      enable_associative: false,
+      associative_columns: '',
+      case_sensitive: false,
+      max_results: 5000,
+      use_index: true,
+      search_columns: '',
+      search_sheets: '',
+      search_depth: defDepth,
+      enable_count: parsed.goal === 'count',
+      enable_presence: parsed.goal === 'presence',
+      enable_aggregate: parsed.goal === 'aggregate',
+      sum_fields: a.sumFields || '',
+      distinct_fields: '',
+      total_fields: '',
+    };
+    try {
+      const data = await invoke('search_excel', { config });
+      const result = { loading: false, error: null, data };
+      if (tab.id === activeTabId) {
+        guide.answers._results = result;
+        guide.step = guide.steps.length - 1;
+        renderGuide();
+        updateGuideNav();
+      } else {
+        tab.state.guide.answers._results = result;
+      }
+    } catch (e) {
+      const result = { loading: false, error: String(e), data: null };
+      if (tab.id === activeTabId) {
+        guide.answers._results = result;
+        guide.step = guide.steps.length - 1;
+        renderGuide();
+        updateGuideNav();
+      } else {
+        tab.state.guide.answers._results = result;
+      }
+    }
+    return;
+  }
+
+  if (parsed.mode === 'recommend') {
+    const defDepth = (depth === null) ? 0 : depth;
+    tab.state = {
+      mode: 'recommend',
+      controls: [
+        { id: 'rec-dir', kind: 'value', value: a.searchDir || '' },
+        { id: 'rec-depth', kind: 'value', value: String(defDepth) },
+        { id: 'rec-target', kind: 'value', value: a.target || '' },
+      ],
+    };
+    try {
+      const d = await invoke('analyze_recommendations', {
+        config: { root_dirs: [a.searchDir], search_depth: defDepth, target_col: a.target, max_columns: 60 },
+      });
+      if (tab.id === activeTabId) {
+        renderRecommend(document.getElementById('rec-result'), d);
+      } else {
+        tab.state.pending = [{ render() { renderRecommend(document.getElementById('rec-result'), d); return ['rec-result']; } }];
+      }
+    } catch (e) {
+      const renderErr = () => { const box = document.getElementById('rec-result'); box.innerHTML = '<div style="color:#dc2626;">❌ ' + escapeHtml(String(e)) + '</div>'; return ['rec-result']; };
+      if (tab.id === activeTabId) renderErr();
+      else tab.state.pending = [{ render: renderErr }];
+    }
+    return;
+  }
+
+  // text 文本搜索
+  const defDepth = (depth === null) ? 3 : depth;
+  const keyword = (a.keywords || '').split(/[;；]/)[0] || '';
+  tab.state = {
+    mode: 'text',
+    controls: [
+      { id: 'input-keyword', kind: 'value', value: keyword },
+      { id: 'input-root', kind: 'value', value: a.searchDir || '' },
+    ],
+  };
+  try {
+    const results = await invoke('search_files', {
+      config: {
+        keyword, root_dir: a.searchDir, use_regex: false, case_sensitive: false,
+        file_extensions: '', max_file_size_mb: 10, max_results: 5000, max_depth: defDepth,
+      },
+    });
+    if (tab.id === activeTabId) {
+      renderResults(results, keyword, false);
+    } else {
+      tab.state.pending = [{ render() { renderResults(results, keyword, false); return ['results-list']; } }];
+    }
+  } catch (e) {
+    const renderErr = () => { const box = document.getElementById('results-list'); box.innerHTML = '<div style="color:#dc2626;">❌ ' + escapeHtml(String(e)) + '</div>'; return ['results-list']; };
+    if (tab.id === activeTabId) renderErr();
+    else tab.state.pending = [{ render: renderErr }];
+  }
 }
 
 // ============================================================
