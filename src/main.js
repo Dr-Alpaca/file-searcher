@@ -1571,7 +1571,7 @@ function renderCategoryStatsHtml(data) {
 function renderCorrPairHtml(d) {
   let html = '<div class="ana-note">' + escapeHtml(d.col_a) + ' ↔ ' + escapeHtml(d.col_b) + ' ｜ 两列都有数值的行：' + d.pair_count + '</div>';
   if (d.pearson_r == null) {
-    html += '<div style="color:#b45309;">' + escapeHtml(d.note) + '</div>';
+    html += '<div style="color:#b45309;white-space:pre-line;line-height:1.7;">' + escapeHtml(d.note) + '</div>';
   } else {
     html += '<table class="excel-table"><thead><tr><th>指标</th><th>值</th></tr></thead><tbody>';
     html += '<tr><td>Pearson 相关系数 r</td><td style="font-weight:bold;color:#0284c7;">' + d.pearson_r.toFixed(3) + '</td></tr>';

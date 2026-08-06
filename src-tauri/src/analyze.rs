@@ -528,6 +528,63 @@ fn load_two_columns(conn: &Connection, col_a: &str, col_b: &str) -> Result<(Vec<
     Ok((va, vb))
 }
 
+/// 单列数据画像：返回 (非空行数, 可解析为数字的行数)
+fn column_profile(conn: &Connection, col: &str) -> Result<(u64, u64), String> {
+    let mut stmt = conn
+        .prepare("SELECT col_value FROM cells WHERE col_name = ?1")
+        .map_err(|e| format!("读取字段「{}」数据失败: {}", col, e))?;
+    let mut rows = stmt
+        .query_map(params![col], |r| r.get::<_, String>(0))
+        .map_err(|e| format!("读取字段「{}」数据失败: {}", col, e))?;
+    let mut nonempty = 0u64;
+    let mut numeric = 0u64;
+    while let Some(v) = rows.next() {
+        let v = v.map_err(|e| format!("读取字段「{}」数据失败: {}", col, e))?;
+        if v.trim().is_empty() {
+            continue;
+        }
+        nonempty += 1;
+        if parse_money(&v).is_some() {
+            numeric += 1;
+        }
+    }
+    Ok((nonempty, numeric))
+}
+
+/// 相关性样本不足时的诊断：区分"列名可能不对 / 文本分类列 / 两列不同行"等具体原因
+fn diagnose_pair(conn: &Connection, col_a: &str, col_b: &str) -> Result<String, String> {
+    let (na, na_num) = column_profile(conn, col_a)?;
+    let (nb, nb_num) = column_profile(conn, col_b)?;
+    if na == 0 || nb == 0 {
+        let which = if na == 0 { col_a } else { col_b };
+        return Ok(format!(
+            "「{}」在索引里没有数据（「{}」有 {} 行、「{}」有 {} 行）。请确认列名是否正确，或先搜索一次该目录/文件以建立索引。",
+            which, col_a, na, col_b, nb
+        ));
+    }
+    if na_num < 2 && nb_num < 2 {
+        return Ok(format!(
+            "「{}」和「{}」都是文本/分类字段（如 病种=白内障、医保=居保），不是数值列，无法计算相关系数。\n相关性分析需要两个数值列（如 金额、年龄、次数）。要看分类字段之间的关系，请改用「分类统计」或「建议模式」。",
+            col_a, col_b
+        ));
+    }
+    if na_num < 2 || nb_num < 2 {
+        let (text_col, text_total, text_num, num_col, num_total) = if na_num < 2 {
+            (col_a, na, na_num, col_b, nb_num)
+        } else {
+            (col_b, nb, nb_num, col_a, na_num)
+        };
+        return Ok(format!(
+            "「{}」有 {} 行数据，但只有 {} 行能解析为数字，看起来是文本/分类字段；而「{}」有 {} 行能解析为数字。\n请改选两个数值列，或用「分类统计」分析分类字段。",
+            text_col, text_total, text_num, num_col, num_total
+        ));
+    }
+    Ok(format!(
+        "「{}」有 {} 行、「{}」有 {} 行可解析为数字，但同一行两列同时有数值的不足 2 行（可能两列分布在不同的文件/工作表），无法计算相关系数。",
+        col_a, na_num, col_b, nb_num
+    ))
+}
+
 fn describe_correlation(r: f64) -> String {
     let a = r.abs();
     let strength = if a >= 0.8 {
@@ -553,6 +610,7 @@ pub fn correlation(db_path: &str, cfg: &CorrelationConfig) -> Result<Correlation
     let (va, vb) = load_two_columns(&conn, &col_a, &col_b)?;
     let pair_count = va.len() as u64;
     if pair_count < 2 {
+        let note = diagnose_pair(&conn, &col_a, &col_b)?;
         return Ok(CorrelationResult {
             col_a: col_a.clone(),
             col_b: col_b.clone(),
@@ -561,7 +619,7 @@ pub fn correlation(db_path: &str, cfg: &CorrelationConfig) -> Result<Correlation
             r2: None,
             mean_a: 0.0,
             mean_b: 0.0,
-            note: "两列都有数值的行不足 2 行，无法计算相关系数".to_string(),
+            note,
         });
     }
     let r = pearson(&va, &vb);
@@ -1519,6 +1577,62 @@ mod tests {
         assert_eq!(res.pair_count, 4);
         let r = res.pearson_r.unwrap();
         assert!((r - 1.0).abs() < 1e-9);
+        let _ = std::fs::remove_file(&db);
+    }
+
+    /// 相关性样本不足时的诊断：两列都是文本/分类字段 → 明确提示"不是数值列"
+    #[test]
+    fn test_correlation_text_columns_diagnosis() {
+        let db = tmp_db("corr_text.db");
+        let _ = std::fs::remove_file(&db);
+        let rows = [
+            ("a.xlsx", "a.xlsx", "1月", 1, "病种", "白内障", 0),
+            ("a.xlsx", "a.xlsx", "1月", 1, "医保", "居保", 1),
+            ("a.xlsx", "a.xlsx", "1月", 2, "病种", "斜视", 0),
+            ("a.xlsx", "a.xlsx", "1月", 2, "医保", "职工", 1),
+            ("a.xlsx", "a.xlsx", "1月", 3, "病种", "眼底", 0),
+            ("a.xlsx", "a.xlsx", "1月", 3, "医保", "居保", 1),
+        ];
+        let conn = make_db(&db, &rows);
+        drop(conn);
+        let cfg = CorrelationConfig {
+            root_dirs: vec![".".into()],
+            search_depth: Some(0),
+            col_a: "病种".into(),
+            col_b: "医保".into(),
+        };
+        let res = correlation(&db, &cfg).unwrap();
+        assert_eq!(res.pair_count, 0);
+        assert!(res.note.contains("文本/分类字段"), "note = {}", res.note);
+        assert!(res.note.contains("分类统计"), "note = {}", res.note);
+        let _ = std::fs::remove_file(&db);
+    }
+
+    /// 相关性样本不足时的诊断：一列是文本、另一列是数值 → 指出哪列不是数值列
+    #[test]
+    fn test_correlation_mixed_column_diagnosis() {
+        let db = tmp_db("corr_mixed.db");
+        let _ = std::fs::remove_file(&db);
+        let rows = [
+            ("a.xlsx", "a.xlsx", "1月", 1, "病种", "白内障", 0),
+            ("a.xlsx", "a.xlsx", "1月", 1, "金额", "100", 1),
+            ("a.xlsx", "a.xlsx", "1月", 2, "病种", "斜视", 0),
+            ("a.xlsx", "a.xlsx", "1月", 2, "金额", "200", 1),
+            ("a.xlsx", "a.xlsx", "1月", 3, "病种", "眼底", 0),
+            ("a.xlsx", "a.xlsx", "1月", 3, "金额", "300", 1),
+        ];
+        let conn = make_db(&db, &rows);
+        drop(conn);
+        let cfg = CorrelationConfig {
+            root_dirs: vec![".".into()],
+            search_depth: Some(0),
+            col_a: "病种".into(),
+            col_b: "金额".into(),
+        };
+        let res = correlation(&db, &cfg).unwrap();
+        assert_eq!(res.pair_count, 0);
+        assert!(res.note.contains("病种"), "note = {}", res.note);
+        assert!(res.note.contains("能解析为数字"), "note = {}", res.note);
         let _ = std::fs::remove_file(&db);
     }
 
