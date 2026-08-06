@@ -1,6 +1,6 @@
 # File Searcher — 项目结构与功能文档
 
-> 最后更新：2026-08-06（v2.7+ 建议模式）
+> 最后更新：2026-08-06（v2.8+ 顶部栏 / 多标签页 / 深色主题）
 
 ## 项目概览
 
@@ -57,9 +57,13 @@ file-searcher/
 
 ## 前端 ([src/index.html](src/index.html))
 
-### 模式切换
+### 模式切换（侧边栏 + 多标签页）
 
-通过顶部标签切换，由 JS 控制显示/隐藏：
+界面为 **左侧导航栏 + 顶部栏 + 多标签页（浏览器风格）** 三层结构：
+
+- **左侧导航栏**（`#sidebar`）：选择要用的功能页（引导/高级/分析/助手/建议/文本）
+- **顶部栏**（`#topbar`）：全局工具——深色/浅色主题切换、清空全部索引、使用帮助
+- **多标签页**（`#tab-strip`）：点侧边栏自动开新标签；标签栏「＋」下拉新建；「×」关闭（至少保留一个）。每个功能页最多一个标签，切换不丢状态（`openTab / closeTab / focusTab / renderTabs`）
 
 1. **引导模式** — 分步骤引导完成搜索，条件分支自动跳转
    - 步骤顺序：您想做什么（模式）→ 搜索类型 → 关键字来源/输入 → 搜索范围 → 确认
@@ -96,6 +100,11 @@ file-searcher/
 
 | 函数 | 说明 |
 |---|---|
+| `openTab(mode)` | 打开一个标签（已开则聚焦） |
+| `closeTab(mode)` | 关闭标签（至少保留一个，关闭当前标签时激活相邻标签） |
+| `focusTab(mode)` | 聚焦标签并切换对应面板 |
+| `renderTabs()` | 重建标签栏 DOM |
+| `applyTheme(dark)` | 深色/浅色主题切换（localStorage 记住选择） |
 | `getExcelDirs()` | 从 DOM 中收集所有 Excel 搜索目录 |
 | `addExcelDirInput(value)` | 动态添加一行目录输入（含浏览+删除按钮） |
 | `startSearch()` | 调用 `invoke('search_files')` 执行文本搜索 |
@@ -222,6 +231,7 @@ category_insights + warnings），前端以"结论卡 + 建议清单 + 证据表
 - 测试记录与用例清单见 [测试记录.md](测试记录.md)
 - 后端：`cargo test --release`（analyze 模块含 12 个单元测试，全库 19 passed + 1 ignored）
 - 智能助手意图：`node tests/assistant-intents.test.cjs`（40 例）
+- 多标签页逻辑：`node tests/multi-tab.test.cjs`（16 例）
 
 ---
 

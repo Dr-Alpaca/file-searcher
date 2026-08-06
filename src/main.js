@@ -43,17 +43,11 @@ const inputTotalFields = document.getElementById('input-total-fields');
 const selSummaryMode = document.getElementById('sel-summary-mode');
 
 // --- 模式切换 ---
-const tabGuide = document.getElementById('tab-guide');
-const tabAdvanced = document.getElementById('tab-advanced');
-const tabText = document.getElementById('tab-text');
-const tabAnalyze = document.getElementById('tab-analyze');
 const guidePanel = document.getElementById('guide-panel');
 const panelExcel = document.getElementById('search-panel-excel');
 const panelText = document.getElementById('search-panel-text');
 const panelAnalyze = document.getElementById('analyze-panel');
-const tabAssistant = document.getElementById('tab-assistant');
 const panelAssistant = document.getElementById('assistant-panel');
-const tabRecommend = document.getElementById('tab-recommend');
 const panelRecommend = document.getElementById('recommend-panel');
 
 // --- 批量搜索 ---
@@ -163,39 +157,156 @@ function addExcelDirInput(value = '') {
 
 btnAddExcelDir.addEventListener('click', () => addExcelDirInput());
 
-// 清空所有索引（释放 AppData 磁盘空间）
-btnClearIndex.addEventListener('click', async () => {
+// 清空所有索引（释放 AppData 磁盘空间）——顶部栏与高级模式共用
+async function clearAllIndexes(triggerBtn) {
   if (!confirm('确定清空所有搜索索引吗？\n\n这会删除 AppData 中的全部索引库，下次搜索将重新构建。\n不影响你的 Excel 文件。')) return;
   try {
-    btnClearIndex.disabled = true;
+    if (triggerBtn) triggerBtn.disabled = true;
     statusText.textContent = '🗑 正在清空索引...';
     const result = await invoke('clear_all_indexes');
     statusText.textContent = '✅ ' + result;
   } catch (e) {
     statusText.textContent = `❌ 清空失败: ${e}`;
   } finally {
-    btnClearIndex.disabled = false;
+    if (triggerBtn) triggerBtn.disabled = false;
+  }
+}
+btnClearIndex.addEventListener('click', () => clearAllIndexes(btnClearIndex));
+
+// ============================================================
+// 第四部分：模式切换 + 多标签页（浏览器风格）
+// ============================================================
+
+// 左侧导航栏映射：面板 id -> 模式名
+const sidebarItems = document.querySelectorAll('.sidebar-item');
+const panelMap = {
+  'guide-panel': 'guide',
+  'search-panel-excel': 'advanced',
+  'analyze-panel': 'analyze',
+  'assistant-panel': 'assistant',
+  'recommend-panel': 'recommend',
+  'search-panel-text': 'text',
+};
+
+// 每个模式的元信息（标签栏 / 新建菜单展示用）
+const MODE_META = {
+  guide:     { name: '引导模式', icon: '🧭', panel: guidePanel },
+  advanced:  { name: '高级模式', icon: '📋', panel: panelExcel },
+  analyze:   { name: '分析模式', icon: '📊', panel: panelAnalyze },
+  assistant: { name: '智能助手', icon: '🤖', panel: panelAssistant },
+  recommend: { name: '建议模式', icon: '💡', panel: panelRecommend },
+  text:      { name: '文本搜索', icon: '📄', panel: panelText },
+};
+
+// ---- 多标签页状态：openTabs 记录打开顺序，activeTabId 是当前激活的标签 ----
+const tabListEl = document.getElementById('tab-list');
+const tabAddEl = document.getElementById('tab-add');
+const tabMenuEl = document.getElementById('tab-menu');
+const openTabs = [];      // 已打开的标签（按打开顺序）
+let activeTabId = null;   // 当前激活的标签
+
+/** 渲染标签栏（重建所有标签按钮） */
+function renderTabs() {
+  tabListEl.innerHTML = '';
+  for (const mode of openTabs) {
+    const meta = MODE_META[mode];
+    const btn = document.createElement('button');
+    btn.className = 'tab-item' + (mode === activeTabId ? ' active' : '');
+    btn.dataset.mode = mode;
+    btn.title = meta.name;
+    btn.innerHTML =
+      '<span class="tab-icon">' + meta.icon + '</span>' +
+      '<span class="tab-label">' + meta.name + '</span>' +
+      (openTabs.length > 1 ? '<span class="tab-close" title="关闭标签页">×</span>' : '');
+    btn.addEventListener('click', (e) => {
+      if (e.target.classList.contains('tab-close')) {
+        closeTab(mode);  // 点 × 关闭标签
+      } else {
+        focusTab(mode);  // 点标签本身切换
+      }
+    });
+    tabListEl.appendChild(btn);
+  }
+}
+
+/** 打开一个标签（已打开则直接聚焦；每个功能页最多一个标签，天然保留各自状态） */
+function openTab(mode) {
+  if (!MODE_META[mode]) return;
+  if (!openTabs.includes(mode)) openTabs.push(mode);
+  focusTab(mode);
+}
+
+/** 关闭一个标签；至少保留一个标签页（与浏览器一致，防止空白页面） */
+function closeTab(mode) {
+  if (openTabs.length <= 1) return;
+  const idx = openTabs.indexOf(mode);
+  if (idx < 0) return;
+  openTabs.splice(idx, 1);
+  if (activeTabId === mode) {
+    // 关闭的是当前标签：激活相邻标签（优先右侧，没有则左侧）
+    focusTab(openTabs[Math.min(idx, openTabs.length - 1)]);
+  } else {
+    renderTabs();
+  }
+}
+
+/** 聚焦某个标签：更新标签栏激活态 + 切换对应面板 */
+function focusTab(mode) {
+  if (!MODE_META[mode]) return;
+  activeTabId = mode;
+  renderTabs();
+  switchMode(mode);
+}
+
+/** 渲染"新建标签"下拉菜单（只列出尚未打开的功能页） */
+function renderTabMenu() {
+  tabMenuEl.innerHTML = '';
+  const unopened = Object.keys(MODE_META).filter(m => !openTabs.includes(m));
+  if (!unopened.length) {
+    tabMenuEl.innerHTML = '<div class="tab-menu-hint">所有功能页都已打开 ✅</div>';
+    return;
+  }
+  for (const mode of unopened) {
+    const meta = MODE_META[mode];
+    const item = document.createElement('button');
+    item.className = 'tab-menu-item';
+    item.innerHTML = meta.icon + ' ' + meta.name;
+    item.addEventListener('click', () => {
+      tabMenuEl.style.display = 'none';
+      openTab(mode);
+    });
+    tabMenuEl.appendChild(item);
+  }
+}
+
+tabAddEl.addEventListener('click', (e) => {
+  e.stopPropagation();
+  renderTabMenu();
+  tabMenuEl.style.display = (tabMenuEl.style.display === 'none') ? 'block' : 'none';
+});
+document.addEventListener('click', (e) => {
+  if (e.target !== tabAddEl && !tabMenuEl.contains(e.target)) {
+    tabMenuEl.style.display = 'none';
   }
 });
 
-// ============================================================
-// 第四部分：模式切换
-// ============================================================
-
-// 统一模式切换（引导 / 高级 / 分析 / 智能助手 / 文本）
+// 统一模式切换：只负责"显示哪个面板 + 侧边栏高亮"，标签管理交给 openTab/closeTab/focusTab
 function switchMode(mode) {
-  const tabs = { guide: tabGuide, advanced: tabAdvanced, analyze: tabAnalyze, assistant: tabAssistant, recommend: tabRecommend, text: tabText };
+  // 更新侧边栏激活态
+  sidebarItems.forEach(item => {
+    const m = panelMap[item.dataset.target];
+    item.classList.toggle('active', m === mode);
+  });
+  // 切换面板显隐
   const panels = { guide: guidePanel, advanced: panelExcel, analyze: panelAnalyze, assistant: panelAssistant, recommend: panelRecommend, text: panelText };
   currentMode = mode;
-  for (const k of Object.keys(tabs)) tabs[k].classList.toggle('active', k === mode);
   for (const k of Object.keys(panels)) panels[k].style.display = (k === mode) ? 'block' : 'none';
   document.getElementById('results-panel').dataset.mode = (mode === 'text') ? 'text' : 'excel';
   statusStats.textContent = '';
   if (mode === 'guide') {
     statusText.textContent = '引导模式 - 按步骤完成搜索';
-    // 若已有搜索结果，停在结果步骤（结果不消失）
-    if (guide.answers._results && guide.answers._results.data) {
-      guide.step = guide.steps.length - 1; // results 步骤
+    if (typeof guide !== 'undefined' && guide.answers._results && guide.answers._results.data) {
+      guide.step = guide.steps.length - 1;
     }
     renderGuide();
     updateGuideNav();
@@ -212,12 +323,39 @@ function switchMode(mode) {
   }
 }
 
-tabGuide.addEventListener('click', () => switchMode('guide'));
-tabAdvanced.addEventListener('click', () => switchMode('advanced'));
-tabAnalyze.addEventListener('click', () => switchMode('analyze'));
-tabAssistant.addEventListener('click', () => switchMode('assistant'));
-tabRecommend.addEventListener('click', () => switchMode('recommend'));
-tabText.addEventListener('click', () => switchMode('text'));
+// 侧边栏点击：优先聚焦已打开的标签，否则新开一个标签
+sidebarItems.forEach(item => {
+  item.addEventListener('click', () => {
+    const mode = panelMap[item.dataset.target];
+    if (mode) openTab(mode);
+  });
+});
+
+// ============================================================
+// 顶部栏：全局工具（深色模式 / 清空索引 / 使用帮助）
+// ============================================================
+
+const btnThemeToggle = document.getElementById('btn-theme-toggle');
+const btnClearIndexGlobal = document.getElementById('btn-clear-index-global');
+const btnOpenHelp = document.getElementById('btn-open-help');
+
+// 深色 / 浅色主题切换（记住用户选择）
+function applyTheme(dark) {
+  document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+  btnThemeToggle.textContent = dark ? '☀️ 浅色模式' : '🌙 深色模式';
+  try { localStorage.setItem('fs-theme', dark ? 'dark' : 'light'); } catch (e) { /* 存储失败不影响使用 */ }
+}
+let savedTheme = 'light';
+try { savedTheme = localStorage.getItem('fs-theme') || 'light'; } catch (e) { /* 读取失败用浅色 */ }
+applyTheme(savedTheme === 'dark');
+btnThemeToggle.addEventListener('click', () => {
+  applyTheme(document.documentElement.getAttribute('data-theme') !== 'dark');
+});
+
+btnClearIndexGlobal.addEventListener('click', () => clearAllIndexes(btnClearIndexGlobal));
+
+// 使用帮助：打开智能助手（里面有示例与操作引导）
+btnOpenHelp.addEventListener('click', () => openTab('assistant'));
 
 // ============================================================
 // 智能助手（医院财务）：意图识别 + 操作建议 + 自动执行
@@ -307,8 +445,7 @@ function setFieldValue(id, value) {
 function applyAssistantStep(step) {
   const a = step.action || {};
   if (a.tab) {
-    const btn = { guide: tabGuide, advanced: tabAdvanced, analyze: tabAnalyze, assistant: tabAssistant, recommend: tabRecommend, text: tabText }[a.tab];
-    if (btn) btn.click();
+    openTab(a.tab);
   }
   (a.fills || []).forEach(([id, v]) => setFieldValue(id, v));
   if (a.focus) {
@@ -625,7 +762,7 @@ function renderAssistantResult(q, res) {
       + '<button class="btn btn-small" data-tab="advanced">📋 高级模式</button> '
       + '<button class="btn btn-small" data-tab="analyze">📊 分析模式</button></div>';
     box.innerHTML = html;
-    box.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => switchMode(b.dataset.tab)));
+    box.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => openTab(b.dataset.tab)));
     return;
   }
   const r = res.rule;
@@ -2351,3 +2488,6 @@ document.getElementById('guide-next').addEventListener('click', () => guide.next
 document.getElementById('guide-reset').addEventListener('click', () => {
   if (confirm('确定要清空所有已填条件，重新开始吗？')) guide.reset();
 });
+
+// 启动时默认打开「引导模式」标签
+openTab('guide');

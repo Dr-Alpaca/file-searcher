@@ -14,22 +14,63 @@
   </div>
   <div id="app">
 
-    <!-- ============== 顶部工具栏 ============== -->
-    <header id="toolbar">
-      <div class="toolbar-actions">
-        <!-- 模式切换标签 -->
-        <div class="mode-tabs">
-          <button id="tab-guide" class="mode-tab active">🧭 引导模式</button>
-          <button id="tab-advanced" class="mode-tab">📋 高级模式</button>
-          <button id="tab-analyze" class="mode-tab">📊 分析模式</button>
-          <button id="tab-assistant" class="mode-tab">🤖 智能助手</button>
-          <button id="tab-recommend" class="mode-tab">💡 建议模式</button>
-          <button id="tab-text" class="mode-tab">📄 文本搜索</button>
-        </div>
-      </div>
-    </header>
+    <!-- ============== 左侧导航栏 ============== -->
+    <aside id="sidebar">
+      <div class="sidebar-logo">⚡</div>
+      <nav class="sidebar-nav">
+        <button class="sidebar-item active" data-target="guide-panel" title="引导模式">
+          <span class="sidebar-icon">🧭</span>
+          <span class="sidebar-label">引导模式</span>
+        </button>
+        <button class="sidebar-item" data-target="search-panel-excel" title="高级模式">
+          <span class="sidebar-icon">📋</span>
+          <span class="sidebar-label">高级模式</span>
+        </button>
+        <button class="sidebar-item" data-target="analyze-panel" title="分析模式">
+          <span class="sidebar-icon">📊</span>
+          <span class="sidebar-label">分析模式</span>
+        </button>
+        <button class="sidebar-item" data-target="assistant-panel" title="智能助手">
+          <span class="sidebar-icon">🤖</span>
+          <span class="sidebar-label">智能助手</span>
+        </button>
+        <button class="sidebar-item" data-target="recommend-panel" title="建议模式">
+          <span class="sidebar-icon">💡</span>
+          <span class="sidebar-label">建议模式</span>
+        </button>
+        <div class="sidebar-divider"></div>
+        <button class="sidebar-item" data-target="search-panel-text" title="文本搜索">
+          <span class="sidebar-icon">📄</span>
+          <span class="sidebar-label">文本搜索</span>
+        </button>
+      </nav>
+      <div class="sidebar-footer" id="sidebar-version">v2.8</div>
+    </aside>
 
-    <!-- ============== 引导式提问界面（默认显示） ============== -->
+    <!-- ============== 右侧主内容区 ============== -->
+    <div id="main">
+
+      <!-- 顶部栏：全局操作（与左侧导航互补：左侧管"切到哪个功能"，顶部管"全局工具"） -->
+      <header id="topbar">
+        <div class="topbar-brand">
+          <span class="topbar-logo">⚡</span>
+          <span class="topbar-title">Flash Searcher</span>
+          <span class="topbar-version" id="app-version">v2.8</span>
+        </div>
+        <div class="topbar-actions">
+          <button id="btn-theme-toggle" class="topbar-btn" title="切换深色 / 浅色主题">🌙 深色模式</button>
+          <button id="btn-clear-index-global" class="topbar-btn" title="清空 AppData 中的全部搜索索引，释放磁盘空间">🗑 清空索引</button>
+          <button id="btn-open-help" class="topbar-btn" title="不知道怎么操作？打开智能助手">❓ 使用帮助</button>
+        </div>
+      </header>
+
+      <!-- 多标签页栏（浏览器风格）：每个功能页最多开一个标签，可同时打开多个并保留各自状态 -->
+      <div id="tab-strip">
+        <div id="tab-list"></div>
+        <button id="tab-add" class="tab-add" title="新建标签页">＋</button>
+        <div id="tab-menu" class="tab-menu" style="display:none;"></div>
+      </div>
+
     <section id="guide-panel" class="search-panel">
       <div id="guide-progress" style="display:flex;gap:8px;margin-bottom:16px;padding:0 8px;"></div>
       <div id="guide-content" style="min-height:200px;padding:8px;"></div>
@@ -390,9 +431,11 @@
 
     <!-- ============== 底部信息栏 ============== -->
     <footer id="footer">
-      <span id="footer-info">Flash Searcher v2.2 | Rust + Tauri | ⚡ 超快 Excel 检索</span>
+      <span id="footer-info">Flash Searcher v2.8 | Rust + Tauri | ⚡ 超快 Excel 检索</span>
     </footer>
-  </div>
+    </div> <!-- /#main -->
+
+  </div> <!-- /#app -->
 
   <script type="module" src="main.js"></script>
   <script>
