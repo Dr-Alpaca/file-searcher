@@ -406,6 +406,17 @@ body {
   background: var(--accent-light);
   color: var(--accent);
 }
+/* 菜单里"已开×2"徽标：提示该模式已有标签，点击可再开一个 */
+.tab-menu-open {
+  margin-left: auto;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--accent);
+  background: var(--accent-light);
+  border-radius: 8px;
+  padding: 3px 7px;
+  white-space: nowrap;
+}
 .tab-menu-hint {
   padding: 8px 10px;
   font-size: 12px;

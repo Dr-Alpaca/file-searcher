@@ -1,8 +1,10 @@
 // ============================================================
-// 多标签页逻辑测试（浏览器风格标签栏）
+// 多标签页逻辑测试（v2.9 多实例版）
 // 运行方式：node tests/multi-tab.test.cjs
 // 说明：从 src/main.js 抽取"多标签页 + 模式切换"代码段，
-//       用最小 DOM 桩在 Node 里执行，验证 开/关/聚焦/菜单 行为。
+//       用最小 DOM 桩在 Node 里执行，验证：
+//       开/关/聚焦/新建菜单 + 同模式多开（引导模式 x2）
+//       + 标签状态存档/恢复 + 后台结果归属（stashBackgroundResult）
 // ============================================================
 const fs = require('fs');
 const path = require('path');
@@ -50,6 +52,7 @@ const documentStub = {
   querySelectorAll() { return []; },
   addEventListener() {},
   createElement() { return makeEl('created'); },
+  createDocumentFragment() { return { children: [], appendChild(c) { this.children.push(c); } }; },
   documentElement: { setAttribute() {}, getAttribute() { return 'light'; } },
 };
 const localStorageStub = { getItem() { return null; }, setItem() {} };
@@ -58,18 +61,20 @@ const document = documentStub;
 const localStorage = localStorageStub;
 const statusText = makeEl('status-text');
 const statusStats = makeEl('status-stats');
-let currentMode = 'excel';
+let currentMode = 'guide';
 const guidePanel = makeEl('guide-panel');
 const panelExcel = makeEl('search-panel-excel');
 const panelText = makeEl('search-panel-text');
 const panelAnalyze = makeEl('analyze-panel');
 const panelAssistant = makeEl('assistant-panel');
 const panelRecommend = makeEl('recommend-panel');
+// 引导模式全局状态桩（主程序里定义于更后面，这里按测试需要补一个）
+const guide = { step: 0, answers: {}, steps: [] };
 function renderGuide() {}
 function updateGuideNav() {}
 
 // 把多标签内部状态显式导出（eval 里的 const/let 不会泄漏到外部作用域）
-const evalCode = src.slice(start, end) + '\n;globalThis.__multiTabTest = { get openTabs() { return openTabs; }, get activeTabId() { return activeTabId; }, get tabListEl() { return tabListEl; }, get tabMenuEl() { return tabMenuEl; }, openTab, closeTab, focusTab, renderTabMenu };';
+const evalCode = src.slice(start, end) + '\n;globalThis.__multiTabTest = { get tabs() { return tabs; }, get activeTabId() { return activeTabId; }, get tabListEl() { return tabListEl; }, get tabMenuEl() { return tabMenuEl; }, openTab, createTab, closeTab, focusTab, renderTabMenu, renderTabs, captureTabState, restoreTabState, stashBackgroundResult };';
 eval(evalCode);
 
 const T = globalThis.__multiTabTest;
@@ -87,46 +92,97 @@ function check(name, actual, expected) {
   else { failed++; failures.push(name); console.log('  ❌ ' + name + ' => 期望 ' + JSON.stringify(expected) + '，实际 ' + JSON.stringify(actual)); }
 }
 
-console.log('== 多标签页逻辑测试 ==');
+console.log('== 多标签页逻辑测试（多实例版） ==');
 
-// 1. 初始打开引导模式
+// ---- 1. 打开第一个引导标签 ----
 T.openTab('guide');
-check('初始：openTabs=[guide]', T.openTabs, ['guide']);
-check('初始：activeTabId=guide', T.activeTabId, 'guide');
+check('初始：1 个标签', T.tabs.length, 1);
+check('初始：标签是引导模式', T.tabs[0].mode, 'guide');
+check('初始：activeTabId 指向它', T.activeTabId, T.tabs[0].id);
 check('初始：标签栏渲染 1 个', T.tabListEl.children.length, 1);
 
-// 2. 新开高级模式
-T.openTab('advanced');
-check('打开后：openTabs=[guide,advanced]', T.openTabs, ['guide', 'advanced']);
-check('打开后：activeTabId=advanced', T.activeTabId, 'advanced');
-check('打开后：标签栏渲染 2 个', T.tabListEl.children.length, 2);
+// ---- 2. 同模式多开：再新建一个引导标签 ----
+T.createTab('guide');
+check('新建引导：2 个标签', T.tabs.length, 2);
+check('新建引导：两个都是引导模式', T.tabs.map(t => t.mode), ['guide', 'guide']);
+check('新建引导：激活新标签', T.activeTabId, T.tabs[1].id);
+check('标题带序号（第 2 个含 "(2)"）', T.tabListEl.children.map(c => c.innerHTML.includes('(2)')), [false, true]);
 
-// 3. 重复打开已开的标签 → 只聚焦不新增
+// ---- 3. openTab 对已开模式只聚焦不新建 ----
 T.openTab('guide');
-check('重复打开：仍是 2 个标签', T.openTabs.length, 2);
-check('重复打开：activeTabId=guide', T.activeTabId, 'guide');
+check('openTab 已开：仍 2 个标签', T.tabs.length, 2);
+check('openTab 已开：聚焦第一个', T.activeTabId, T.tabs[0].id);
 
-// 4. 关闭当前激活标签 → 激活相邻标签（左侧 guide）
-T.closeTab('guide');
-check('关闭后：openTabs=[advanced]', T.openTabs, ['advanced']);
-check('关闭后：activeTabId=advanced', T.activeTabId, 'advanced');
+// ---- 4. 新建高级模式 ----
+T.createTab('advanced');
+check('新建高级：3 个标签', T.tabs.length, 3);
+check('新建高级：激活高级', T.tabs.find(t => t.id === T.activeTabId).mode, 'advanced');
 
-// 5. 只剩一个标签时关闭 → 无效（至少保留一个）
-T.closeTab('advanced');
-check('最后一个标签不可关闭', T.openTabs, ['advanced']);
+// ---- 5. 关闭当前激活标签 → 焦点转移 ----
+const closedId = T.activeTabId;
+T.closeTab(closedId);
+check('关闭激活：剩 2 个', T.tabs.length, 2);
+check('关闭激活：焦点在相邻标签', T.tabs.some(t => t.id === T.activeTabId), true);
+check('关闭激活：已移除', T.tabs.some(t => t.id === closedId), false);
 
-// 6. 打开全部 6 个页面（此时 advanced 已开，补开其余 5 个）
-for (const m of ['analyze', 'assistant', 'recommend', 'text', 'guide']) T.openTab(m);
-check('全开：共 6 个标签', T.openTabs.length, 6);
+// ---- 6. 关闭非激活标签 → 焦点不变 ----
+const nonActiveId = T.tabs.find(t => t.id !== T.activeTabId).id;
+const activeBefore = T.activeTabId;
+T.closeTab(nonActiveId);
+check('关闭非激活：焦点不变', T.activeTabId, activeBefore);
+check('关闭非激活：剩 1 个', T.tabs.length, 1);
+
+// ---- 7. 最后一个标签不可关闭 ----
+T.closeTab(T.activeTabId);
+check('最后一个不可关闭：仍 1 个', T.tabs.length, 1);
+
+// ---- 8. 新建标签菜单：同模式多开显示"已开×N" ----
+T.createTab('guide');   // guide x2
 T.renderTabMenu();
-check('全开：菜单提示已全部打开', T.tabMenuEl.innerHTML.includes('都已打开'), true);
+check('菜单：引导模式显示已开×2', T.tabMenuEl.children.some(c => c.innerHTML.includes('已开×2')), true);
+check('菜单：未开的文本搜索无徽标', T.tabMenuEl.children.some(c => c.innerHTML.includes('文本搜索') && !c.innerHTML.includes('已开')), true);
 
-// 7. 关闭非激活标签（text，当前激活 guide）
-T.closeTab('text');
-check('关非激活：activeTabId 不变', T.activeTabId, 'guide');
-check('关非激活：openTabs 少一个', T.openTabs.length, 5);
-T.renderTabMenu();
-check('菜单列出未开：文本搜索', T.tabMenuEl.children.some(c => c.innerHTML.includes('文本搜索')), true);
+// ---- 9. 引导标签状态存档 / 恢复 ----
+T.focusTab(T.tabs[0].id);
+guide.step = 3;
+guide.answers = { searchType: 'single', keyword: '张三' };
+T.createTab('text');   // 切走：触发对当前引导标签的存档
+check('切走时已存档 step', T.tabs[0].state && T.tabs[0].state.guide.step, 3);
+check('切走时已存档 answers', T.tabs[0].state && T.tabs[0].state.guide.answers.keyword, '张三');
+T.focusTab(T.tabs[0].id);
+check('切回后恢复 step', guide.step, 3);
+check('切回后恢复 answers', guide.answers.keyword, '张三');
+
+// ---- 10. 后台结果归属：发起标签不在前台 → 寄放 state.pending，切回时重放 ----
+T.createTab('text');          // 第二个文本标签（前台）
+const ownerTab = T.tabs.find(t => t.mode === 'text');   // 第一个文本标签（后台发起者）
+const frontTab = T.tabs[T.tabs.length - 1];             // 当前前台
+const box = document.getElementById('results-list');
+box.dataset.opOwner = String(ownerTab.id);
+let replayed = false;
+const stashed = T.stashBackgroundResult(box, () => { replayed = true; }, ['results-list']);
+check('后台完成：返回 true', stashed, true);
+check('后台完成：未立即渲染', replayed, false);
+check('结果寄存在发起标签 pending', Array.isArray(ownerTab.state.pending) && ownerTab.state.pending.length, 1);
+T.focusTab(ownerTab.id);
+check('切回后自动重放渲染', replayed, true);
+check('重放后 pending 清空', ownerTab.state.pending === null, true);
+
+// ---- 11. 发起标签已关闭 → 结果丢弃，不渲染当前前台 ----
+const ghostBox = document.getElementById('results-list');
+ghostBox.dataset.opOwner = 'ghost-tab';
+let ghostRendered = false;
+const ghostRender = () => { ghostRendered = true; };
+const stashed2 = T.stashBackgroundResult(ghostBox, ghostRender, ['results-list']);
+check('幽灵标签：返回 true（丢弃）', stashed2, true);
+check('幽灵标签：不渲染', ghostRendered, false);
+
+// ---- 12. 前台完成：返回 false → 调用方自行渲染（模拟真实调用方逻辑） ----
+ghostBox.dataset.opOwner = String(T.activeTabId);
+const stashed3 = T.stashBackgroundResult(ghostBox, ghostRender, ['results-list']);
+check('前台完成：返回 false', stashed3, false);
+if (!stashed3) ghostRender();   // 真实代码里：stash 返回 false 就继续正常渲染
+check('前台完成：立即渲染', ghostRendered, true);
 
 console.log('');
 console.log('结果：' + passed + ' 通过，' + failed + ' 失败');

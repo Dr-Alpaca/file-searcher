@@ -140,6 +140,34 @@ await invoke('plugin:dialog|open', { options: { directory: true } });
 await invoke('plugin:dialog|save', { options: { ... } });
 ```
 
+### 多标签多实例（v2.9 新增）
+
+**目标**：同一模式可以开多个标签（例如同时开两个「引导搜索」），每个标签独立保存表单与结果，互不污染。
+
+**实现方式（前端，最简单方案）**：
+
+- 面板 DOM 是单实例的；每个标签 = `{ id, mode, state }`
+- 切换标签时：`captureTabState(prev)` 把当前标签的**表单控件值 + 结果盒子节点**整体存档（结果用 `DocumentFragment` 搬走，保留事件绑定），再 `restoreTabState(next)` 读档目标标签
+- 引导模式状态 = `guide.step + guide.answers`，直接深拷贝存档
+- 同模式多开时标签标题加序号：`引导模式` / `引导模式 (2)`
+- 侧边栏 / 助手「自动执行」仍走 `openTab()`（已开同模式就聚焦，保持原行为）；标签栏「＋」菜单走 `createTab()`（总是新建，可同模式多开）
+
+**异步结果归属（关键）**：
+
+- 发起操作时给结果盒子盖 `dataset.opOwner = 当前标签 id`
+- 完成时调用 `stashBackgroundResult(box, renderFn, writtenIds)`：
+  - 发起标签还在前台 → 返回 `false`，调用方正常渲染
+  - 发起标签已切走 → 把 `renderFn` 寄放到该标签的 `state.pending`（数组，支持多条排队，如 对比结果+列名建议），返回 `true`；切回该标签时由 `restoreTabState` 自动重放
+  - 发起标签已关闭 → 丢弃结果，不污染当前前台
+- 引导模式用独立归属逻辑（`guide._ownerTab` + `applyResult`），结果直接写进发起标签的 `state.guide`，切回时恢复
+- 已接入归属机制的异步操作：文本搜索、Excel 搜索、批量搜索、分类统计、双目录对比（含列名对应建议）、相关性（两列/目标列）、建议模式
+
+**并发安全（Rust 后端）**：
+
+- SQLite 已启用 WAL + `busy_timeout(5s)`，读（查索引）与写（建/增量索引）并发安全
+- 唯一真实风险：两个标签同时触发**同一索引库的首次构建**时，第二个写入会在超时后失败
+- 处理：`lib.rs` 新增进程级 `INDEX_MUTEX`，`locked_build_index` / `locked_update_index` 把所有「建索引/更新索引」串行化（最小范围加锁，读取不阻塞）
+
 ---
 
 ## 分析模式（医院财务）([src-tauri/src/analyze.rs](src-tauri/src/analyze.rs))

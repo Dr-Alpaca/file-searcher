@@ -126,12 +126,14 @@ function getExcelDirs() {
   return dirs;
 }
 
-/** 添加一个目录输入行 */
+/** 添加一个目录输入行（输入框带自增 id，便于多标签存档恢复） */
+let dirInputSeq = 0;
 function addExcelDirInput(value = '') {
   const row = document.createElement('div');
   row.className = 'dir-input';
+  const inputId = 'excel-dir-input-' + (++dirInputSeq);
   row.innerHTML = `
-    <input type="text" placeholder="选择或输入目录路径..." value="${escapeHtml(value)}" />
+    <input type="text" id="${inputId}" placeholder="选择或输入目录路径..." value="${escapeHtml(value)}" />
     <button class="btn btn-small dir-browse-btn">📁 浏览</button>
     <button class="dir-remove-btn">✕</button>
   `;
@@ -198,82 +200,112 @@ const MODE_META = {
   text:      { name: '文本搜索', icon: '📄', panel: panelText },
 };
 
-// ---- 多标签页状态：openTabs 记录打开顺序，activeTabId 是当前激活的标签 ----
+// ---- 多标签页状态：tabs 记录所有标签，每个标签 = { id, mode, state } ----
+// 支持"同一个模式开多个标签"（如两个引导搜索）：面板 DOM 是单实例，
+// 切换标签时把当前标签的表单/结果"存档"进 state，再"读档"目标标签。
 const tabListEl = document.getElementById('tab-list');
 const tabAddEl = document.getElementById('tab-add');
 const tabMenuEl = document.getElementById('tab-menu');
-const openTabs = [];      // 已打开的标签（按打开顺序）
-let activeTabId = null;   // 当前激活的标签
+const tabs = [];          // [{ id, mode, state }]，state 为 null 表示全新标签
+let nextTabId = 1;
+let activeTabId = null;   // 当前激活的标签 id
 
-/** 渲染标签栏（重建所有标签按钮） */
+// 每个模式的结果容器：切换标签时把这些盒子的内容整体"搬走/搬回"（保留事件绑定）
+const MODE_RESULT_BOXES = {
+  advanced:  ['excel-results-list'],
+  text:      ['results-list'],
+  analyze:   ['ana-category-result', 'ana-compare-result', 'ana-map-result', 'ana-correlation-result'],
+  assistant: ['assistant-result'],
+  recommend: ['rec-result'],
+};
+
+/** 渲染标签栏（同模式多标签时标题加序号：引导模式 / 引导模式 (2)） */
 function renderTabs() {
   tabListEl.innerHTML = '';
-  for (const mode of openTabs) {
-    const meta = MODE_META[mode];
+  const modeCount = {};
+  for (const t of tabs) modeCount[t.mode] = (modeCount[t.mode] || 0) + 1;
+  const modeSeen = {};
+  for (const tab of tabs) {
+    const meta = MODE_META[tab.mode];
+    modeSeen[tab.mode] = (modeSeen[tab.mode] || 0) + 1;
+    const label = meta.name + (modeCount[tab.mode] > 1 ? ' (' + modeSeen[tab.mode] + ')' : '');
     const btn = document.createElement('button');
-    btn.className = 'tab-item' + (mode === activeTabId ? ' active' : '');
-    btn.dataset.mode = mode;
+    btn.className = 'tab-item' + (tab.id === activeTabId ? ' active' : '');
+    btn.dataset.tabId = tab.id;
     btn.title = meta.name;
     btn.innerHTML =
       '<span class="tab-icon">' + meta.icon + '</span>' +
-      '<span class="tab-label">' + meta.name + '</span>' +
-      (openTabs.length > 1 ? '<span class="tab-close" title="关闭标签页">×</span>' : '');
+      '<span class="tab-label">' + label + '</span>' +
+      (tabs.length > 1 ? '<span class="tab-close" title="关闭标签页">×</span>' : '');
     btn.addEventListener('click', (e) => {
       if (e.target.classList.contains('tab-close')) {
-        closeTab(mode);  // 点 × 关闭标签
+        closeTab(tab.id);   // 点 × 关闭标签
       } else {
-        focusTab(mode);  // 点标签本身切换
+        focusTab(tab.id);   // 点标签本身切换
       }
     });
     tabListEl.appendChild(btn);
   }
 }
 
-/** 打开一个标签（已打开则直接聚焦；每个功能页最多一个标签，天然保留各自状态） */
+/** 打开一个标签：该模式已有标签就聚焦它，否则新建（侧边栏/助手用） */
 function openTab(mode) {
   if (!MODE_META[mode]) return;
-  if (!openTabs.includes(mode)) openTabs.push(mode);
-  focusTab(mode);
+  const existing = tabs.find(t => t.mode === mode);
+  if (existing) { focusTab(existing.id); return; }
+  createTab(mode);
+}
+
+/** 新建标签（允许与已开标签同模式——比如同时开两个引导搜索） */
+function createTab(mode) {
+  if (!MODE_META[mode]) return;
+  const id = nextTabId++;
+  tabs.push({ id, mode, state: null });
+  focusTab(id);
 }
 
 /** 关闭一个标签；至少保留一个标签页（与浏览器一致，防止空白页面） */
-function closeTab(mode) {
-  if (openTabs.length <= 1) return;
-  const idx = openTabs.indexOf(mode);
+function closeTab(tabId) {
+  if (tabs.length <= 1) return;
+  const idx = tabs.findIndex(t => t.id === tabId);
   if (idx < 0) return;
-  openTabs.splice(idx, 1);
-  if (activeTabId === mode) {
+  tabs.splice(idx, 1);
+  if (activeTabId === tabId) {
     // 关闭的是当前标签：激活相邻标签（优先右侧，没有则左侧）
-    focusTab(openTabs[Math.min(idx, openTabs.length - 1)]);
+    focusTab(tabs[Math.min(idx, tabs.length - 1)].id);
   } else {
     renderTabs();
   }
 }
 
-/** 聚焦某个标签：更新标签栏激活态 + 切换对应面板 */
-function focusTab(mode) {
-  if (!MODE_META[mode]) return;
-  activeTabId = mode;
+/** 聚焦某个标签：先存档当前标签，再读档目标标签 */
+function focusTab(tabId) {
+  const tab = tabs.find(t => t.id === tabId);
+  if (!tab || tab.id === activeTabId) return;
+  const prev = tabs.find(t => t.id === activeTabId);
+  if (prev) {
+    captureTabState(prev);                    // 1. 存档当前标签（表单/结果/进度）
+    if (prev.mode !== tab.mode) switchMode(tab.mode);  // 2. 模式不同才切面板
+  }
+  activeTabId = tab.id;
+  restoreTabState(tab);                       // 3. 读档目标标签
   renderTabs();
-  switchMode(mode);
 }
 
-/** 渲染"新建标签"下拉菜单（只列出尚未打开的功能页） */
+/** 渲染"新建标签"下拉菜单：列出所有功能页（已开的可再开一个） */
 function renderTabMenu() {
   tabMenuEl.innerHTML = '';
-  const unopened = Object.keys(MODE_META).filter(m => !openTabs.includes(m));
-  if (!unopened.length) {
-    tabMenuEl.innerHTML = '<div class="tab-menu-hint">所有功能页都已打开 ✅</div>';
-    return;
-  }
-  for (const mode of unopened) {
+  for (const mode of Object.keys(MODE_META)) {
     const meta = MODE_META[mode];
+    const opened = tabs.filter(t => t.mode === mode).length;
     const item = document.createElement('button');
     item.className = 'tab-menu-item';
-    item.innerHTML = meta.icon + ' ' + meta.name;
+    item.innerHTML = meta.icon + ' ' + meta.name +
+      (opened > 0 ? ' <span class="tab-menu-open">已开' + (opened > 1 ? '×' + opened : '') + '</span>' : '');
+    item.title = opened > 0 ? '再开一个「' + meta.name + '」标签' : '打开「' + meta.name + '」标签';
     item.addEventListener('click', () => {
       tabMenuEl.style.display = 'none';
-      openTab(mode);
+      createTab(mode);   // 菜单总是新建（可开多个同模式）
     });
     tabMenuEl.appendChild(item);
   }
@@ -289,6 +321,146 @@ document.addEventListener('click', (e) => {
     tabMenuEl.style.display = 'none';
   }
 });
+
+// ============================================================
+// 标签状态存档 / 恢复（多实例的核心）
+// ============================================================
+
+/** 存档一个标签：引导模式存 step+answers；其它模式存表单控件 + 结果盒子节点 */
+function captureTabState(tab) {
+  const s = { mode: tab.mode };
+  if (tab.mode === 'guide') {
+    // 引导模式的全部状态都在 guide 对象里（step + answers，含搜索结果数据）
+    s.guide = { step: guide.step, answers: JSON.parse(JSON.stringify(guide.answers || {})) };
+  } else {
+    s.controls = capturePanelControls(MODE_META[tab.mode].panel);
+    s.results = captureBoxes(tab.mode);
+  }
+  tab.state = s;
+}
+
+/** 收集面板内所有带 id 的表单控件值（checkbox/radio 存 checked，其余存 value） */
+function capturePanelControls(panel) {
+  const controls = [];
+  panel.querySelectorAll('input, textarea, select').forEach(el => {
+    if (!el.id) return;
+    const isCheck = (el.type === 'checkbox' || el.type === 'radio');
+    controls.push({
+      id: el.id,
+      kind: isCheck ? 'checked' : 'value',
+      value: isCheck ? el.checked : el.value,
+    });
+  });
+  return controls;
+}
+
+/** 恢复面板内所有表单控件值 */
+function restorePanelControls(panel, controls) {
+  (controls || []).forEach(c => {
+    const el = c.id ? document.getElementById(c.id) : null;
+    if (!el) return;
+    if (c.kind === 'checked') el.checked = !!c.value;
+    else el.value = c.value;
+  });
+}
+
+/**
+ * 存档结果盒子：把盒子里的节点整体"搬走"存进 state（保留节点上的事件绑定），
+ * 而不是存 innerHTML 字符串（那样导出等按钮会失效）。
+ */
+function captureBoxes(mode) {
+  const out = {};
+  for (const id of (MODE_RESULT_BOXES[mode] || [])) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    const frag = document.createDocumentFragment();
+    while (el.firstChild) frag.appendChild(el.firstChild);
+    out[id] = { frag, display: el.style.display };
+  }
+  // 高级/文本共用结果面板：额外存 data-mode（决定显示哪个结果列表）
+  if (mode === 'advanced' || mode === 'text') {
+    const rp = document.getElementById('results-panel');
+    out['results-panel-mode'] = { value: rp.dataset.mode };
+  }
+  return out;
+}
+
+/** 恢复结果盒子：把该标签存档的节点搬回去（skip 里的盒子已由 pending 重放重建） */
+function restoreBoxes(mode, results, skip) {
+  if (!results) return;
+  for (const id of Object.keys(results)) {
+    if (skip && skip.includes(id)) continue;
+    if (id === 'results-panel-mode') {
+      const rp = document.getElementById('results-panel');
+      if (rp) rp.dataset.mode = results[id].value || 'excel';
+      continue;
+    }
+    const el = document.getElementById(id);
+    if (!el) continue;
+    const item = results[id];
+    el.innerHTML = '';
+    if (item.frag) el.appendChild(item.frag);
+    el.style.display = item.display || '';
+  }
+}
+
+/** 读档一个标签：恢复表单、重放后台完成的结果、搬回结果盒子、盖归属戳 */
+function restoreTabState(tab) {
+  const s = tab.state || {};
+  if (tab.mode === 'guide') {
+    if (s.guide) {
+      guide.step = s.guide.step || 0;
+      guide.answers = s.guide.answers || {};
+    } else {
+      guide.step = 0;
+      guide.answers = {};
+    }
+    guide._ownerTab = tab.id;   // 标记引导面板当前属于哪个标签（异步结果按此归属）
+    renderGuide();
+    updateGuideNav();
+    return;
+  }
+  const panel = MODE_META[tab.mode].panel;
+  restorePanelControls(panel, s.controls);
+  // 该标签在后台完成过操作：逐个重放（会重建盒子并重新绑定事件）
+  let written = [];
+  if (Array.isArray(s.pending) && s.pending.length) {
+    for (const p of s.pending) written = written.concat(p.render() || []);
+    s.pending = null;
+  }
+  restoreBoxes(tab.mode, s.results, written);
+  // 盖上"结果盒子属于哪个标签"的戳：异步完成时据此判断结果该落到哪里
+  for (const id of (MODE_RESULT_BOXES[tab.mode] || [])) {
+    const el = document.getElementById(id);
+    if (el) el.dataset.tabOwner = String(tab.id);
+  }
+}
+
+/**
+ * 异步结果归属助手：操作发起时给盒子盖 opOwner 戳；完成时若发起标签已不在前台，
+ * 把结果"寄放"进该标签的 state.pending，切回去时自动重放，不污染当前标签。
+ * @returns {boolean} true=结果已转后台，调用方应直接 return
+ */
+function stashBackgroundResult(box, renderFn, writtenIds) {
+  const ownerId = box && box.dataset.opOwner;
+  if (ownerId && ownerId !== String(activeTabId)) {
+    const owner = tabs.find(t => String(t.id) === ownerId);
+    if (owner) {
+      owner.state = owner.state || { mode: owner.mode };
+      // 同一标签可能有多条后台结果排队（如 对比结果 + 列名对应建议）
+      if (!Array.isArray(owner.state.pending)) owner.state.pending = [];
+      owner.state.pending.push({
+        render() { renderFn(box); return writtenIds; }
+      });
+      statusText.textContent = '✅ 后台标签的结果已生成，切过去即可查看';
+      return true;
+    }
+    // 发起标签已被关闭：丢弃本次结果，不污染当前前台标签
+    statusText.textContent = 'ℹ️ 后台标签已关闭，本次结果已丢弃';
+    return true;
+  }
+  return false;
+}
 
 // 统一模式切换：只负责"显示哪个面板 + 侧边栏高亮"，标签管理交给 openTab/closeTab/focusTab
 function switchMode(mode) {
@@ -829,13 +1001,16 @@ async function runAnalyzeCategory() {
     sum_fields: document.getElementById('ana-cat-sum').value.trim().split(/[,，;；]/).map(s => s.trim()).filter(Boolean),
   };
   const box = document.getElementById('ana-category-result');
+  box.dataset.opOwner = String(activeTabId);   // 标记结果归属的标签
   box.innerHTML = '<div class="placeholder">⏳ 正在统计（首次使用该目录会自动建索引，之后很快）...</div>';
   statusText.textContent = '🧮 正在分类统计...';
   try {
     const data = await invoke('analyze_category_stats', { config });
+    if (stashBackgroundResult(box, () => renderCategoryStats(box, data), ['ana-category-result'])) return;
     renderCategoryStats(box, data);
     statusText.textContent = '✅ 分类统计完成（' + data.stats.length + ' 类）';
   } catch (e) {
+    if (stashBackgroundResult(box, () => { box.innerHTML = '<div style="color:#dc2626;">❌ ' + escapeHtml(String(e)) + '</div>'; }, ['ana-category-result'])) return;
     box.innerHTML = '<div style="color:#dc2626;">❌ ' + escapeHtml(String(e)) + '</div>';
     statusText.textContent = '❌ 分类统计失败';
   }
@@ -877,19 +1052,24 @@ async function runAnalyzeCompare() {
     search_depth: parseInt(document.getElementById('ana-cmp-depth').value, 10) || 0,
   };
   const box = document.getElementById('ana-compare-result');
+  box.dataset.opOwner = String(activeTabId);   // 标记结果归属的标签
   box.innerHTML = '<div class="placeholder">⏳ 正在对比（首次会对两边建索引，可能较慢）...</div>';
   statusText.textContent = '🔀 正在对比...';
   try {
     const data = await invoke('analyze_compare_dirs', { config });
+    // 阶段3：对比完成后自动做"智能列名对应建议"（本地同义词+相似度引擎）
+    const chainColumnMap = () => {
+      const mapBox = document.getElementById('ana-map-result');
+      if (mapBox) { mapBox.style.display = 'none'; mapBox.innerHTML = ''; }
+      if (data.common_files.length > 0) loadColumnMapSuggestions(a, b, config.search_depth);
+    };
+    // 后台完成时：对比结果 + 列名建议一起排队，切回该标签后按序重放
+    if (stashBackgroundResult(box, () => { renderCompareResult(box, data); chainColumnMap(); }, ['ana-compare-result', 'ana-map-result'])) return;
     renderCompareResult(box, data);
     statusText.textContent = '✅ 对比完成';
-    // 阶段3：对比完成后自动做"智能列名对应建议"（本地同义词+相似度引擎）
-    const mapBox = document.getElementById('ana-map-result');
-    if (mapBox) { mapBox.style.display = 'none'; mapBox.innerHTML = ''; }
-    if (data.common_files.length > 0) {
-      loadColumnMapSuggestions(a, b, config.search_depth);
-    }
+    chainColumnMap();
   } catch (e) {
+    if (stashBackgroundResult(box, () => { box.innerHTML = '<div style="color:#dc2626;">❌ ' + escapeHtml(String(e)) + '</div>'; }, ['ana-compare-result'])) return;
     box.innerHTML = '<div style="color:#dc2626;">❌ ' + escapeHtml(String(e)) + '</div>';
     statusText.textContent = '❌ 对比失败';
   }
@@ -931,14 +1111,17 @@ function renderCompareResult(box, data) {
 async function loadColumnMapSuggestions(dirA, dirB, depth) {
   const box = document.getElementById('ana-map-result');
   if (!box) return;
+  box.dataset.opOwner = String(activeTabId);   // 标记结果归属的标签
   box.style.display = 'block';
   box.innerHTML = '<div class="placeholder">💡 正在智能匹配两边列名（同义词+相似度）...</div>';
   try {
     const d = await invoke('analyze_column_map', {
       config: { dir_a: dirA, dir_b: dirB, search_depth: depth, threshold: 0.5 }
     });
+    if (stashBackgroundResult(box, () => renderColumnMap(box, d), ['ana-map-result'])) return;
     renderColumnMap(box, d);
   } catch (e) {
+    if (stashBackgroundResult(box, () => { box.innerHTML = '<div style="color:#dc2626;">❌ 列名匹配失败：' + escapeHtml(String(e)) + '</div>'; }, ['ana-map-result'])) return;
     box.innerHTML = '<div style="color:#dc2626;">❌ 列名匹配失败：' + escapeHtml(String(e)) + '</div>';
   }
 }
@@ -983,25 +1166,31 @@ async function runAnalyzeCorr() {
     col_b: b,
   };
   const box = document.getElementById('ana-correlation-result');
+  box.dataset.opOwner = String(activeTabId);   // 标记结果归属的标签
   box.innerHTML = '<div class="placeholder">⏳ 计算中...</div>';
   statusText.textContent = '📈 正在计算相关性...';
   try {
     const d = await invoke('analyze_correlation', { config });
-    let html = '<div class="ana-note">' + escapeHtml(d.col_a) + ' ↔ ' + escapeHtml(d.col_b) + ' ｜ 两列都有数值的行：' + d.pair_count + '</div>';
-    if (d.pearson_r == null) {
-      html += '<div style="color:#b45309;">' + escapeHtml(d.note) + '</div>';
-    } else {
-      html += '<table class="excel-table"><thead><tr><th>指标</th><th>值</th></tr></thead><tbody>';
-      html += '<tr><td>Pearson 相关系数 r</td><td style="font-weight:bold;color:#0284c7;">' + d.pearson_r.toFixed(3) + '</td></tr>';
-      html += '<tr><td>决定系数 R²</td><td>' + d.r2.toFixed(3) + '</td></tr>';
-      html += '<tr><td>列 A 均值</td><td>' + d.mean_a.toFixed(2) + '</td></tr>';
-      html += '<tr><td>列 B 均值</td><td>' + d.mean_b.toFixed(2) + '</td></tr>';
-      html += '</tbody></table>';
-      html += '<div style="margin-top:6px;font-size:13px;">📌 ' + escapeHtml(d.note) + '</div>';
-    }
-    box.innerHTML = html;
+    const render = () => {
+      let html = '<div class="ana-note">' + escapeHtml(d.col_a) + ' ↔ ' + escapeHtml(d.col_b) + ' ｜ 两列都有数值的行：' + d.pair_count + '</div>';
+      if (d.pearson_r == null) {
+        html += '<div style="color:#b45309;">' + escapeHtml(d.note) + '</div>';
+      } else {
+        html += '<table class="excel-table"><thead><tr><th>指标</th><th>值</th></tr></thead><tbody>';
+        html += '<tr><td>Pearson 相关系数 r</td><td style="font-weight:bold;color:#0284c7;">' + d.pearson_r.toFixed(3) + '</td></tr>';
+        html += '<tr><td>决定系数 R²</td><td>' + d.r2.toFixed(3) + '</td></tr>';
+        html += '<tr><td>列 A 均值</td><td>' + d.mean_a.toFixed(2) + '</td></tr>';
+        html += '<tr><td>列 B 均值</td><td>' + d.mean_b.toFixed(2) + '</td></tr>';
+        html += '</tbody></table>';
+        html += '<div style="margin-top:6px;font-size:13px;">📌 ' + escapeHtml(d.note) + '</div>';
+      }
+      box.innerHTML = html;
+    };
+    if (stashBackgroundResult(box, render, ['ana-correlation-result'])) return;
+    render();
     statusText.textContent = '✅ 相关性计算完成';
   } catch (e) {
+    if (stashBackgroundResult(box, () => { box.innerHTML = '<div style="color:#dc2626;">❌ ' + escapeHtml(String(e)) + '</div>'; }, ['ana-correlation-result'])) return;
     box.innerHTML = '<div style="color:#dc2626;">❌ ' + escapeHtml(String(e)) + '</div>';
     statusText.textContent = '❌ 相关性计算失败';
   }
@@ -1018,13 +1207,16 @@ async function runAnalyzeCorrTarget() {
     max_columns: 40,
   };
   const box = document.getElementById('ana-correlation-result');
+  box.dataset.opOwner = String(activeTabId);   // 标记结果归属的标签
   box.innerHTML = '<div class="placeholder">⏳ 正在扫描相关字段（需对每个字段算一次相关，稍等）...</div>';
   statusText.textContent = '🎯 正在找相关字段...';
   try {
     const list = await invoke('analyze_correlation_target', { config });
-    if (!list.length) {
-      box.innerHTML = '<div class="ana-note">没有找到足够数值样本的其它字段（需要目标列与另一字段至少 3 行同时有数值）</div>';
-    } else {
+    const render = () => {
+      if (!list.length) {
+        box.innerHTML = '<div class="ana-note">没有找到足够数值样本的其它字段（需要目标列与另一字段至少 3 行同时有数值）</div>';
+        return;
+      }
       let html = '<div class="ana-note">与「' + escapeHtml(target) + '」最相关的字段（按 |r| 从大到小）：</div>';
       html += '<table class="excel-table"><thead><tr><th>字段</th><th>r</th><th>R²</th><th>样本行数</th><th>解读</th></tr></thead><tbody>';
       for (const p of list) {
@@ -1032,9 +1224,12 @@ async function runAnalyzeCorrTarget() {
       }
       html += '</tbody></table>';
       box.innerHTML = html;
-    }
+    };
+    if (stashBackgroundResult(box, render, ['ana-correlation-result'])) return;
+    render();
     statusText.textContent = '✅ 相关字段扫描完成';
   } catch (e) {
+    if (stashBackgroundResult(box, () => { box.innerHTML = '<div style="color:#dc2626;">❌ ' + escapeHtml(String(e)) + '</div>'; }, ['ana-correlation-result'])) return;
     box.innerHTML = '<div style="color:#dc2626;">❌ ' + escapeHtml(String(e)) + '</div>';
     statusText.textContent = '❌ 相关字段扫描失败';
   }
@@ -1066,13 +1261,16 @@ async function runRecommend() {
     max_columns: 60,
   };
   const box = document.getElementById('rec-result');
+  box.dataset.opOwner = String(activeTabId);   // 标记结果归属的标签
   box.innerHTML = '<div class="placeholder">⏳ 正在综合分析（需扫描各字段与目标的相关性，首次建索引稍慢）...</div>';
   statusText.textContent = '💡 正在生成建议...';
   try {
     const d = await invoke('analyze_recommendations', { config });
+    if (stashBackgroundResult(box, () => renderRecommend(box, d), ['rec-result'])) return;
     renderRecommend(box, d);
     statusText.textContent = '✅ 建议生成完成';
   } catch (e) {
+    if (stashBackgroundResult(box, () => { box.innerHTML = '<div style="color:#dc2626;">❌ ' + escapeHtml(String(e)) + '</div>'; }, ['rec-result'])) return;
     box.innerHTML = '<div style="color:#dc2626;">❌ ' + escapeHtml(String(e)) + '</div>';
     statusText.textContent = '❌ 建议生成失败';
   }
@@ -1160,7 +1358,7 @@ function renderResults(results, keyword, useRegex) {
 }
 
 async function startSearch() {
-  if (isSearching) return;
+  if (isSearching) { statusText.textContent = '⏳ 已有搜索在进行中（同一时刻只允许一个搜索任务），请稍候'; return; }
   const keyword = inputKeyword.value.trim();
   if (!keyword) { statusText.textContent = '⚠️ 请输入搜索关键字'; return; }
   const rootDir = inputRoot.value.trim();
@@ -1170,6 +1368,7 @@ async function startSearch() {
   btnSearch.disabled = true;
   statusText.textContent = '🔎 搜索中...';
   statusStats.textContent = '';
+  resultsList.dataset.opOwner = String(activeTabId);   // 标记结果归属的标签（后台完成时转存到该标签）
   resultsList.innerHTML = '<div class="placeholder">搜索中，请稍候...</div>';
 
   const config = {
@@ -1184,10 +1383,12 @@ async function startSearch() {
 
   try {
     const results = await invoke('search_files', { config });
+    if (stashBackgroundResult(resultsList, () => renderResults(results, keyword, config.use_regex), ['results-list'])) return;
     renderResults(results, keyword, config.use_regex);
     statusText.textContent = '✅ 搜索完成';
     statusStats.textContent = `共找到 ${results.length} 条匹配`;
   } catch (error) {
+    if (stashBackgroundResult(resultsList, () => { resultsList.innerHTML = `<div class="placeholder">❌ ${escapeHtml(String(error))}</div>`; }, ['results-list'])) return;
     statusText.textContent = `❌ 搜索出错: ${error}`;
     resultsList.innerHTML = `<div class="placeholder">❌ ${escapeHtml(String(error))}</div>`;
   } finally {
@@ -1603,7 +1804,7 @@ function buildOriginalTables(results) {
 }
 
 async function startExcelSearch() {
-  if (isSearching) return;
+  if (isSearching) { statusText.textContent = '⏳ 已有搜索在进行中（同一时刻只允许一个搜索任务），请稍候'; return; }
   const rawText = inputExcelKeywords.value.trim();
   if (!rawText) { statusText.textContent = '⚠️ 请输入搜索关键字'; return; }
   const keywords = rawText.split('\n').map(s => s.trim()).filter(s => s.length > 0);
@@ -1615,6 +1816,7 @@ async function startExcelSearch() {
   btnExcelSearch.disabled = true;
   statusText.textContent = `🔎 正在搜索 ${keywords.length} 个关键字...`;
   statusStats.textContent = '';
+  excelResultsList.dataset.opOwner = String(activeTabId);   // 标记结果归属的标签
   excelResultsList.innerHTML = '<div class="placeholder">搜索中，请稍候...</div>';
 
   const config = {
@@ -1645,6 +1847,7 @@ async function startExcelSearch() {
     lastExcelResults = data;
 
     if (data.presence_mode) {
+      if (stashBackgroundResult(excelResultsList, () => renderPresenceResults(data), ['excel-results-list'])) return;
       renderPresenceResults(data);
       statusText.textContent = '✅ 判断完成';
       statusStats.textContent = `${keywords.length} 个字段`;
@@ -1652,6 +1855,7 @@ async function startExcelSearch() {
     }
 
     if (data.aggregate_mode) {
+      if (stashBackgroundResult(excelResultsList, () => renderAggregateResults(data), ['excel-results-list'])) return;
       renderAggregateResults(data);
       statusText.textContent = '✅ 聚合统计完成';
       statusStats.textContent = `${keywords.length} 个关键字`;
@@ -1659,16 +1863,19 @@ async function startExcelSearch() {
     }
 
     if (data.count_mode) {
+      if (stashBackgroundResult(excelResultsList, () => renderCountResults(data), ['excel-results-list'])) return;
       renderCountResults(data);
       statusText.textContent = '✅ 统计完成';
       statusStats.textContent = `${keywords.length} 个字段`;
       return;
     }
 
+    if (stashBackgroundResult(excelResultsList, () => renderMultiKeywordResults(data), ['excel-results-list'])) return;
     renderMultiKeywordResults(data);
     statusText.textContent = '✅ Excel 搜索完成';
     statusStats.textContent = `${keywords.length} 个关键字 | 精确 ${data.stats.exact_matches} 条 | 关联 ${data.stats.associative_matches} 条`;
   } catch (error) {
+    if (stashBackgroundResult(excelResultsList, () => { excelResultsList.innerHTML = `<div class="placeholder">❌ ${escapeHtml(String(error))}</div>`; }, ['excel-results-list'])) return;
     statusText.textContent = `❌ 搜索出错: ${error}`;
     excelResultsList.innerHTML = `<div class="placeholder">❌ ${escapeHtml(String(error))}</div>`;
   } finally {
@@ -1760,7 +1967,7 @@ function renderBatchResults(data) {
 }
 
 async function startBatchSearch() {
-  if (isSearching) return;
+  if (isSearching) { statusText.textContent = '⏳ 已有搜索在进行中（同一时刻只允许一个搜索任务），请稍候'; return; }
   const sourceFile = inputSourceFile.value.trim();
   if (!sourceFile) { statusText.textContent = '⚠️ 请选择源 Excel 文件'; return; }
   const sourceSheet = inputSourceSheet.value.trim();
@@ -1774,6 +1981,7 @@ async function startBatchSearch() {
   btnBatchSearch.disabled = true;
   statusText.textContent = '🔎 正在批量搜索...';
   statusStats.textContent = '';
+  excelResultsList.dataset.opOwner = String(activeTabId);   // 标记结果归属的标签
   excelResultsList.innerHTML = '<div class="placeholder">批量搜索中，请稍候...</div>';
 
   const config = {
@@ -1804,21 +2012,25 @@ async function startBatchSearch() {
   try {
     const data = await invoke('batch_search_excel', { config });
     if (data.presence_mode) {
+      if (stashBackgroundResult(excelResultsList, () => renderPresenceResults(data), ['excel-results-list'])) return;
       renderPresenceResults(data);
       statusText.textContent = '✅ 判断完成';
       statusStats.textContent = `${data.presence.length} 个字段`;
       return;
     }
     if (data.aggregate_mode) {
+      if (stashBackgroundResult(excelResultsList, () => renderAggregateResults(data), ['excel-results-list'])) return;
       renderAggregateResults(data);
       statusText.textContent = '✅ 聚合统计完成';
       statusStats.textContent = `${data.aggregations.length} 个关键字`;
       return;
     }
+    if (stashBackgroundResult(excelResultsList, () => renderBatchResults(data), ['excel-results-list'])) return;
     renderBatchResults(data);
     statusText.textContent = '✅ 批量搜索完成';
     statusStats.textContent = `${data.total_keywords} 个关键字 | 精确 ${data.stats.exact_matches} 条 | 关联 ${data.stats.associative_matches} 条`;
   } catch (error) {
+    if (stashBackgroundResult(excelResultsList, () => { excelResultsList.innerHTML = `<div class="placeholder">❌ ${escapeHtml(String(error))}</div>`; }, ['excel-results-list'])) return;
     statusText.textContent = `❌ 批量搜索出错: ${error}`;
     excelResultsList.innerHTML = `<div class="placeholder">❌ ${escapeHtml(String(error))}</div>`;
   } finally {
@@ -2130,6 +2342,27 @@ var guide = {
     renderGuide();
     updateGuideNav();
 
+    // 记录发起搜索的标签：结果完成后如果该标签已不在前台，写进它的存档，不污染当前标签
+    const ownerTabId = guide._ownerTab || activeTabId;
+    const applyResult = (result) => {
+      if (ownerTabId === activeTabId) {
+        // 发起标签仍在前台：正常渲染
+        this.answers._results = result;
+        this.step = this.steps.length - 1;
+        renderGuide();
+        updateGuideNav();
+      } else {
+        // 后台完成：把结果寄放到发起标签自己的存档，切回去时自动恢复
+        const owner = tabs.find(t => t.id === ownerTabId);
+        if (owner) {
+          owner.state = owner.state || { mode: 'guide' };
+          owner.state.guide = owner.state.guide || { step: 0, answers: {} };
+          owner.state.guide.answers._results = result;
+          owner.state.guide.step = this.steps.length - 1;
+        }
+        statusText.textContent = '✅ 后台标签的搜索已完成，切过去即可查看';
+      }
+    };
     const doSearch = async () => {
       try {
         let data;
@@ -2146,11 +2379,9 @@ var guide = {
         } else {
           data = await invoke('search_excel', { config });
         }
-        this.answers._results = { loading: false, error: null, data };
-        renderGuide();
+        applyResult({ loading: false, error: null, data });
       } catch (e) {
-        this.answers._results = { loading: false, error: String(e), data: null };
-        renderGuide();
+        applyResult({ loading: false, error: String(e), data: null });
       }
     };
     doSearch();

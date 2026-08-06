@@ -478,6 +478,37 @@ fn resolve_index_db_path(
     index_dir.join(format!("index-{}.db", hash)).to_string_lossy().to_string()
 }
 
+// ============================================================
+// 索引互斥锁：多标签页/多窗口可能同时触发"建索引 / 增量更新"。
+// SQLite 已启用 WAL + busy_timeout，读与写并发本身安全；
+// 但两个"写入"同时进行时，后到者会等待超时（5s）后失败，
+// 所以用进程内互斥锁把索引写入串行化——最简单且有效的做法。
+// ============================================================
+static INDEX_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 加锁后增量更新索引；锁被其它标签占用时自动排队等待
+fn locked_update_index<R: tauri::Runtime>(
+    app_handle: &tauri::AppHandle<R>,
+    db_path: &str,
+    root_dirs: &[String],
+    depth: usize,
+) -> Result<(), String> {
+    let _guard = INDEX_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    sqlite_index::update_index(app_handle, db_path, root_dirs, depth)?;
+    Ok(())
+}
+
+/// 加锁后构建索引；锁被其它标签占用时自动排队等待
+fn locked_build_index<R: tauri::Runtime>(
+    app_handle: &tauri::AppHandle<R>,
+    db_path: &str,
+    root_dirs: &[String],
+    depth: usize,
+) -> Result<sqlite_index::IndexBuildStats, String> {
+    let _guard = INDEX_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    sqlite_index::build_index(app_handle, db_path, root_dirs, depth)
+}
+
 /// Excel 搜索命令
 /// 优先使用索引（SQLite），不可用时回退 calamine
 #[tauri::command]
@@ -501,7 +532,7 @@ fn search_excel(
         let total_list = excel_search::parse_field_list(&config.total_fields);
 
         let aggregations = if use_index && sqlite_index::index_exists(&db_path) {
-            let _ = sqlite_index::update_index(&app_handle, &db_path, &config.root_dirs, config.search_depth);
+            let _ = locked_update_index(&app_handle, &db_path, &config.root_dirs, config.search_depth);
             config.keywords.iter().map(|kw| {
                 let matched = sqlite_index::search_exact_index(
                     &db_path, kw, config.case_sensitive, 0,
@@ -546,7 +577,7 @@ fn search_excel(
                 &db_path, &config.keywords, config.case_sensitive,
                 &config.search_columns, &config.search_sheets,
             )?;
-            let _ = sqlite_index::update_index(&app_handle, &db_path, &config.root_dirs, config.search_depth);
+            let _ = locked_update_index(&app_handle, &db_path, &config.root_dirs, config.search_depth);
             let elapsed = start.elapsed().as_millis() as u64;
             let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
                 files_scanned: 0, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
@@ -584,7 +615,7 @@ fn search_excel(
                 &config.search_columns, &config.search_sheets,
             )?;
             // 确保索引最新（静默更新，不阻塞返回）
-            let _ = sqlite_index::update_index(&app_handle, &db_path, &config.root_dirs, config.search_depth);
+            let _ = locked_update_index(&app_handle, &db_path, &config.root_dirs, config.search_depth);
             let elapsed = start.elapsed().as_millis() as u64;
             let _ = app_handle.emit("excel-complete", excel_search::ExcelSearchStats {
                 files_scanned: 0, exact_matches: 0, associative_matches: 0, elapsed_ms: elapsed,
@@ -627,7 +658,7 @@ fn search_excel(
                     stage: "首次搜索，正在构建搜索索引（仅此一次，之后会很快）...".into(),
                 },
             );
-            if sqlite_index::build_index(&app_handle, &db_path, &config.root_dirs, config.search_depth).is_ok() {
+            if locked_build_index(&app_handle, &db_path, &config.root_dirs, config.search_depth).is_ok() {
                 return search_via_index(&app_handle, &config, &db_path, start);
             }
             // 索引构建失败，回退 calamine
@@ -650,7 +681,7 @@ fn search_excel(
                             ),
                         },
                     );
-                    let _ = sqlite_index::update_index(&app_handle, &db_path, &config.root_dirs, config.search_depth);
+                    let _ = locked_update_index(&app_handle, &db_path, &config.root_dirs, config.search_depth);
                     return search_via_index(&app_handle, &config, &db_path, start);
                 }
                 Err(_) => {
@@ -663,7 +694,7 @@ fn search_excel(
                             stage: "正在构建 SQLite 搜索索引...".into(),
                         },
                     );
-                    if sqlite_index::build_index(&app_handle, &db_path, &config.root_dirs, config.search_depth).is_ok() {
+                    if locked_build_index(&app_handle, &db_path, &config.root_dirs, config.search_depth).is_ok() {
                         if let Ok(result) = search_via_index(&app_handle, &config, &db_path, start) {
                             return Ok(result);
                         }
@@ -1067,7 +1098,7 @@ fn batch_search_excel(
             current_file: String::new(), files_scanned: 0,
             stage: "首次搜索，正在构建搜索索引（仅此一次，之后会很快）...".into(),
         });
-        if sqlite_index::build_index(&app_handle, &db_path, &config.search_dirs, config.search_depth).is_err() {
+        if locked_build_index(&app_handle, &db_path, &config.search_dirs, config.search_depth).is_err() {
             use_index = false; // 构建失败，回退 calamine
         }
         eprintln!("[batch] build_index 耗时 {}ms", t_setup.elapsed().as_millis());
@@ -1075,7 +1106,7 @@ fn batch_search_excel(
     // 确保索引最新（增量更新，不阻塞返回）
     if use_index {
         let t_upd = std::time::Instant::now();
-        let _ = sqlite_index::update_index(&app_handle, &db_path, &config.search_dirs, config.search_depth);
+        let _ = locked_update_index(&app_handle, &db_path, &config.search_dirs, config.search_depth);
         eprintln!("[batch] update_index 耗时 {}ms", t_upd.elapsed().as_millis());
     }
 
@@ -1436,7 +1467,7 @@ fn build_search_index(
 ) -> Result<sqlite_index::IndexBuildStats, String> {
     let db_path = resolve_index_db_path(&app_handle, &root_dirs);
     let depth = search_depth.unwrap_or(1);
-    sqlite_index::build_index(&app_handle, &db_path, &root_dirs, depth)
+    locked_build_index(&app_handle, &db_path, &root_dirs, depth)
 }
 
 /// 检查索引状态（路径自动按 root_dirs 哈希定位到 AppData）
@@ -1507,13 +1538,13 @@ fn ensure_analysis_index(
         return Err("无法定位索引目录".into());
     }
     if !sqlite_index::index_exists(&db_path) {
-        sqlite_index::build_index(app_handle, &db_path, root_dirs, depth)
+        locked_build_index(app_handle, &db_path, root_dirs, depth)
             .map_err(|e| format!("索引构建失败: {}", e))?;
     } else {
         match sqlite_index::check_index_status(&db_path, root_dirs, depth) {
             Ok(status) if status.stale_files == 0 && status.missing_files == 0 => {}
             _ => {
-                let _ = sqlite_index::update_index(app_handle, &db_path, root_dirs, depth);
+                let _ = locked_update_index(app_handle, &db_path, root_dirs, depth);
             }
         }
     }
