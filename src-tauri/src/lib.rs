@@ -1572,6 +1572,17 @@ fn analyze_column_map(
     analyze::column_map(&db_a, &db_b, config.threshold.unwrap_or(0.5))
 }
 
+/// 建议模式：像财务分析师一样，对"想提升的指标 + 数据范围"做综合分析并给出提升建议
+#[tauri::command]
+fn analyze_recommendations(
+    app_handle: tauri::AppHandle,
+    config: analyze::RecommendationConfig,
+) -> Result<analyze::RecommendationResult, String> {
+    let depth = config.search_depth.unwrap_or(0);
+    let db_path = ensure_analysis_index(&app_handle, &config.root_dirs, depth)?;
+    analyze::recommendations(&db_path, &config)
+}
+
 /// 找出与目标列最相关的字段
 #[tauri::command]
 fn analyze_correlation_target(
@@ -1589,7 +1600,7 @@ pub fn run() {
         // 注册插件：系统对话框（浏览文件夹时使用）
         .plugin(tauri_plugin_dialog::init())
         // 注册命令：把 search_files 函数暴露给前端
-        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes, analyze_category_stats, analyze_compare_dirs, analyze_correlation, analyze_correlation_target, analyze_column_map])
+        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes, analyze_category_stats, analyze_compare_dirs, analyze_correlation, analyze_correlation_target, analyze_column_map, analyze_recommendations])
         // 加载配置并运行
         .run(tauri::generate_context!())
         // 如果出错，直接崩溃并显示错误信息

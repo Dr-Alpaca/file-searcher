@@ -23,6 +23,7 @@
           <button id="tab-advanced" class="mode-tab">📋 高级模式</button>
           <button id="tab-analyze" class="mode-tab">📊 分析模式</button>
           <button id="tab-assistant" class="mode-tab">🤖 智能助手</button>
+          <button id="tab-recommend" class="mode-tab">💡 建议模式</button>
           <button id="tab-text" class="mode-tab">📄 文本搜索</button>
         </div>
       </div>
@@ -260,6 +261,34 @@
           </div>
         </div>
         <div id="ana-correlation-result" class="ana-result"></div>
+      </div>
+    </section>
+
+    <!-- ============== 建议模式（医院财务：指标提升建议） ============== -->
+    <section id="recommend-panel" class="search-panel" style="display:none;">
+      <div class="batch-section">
+        <div class="batch-header">💡 建议模式 — 告诉我你想提升的指标（如 营业额 / 门诊收入 / 检查人次），软件会像财务分析师一样综合分析数据，找出关键关系并给出提升建议</div>
+        <div class="batch-row">
+          <div class="option-group">
+            <label for="rec-dir">📂 数据目录 / 文件</label>
+            <div class="dir-input">
+              <input type="text" id="rec-dir" placeholder="选择或输入 Excel 目录/文件..." style="width:260px;" />
+              <button class="btn btn-small ana-browse-dir">📁 浏览</button>
+            </div>
+          </div>
+          <div class="option-group">
+            <label for="rec-depth" title="0=不限深度">⏬ 深度</label>
+            <input type="number" id="rec-depth" value="0" min="0" max="20" style="width:64px;" />
+          </div>
+          <div class="option-group">
+            <label for="rec-target">🎯 想提升的指标</label>
+            <input type="text" id="rec-target" placeholder="如: 营业额 / 门诊收入 / 检查人次" style="width:200px;" />
+          </div>
+          <div class="option-group" style="align-self:flex-end;">
+            <button id="btn-rec-run" class="btn btn-primary">💡 生成建议</button>
+          </div>
+        </div>
+        <div id="rec-result" class="ana-result"></div>
       </div>
     </section>
 

@@ -53,6 +53,8 @@ const panelText = document.getElementById('search-panel-text');
 const panelAnalyze = document.getElementById('analyze-panel');
 const tabAssistant = document.getElementById('tab-assistant');
 const panelAssistant = document.getElementById('assistant-panel');
+const tabRecommend = document.getElementById('tab-recommend');
+const panelRecommend = document.getElementById('recommend-panel');
 
 // --- 批量搜索 ---
 const inputSourceFile = document.getElementById('input-source-file');
@@ -182,8 +184,8 @@ btnClearIndex.addEventListener('click', async () => {
 
 // 统一模式切换（引导 / 高级 / 分析 / 智能助手 / 文本）
 function switchMode(mode) {
-  const tabs = { guide: tabGuide, advanced: tabAdvanced, analyze: tabAnalyze, assistant: tabAssistant, text: tabText };
-  const panels = { guide: guidePanel, advanced: panelExcel, analyze: panelAnalyze, assistant: panelAssistant, text: panelText };
+  const tabs = { guide: tabGuide, advanced: tabAdvanced, analyze: tabAnalyze, assistant: tabAssistant, recommend: tabRecommend, text: tabText };
+  const panels = { guide: guidePanel, advanced: panelExcel, analyze: panelAnalyze, assistant: panelAssistant, recommend: panelRecommend, text: panelText };
   currentMode = mode;
   for (const k of Object.keys(tabs)) tabs[k].classList.toggle('active', k === mode);
   for (const k of Object.keys(panels)) panels[k].style.display = (k === mode) ? 'block' : 'none';
@@ -203,6 +205,8 @@ function switchMode(mode) {
     statusText.textContent = '分析模式 - 快速分类统计 / 双目录对比 / 相关性分析';
   } else if (mode === 'assistant') {
     statusText.textContent = '智能助手 - 用大白话描述你想做的事';
+  } else if (mode === 'recommend') {
+    statusText.textContent = '建议模式 - 输入想提升的指标，软件综合分析数据并给出提升建议';
   } else if (mode === 'text') {
     statusText.textContent = '就绪 - 输入关键字开始搜索';
   }
@@ -212,6 +216,7 @@ tabGuide.addEventListener('click', () => switchMode('guide'));
 tabAdvanced.addEventListener('click', () => switchMode('advanced'));
 tabAnalyze.addEventListener('click', () => switchMode('analyze'));
 tabAssistant.addEventListener('click', () => switchMode('assistant'));
+tabRecommend.addEventListener('click', () => switchMode('recommend'));
 tabText.addEventListener('click', () => switchMode('text'));
 
 // ============================================================
@@ -302,7 +307,7 @@ function setFieldValue(id, value) {
 function applyAssistantStep(step) {
   const a = step.action || {};
   if (a.tab) {
-    const btn = { guide: tabGuide, advanced: tabAdvanced, analyze: tabAnalyze, assistant: tabAssistant, text: tabText }[a.tab];
+    const btn = { guide: tabGuide, advanced: tabAdvanced, analyze: tabAnalyze, assistant: tabAssistant, recommend: tabRecommend, text: tabText }[a.tab];
     if (btn) btn.click();
   }
   (a.fills || []).forEach(([id, v]) => setFieldValue(id, v));
@@ -331,6 +336,32 @@ async function assistantRunAll(steps) {
 // 得分最高的规则胜出；全部为 0 则走"没听懂"兜底。
 // 规则可随时扩充：改关键词、加 custom、或新增规则对象即可。
 const ASSISTANT_RULES = [
+  {
+    id: 'recommend',
+    title: '指标提升建议',
+    keywords: ['怎么提升', '如何提升', '怎么提高', '如何提高', '提升', '提高', '增收入', '建议', '优化', '改善', '怎么增加', '怎么涨'],
+    custom(q) {
+      // 同时出现"提升/建议/增长"等动作词 + 指标类名词 → 高分
+      if (['提升', '提高', '建议', '增长', '改善', '优化', '怎么涨', '怎么增加', '增收入'].some(k => q.includes(k)) &&
+          ['营业额', '收入', '金额', '利润', '人次', '数量', '费用', '检查', '指标', '业绩', '营收'].some(k => q.includes(k))) return 5;
+      return 0;
+    },
+    explain: '这是「💡 建议模式」能做的事：告诉软件你想提升的指标（如 营业额），它会综合分析数据里与该指标相关的关系，给出提升建议。',
+    build(q) {
+      const path = assistantExtractPath(q);
+      const money = assistantExtractNumericField(q, 'money') || '营业额';
+      const steps = [];
+      steps.push({ text: '打开「💡 建议模式」', action: { tab: 'recommend' } });
+      if (path) {
+        steps.push({ text: '数据目录已填：' + path, action: { fills: [['rec-dir', path]] } });
+      } else {
+        steps.push({ text: '在「数据目录/文件」填 Excel 文件夹路径（如 D:\\医院数据\\2026年）', action: { focus: 'rec-dir' } });
+      }
+      steps.push({ text: '想提升的指标填「' + money + '」', action: { fills: [['rec-target', money]] } });
+      steps.push({ text: '点「💡 生成建议」', action: { click: 'btn-rec-run' } });
+      return steps;
+    },
+  },
   {
     id: 'category_stats',
     title: '快速分类统计',
@@ -870,6 +901,97 @@ async function runAnalyzeCorrTarget() {
     box.innerHTML = '<div style="color:#dc2626;">❌ ' + escapeHtml(String(e)) + '</div>';
     statusText.textContent = '❌ 相关字段扫描失败';
   }
+}
+
+
+// ============================================================
+// 工具4: 建议模式（指标提升建议，医院财务）
+// ============================================================
+
+document.getElementById('btn-rec-run').addEventListener('click', runRecommend);
+
+/** 金额格式化：保留两位小数、千分位，非数字显示 — */
+function fmtMoney(v) {
+  if (v == null || isNaN(v)) return '—';
+  return v.toLocaleString('zh-CN', { maximumFractionDigits: 2 });
+}
+
+/** 建议模式主流程：把 目标指标+数据范围 交给后端综合分析 */
+async function runRecommend() {
+  const root = document.getElementById('rec-dir').value.trim();
+  const target = document.getElementById('rec-target').value.trim();
+  if (!root) { statusText.textContent = '⚠️ 请填写数据目录/文件'; return; }
+  if (!target) { statusText.textContent = '⚠️ 请填写想提升的指标'; return; }
+  const config = {
+    root_dirs: [root],
+    search_depth: parseInt(document.getElementById('rec-depth').value, 10) || 0,
+    target_col: target,
+    max_columns: 60,
+  };
+  const box = document.getElementById('rec-result');
+  box.innerHTML = '<div class="placeholder">⏳ 正在综合分析（需扫描各字段与目标的相关性，首次建索引稍慢）...</div>';
+  statusText.textContent = '💡 正在生成建议...';
+  try {
+    const d = await invoke('analyze_recommendations', { config });
+    renderRecommend(box, d);
+    statusText.textContent = '✅ 建议生成完成';
+  } catch (e) {
+    box.innerHTML = '<div style="color:#dc2626;">❌ ' + escapeHtml(String(e)) + '</div>';
+    statusText.textContent = '❌ 建议生成失败';
+  }
+}
+
+/** 渲染建议结果：总体画像 → 建议清单 → 相关字段证据 → 分类洞察 → 注意事项 */
+function renderRecommend(box, d) {
+  let html = '<div class="ana-note">🎯 目标指标：' + escapeHtml(d.target) +
+    ' ｜ 有效数值行：' + d.target_valid_rows +
+    ' ｜ 合计：' + fmtMoney(d.target_sum) +
+    ' ｜ 每行平均：' + fmtMoney(d.target_mean) + '</div>';
+
+  // 总体结论（分析师式的总结语）
+  html += '<div style="margin:10px 0;padding:12px 14px;background:rgba(2,132,199,.08);border-left:4px solid #0284c7;border-radius:6px;font-size:14px;line-height:1.7;">📌 ' + escapeHtml(d.summary) + '</div>';
+
+  // 提升建议清单（最可操作的部分）
+  if (d.suggestions.length) {
+    html += '<div style="font-weight:600;margin:8px 0 4px;">✅ 提升建议</div><ol style="margin:0 0 8px 20px;line-height:1.8;">';
+    for (const s of d.suggestions) html += '<li>' + escapeHtml(s) + '</li>';
+    html += '</ol>';
+  }
+
+  // 相关字段证据表（精确关系）
+  if (d.related_fields.length) {
+    html += '<div style="font-weight:600;margin:8px 0 4px;">🔗 相关字段证据（与目标指标的关系）</div>';
+    html += '<table class="excel-table"><thead><tr><th>字段</th><th>方向</th><th>强度</th><th>r</th><th>R²</th><th>成对样本</th><th>字段均值</th><th>分析</th></tr></thead><tbody>';
+    for (const f of d.related_fields) {
+      html += '<tr><td>' + escapeHtml(f.field) + '</td><td>' + f.direction + '</td><td>' + f.strength +
+        '</td><td style="font-weight:bold">' + f.pearson_r.toFixed(3) +
+        '</td><td>' + f.r2.toFixed(3) +
+        '</td><td>' + f.pair_count +
+        '</td><td>' + fmtMoney(f.field_mean) +
+        '</td><td style="font-size:12px;color:var(--text-muted);max-width:360px;">' + escapeHtml(f.advice) + '</td></tr>';
+    }
+    html += '</tbody></table>';
+  }
+
+  // 分类洞察（重点类别 + 高/低价值类别，模糊关系）
+  for (const ci of d.category_insights) {
+    html += '<div style="font-weight:600;margin:10px 0 4px;">📊 分类洞察（' + escapeHtml(ci.field) + '）</div>';
+    html += '<div style="padding:10px 12px;background:rgba(16,185,129,.08);border-left:4px solid #10b981;border-radius:6px;font-size:13px;line-height:1.7;">' + escapeHtml(ci.insight) + '</div>';
+    html += '<table class="excel-table" style="margin-top:6px;"><thead><tr><th>分类</th><th>行数</th><th>合计</th><th>占比</th><th>每行均值</th></tr></thead><tbody>';
+    for (const t of ci.top) {
+      html += '<tr><td>' + escapeHtml(t.category) + '</td><td>' + t.row_count +
+        '</td><td>' + fmtMoney(t.sum) +
+        '</td><td>' + t.share.toFixed(1) + '%</td><td>' + fmtMoney(t.avg) + '</td></tr>';
+    }
+    html += '</tbody></table>';
+  }
+
+  // 注意事项（数据质量问题）
+  if (d.warnings.length) {
+    html += '<div style="font-weight:600;margin:10px 0 4px;">⚠️ 注意事项</div>';
+    for (const w of d.warnings) html += '<div style="color:#b45309;font-size:13px;line-height:1.7;">· ' + escapeHtml(w) + '</div>';
+  }
+  box.innerHTML = html;
 }
 
 

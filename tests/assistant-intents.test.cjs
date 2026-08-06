@@ -40,7 +40,7 @@ function checkIntent(q, expectedId) {
   check('意图[' + q + ']', got, expectedId);
 }
 
-console.log('== 一、意图识别（18 例）==');
+console.log('== 一、意图识别（21 例）==');
 checkIntent('统计张三医生的病人分为几类，每类多少', 'category_stats');
 checkIntent('统计每个科室的病人数量', 'category_stats');
 checkIntent('病人有哪些类别', 'category_stats');
@@ -58,6 +58,9 @@ checkIntent('营业额下降，和哪些字段最相关', 'correlation');
 checkIntent('什么因素影响收入', 'correlation');
 checkIntent('把搜索结果导出成 Excel', 'export');
 checkIntent('清空一下索引，太卡了', 'index');
+checkIntent('怎么提升营业额', 'recommend');
+checkIntent('营业额下降怎么办，给点建议', 'recommend');
+checkIntent('如何提高门诊收入', 'recommend');
 checkIntent('今天天气怎么样', 'NO_MATCH');
 
 console.log('== 二、字段抽取（8 例）==');
@@ -70,7 +73,7 @@ check('关键字：搜索住院号', assistantExtractKeyword('搜索住院号123
 check('路径：D盘目录', assistantExtractPath('对比 D:\\数据\\2025年 和 B 文件夹'), 'D:\\数据\\2025年');
 check('金额字段：营业额', assistantExtractNumericField('营业额下降了', 'money'), '营业额');
 
-console.log('== 三、步骤生成（抽查 3 例）==');
+console.log('== 三、步骤生成（抽查 4 例）==');
 const r1 = matchAssistant('统计张三医生的病人分为几类，每类多少');
 const s1 = r1.rule.build('统计张三医生的病人分为几类，每类多少');
 check('分类步骤数（应为6步）', s1.length, 6);
@@ -86,6 +89,13 @@ const r3 = matchAssistant('对比 D:\\数据\\2025年 和 D:\\数据\\2026年 �
 const s3 = r3.rule.build('对比 D:\\数据\\2025年 和 D:\\数据\\2026年 两个文件夹，字段哪里对不上');
 check('对比步骤含A目录', s3.some(s => s.text.includes('2025年')), true);
 check('对比步骤含B目录', s3.some(s => s.text.includes('2026年')), true);
+
+const r4 = matchAssistant('怎么提升营业额');
+const s4 = r4.rule.build('怎么提升营业额');
+check('建议步骤数（应为4步）', s4.length, 4);
+check('建议步骤切到建议模式', s4.some(s => s.text.includes('建议模式')), true);
+check('建议步骤填目标指标', s4.some(s => s.text.includes('营业额')), true);
+check('建议步骤点生成建议', s4.some(s => s.text.includes('生成建议')), true);
 
 console.log('');
 console.log('结果：' + passed + ' 通过，' + failed + ' 失败');

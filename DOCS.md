@@ -1,6 +1,6 @@
 # File Searcher — 项目结构与功能文档
 
-> 最后更新：2026-08-06（v2.3+ 分析模式）
+> 最后更新：2026-08-06（v2.7+ 建议模式）
 
 ## 项目概览
 
@@ -47,7 +47,7 @@ file-searcher/
 │       ├── lib.rs            # 后端入口 + 文本搜索 + Tauri 命令注册
 │       ├── excel_search.rs   # Excel 搜索模块（核心，2300+行）
 │       ├── sqlite_index.rs   # SQLite 索引管理
-│       ├── analyze.rs        # 分析模式（分类统计/双目录对比/相关性）
+│       ├── analyze.rs        # 分析模式（分类统计/对比/相关性/建议引擎）
 │       └── lightweight_xlsx.rs # 轻量 xlsx 读取器
 └── .github/workflows/
     └── build.yml             # GitHub Actions 自动构建（tag push 触发）
@@ -172,6 +172,25 @@ await invoke('plugin:dialog|save', { options: { ... } });
 
 数值解析兼容 `1,200.50`、`￥800`、`1,200元`、`(50)` 负数等中文财务常见格式。
 
+### 工具4：💡 建议模式（`analyze_recommendations`，阶段3）
+
+模拟医院财务分析师：用户输入**想提升的指标**（如 营业额/门诊收入/检查人次）+ 数据范围，
+软件自动综合多维度证据给出提升建议：
+
+1. **目标画像**：合计、每行均值、有效数值行、空值率（行级去重）
+2. **数值杠杆（精确关系）**：复用 `find_correlated_fields`（与 `analyze_correlation_target`
+   共用同一扫描函数，避免重复逻辑）找出 |r|≥0.3 的字段，按方向给出"提高 X 带动目标 /
+   控制 X 有利目标"的建议，并附字段均值、空值率、成对样本数
+3. **分类洞察（结构关系）**：自动从 科室/病人类别/医生/支付方式/收费项目 等候选里挑一个
+   取值 2~100 的分类字段，统计各类的金额贡献占比（前 5）与每行均值偏离（高/低价值类别）
+4. **数据质量**：目标列或相关字段空值率过高、成对样本不足 30 时给出注意事项
+
+规则与阈值：强相关 |r|≥0.8 / 中等 ≥0.5 / 弱 ≥0.3；均值偏离按全表均值的 1.3 倍 / 0.7 倍
+判定高/低价值类别。输出 `RecommendationResult`（summary + suggestions + related_fields +
+category_insights + warnings），前端以"结论卡 + 建议清单 + 证据表 + 分类表"渲染。
+
+> 说明：相关性是**关系线索**而非因果结论；引擎为纯本地算法，无网络/模型依赖，开箱即用。
+
 ---
 
 ## 智能助手（医院财务）([src/main.js](src/main.js))
@@ -189,6 +208,7 @@ await invoke('plugin:dialog|save', { options: { ... } });
 | 批量搜索 | 批量 / 名单 | 高级模式 → 源文件+范围 → 批量搜索 |
 | 双目录对比 | 对比 / 差异 / 对不上 | 分析模式 → A/B 目录 → 开始对比 |
 | 相关性分析 | 相关 / 原因 / 下降 / 跟什么 | 分析模式 → 目标列 → 找相关字段 |
+| 指标提升建议 | 怎么提升 / 提高 / 增收入 / 建议 | 建议模式 → 填目标指标 → 生成建议 |
 | 普通搜索 | 搜索 / 查找 / 记录 / 明细 | 引导/高级模式 → 填关键字 |
 | 导出 | 导出 / 保存结果 | 提示在结果区点导出按钮 |
 | 索引维护 | 索引 / 重建 / 清空索引 | 高级模式 → 清空索引 |
@@ -200,8 +220,8 @@ await invoke('plugin:dialog|save', { options: { ... } });
 ## 测试
 
 - 测试记录与用例清单见 [测试记录.md](测试记录.md)
-- 后端：`cargo test --release`（analyze 模块含 8 个单元测试）
-- 智能助手意图：`node tests/assistant-intents.test.cjs`（33 例）
+- 后端：`cargo test --release`（analyze 模块含 12 个单元测试，全库 19 passed + 1 ignored）
+- 智能助手意图：`node tests/assistant-intents.test.cjs`（40 例）
 
 ---
 
@@ -221,6 +241,7 @@ await invoke('plugin:dialog|save', { options: { ... } });
 | `analyze_correlation` | `analyze_correlation()` | 两列数值 Pearson 相关系数 |
 | `analyze_correlation_target` | `analyze_correlation_target()` | 找与目标列最相关的字段 |
 | `analyze_column_map` | `analyze_column_map()` | 智能列名对应建议（同义词+相似度） |
+| `analyze_recommendations` | `analyze_recommendations()` | 建议模式：目标指标提升建议（画像+杠杆+分类洞察） |
 
 ### 数据结构
 
