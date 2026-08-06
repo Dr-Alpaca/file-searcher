@@ -39,7 +39,7 @@ const localStorage = { getItem() { return null; }, setItem() {} };
 const statusText = makeEl('status-text');
 function escapeHtml(text) { return String(text).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 
-const evalCode = src.slice(start, end) + '\n;globalThis.__tplTest = { parseTemplateText, detectTemplateGoal, extractTemplatePathAndDepth, splitTemplateCompare, splitTemplateFilter, renderTemplateCards, TEMPLATE_FEATURES, openTemplateFeature, backTemplateFeatureList, renderTemplateFeatureList, TEMPLATE_GUIDES, renderTemplateView, renderTemplateWizard, templateWizardPrev, templateWizardNext, templateWizardReset, buildWizardSummary, wizNum, get templateDrafts() { return templateDrafts; }, get templateCurrentFeature() { return templateCurrentFeature; }, get templateView() { return templateView; }, set templateView(v) { templateView = v; }, get templateWizard() { return templateWizard; }, get templateWizardDrafts() { return templateWizardDrafts; } };';
+const evalCode = src.slice(start, end) + '\n;globalThis.__tplTest = { parseTemplateText, detectTemplateGoal, extractTemplatePathAndDepth, splitTemplateCompare, splitTemplateFilter, renderTemplateCards, TEMPLATE_FEATURES, openTemplateFeature, backTemplateFeatureList, renderTemplateFeatureList, TEMPLATE_GUIDES, renderTemplateView, renderTemplateWizard, templateWizardPrev, templateWizardNext, templateWizardReset, buildWizardSummary, wizNum, get templateDrafts() { return templateDrafts; }, get templateCurrentFeature() { return templateCurrentFeature; }, get templateView() { return templateView; }, set templateView(v) { templateView = v; }, get templateWizard() { return templateWizard; }, get templateWizardDrafts() { return templateWizardDrafts; }, SMART_FEATURE_MAP, GOAL_TO_FEATURE };';
 eval(evalCode);
 const T = globalThis.__tplTest;
 if (!T) { console.error('❌ 模板测试句柄未导出'); process.exit(1); }
@@ -123,7 +123,7 @@ check('单独深度行：不限 → 0', p14.answers.searchDepth, 0);
 check('「A 和 B」拆两列', [p14.answers.corrA, p14.answers.corrB], ['A', 'B']);
 
 // ---- 7. 功能模板列表（每个功能一个窗口） ----
-check('功能列表：10 个功能', T.TEMPLATE_FEATURES.length, 10);
+check('功能列表：11 个功能', T.TEMPLATE_FEATURES.length, 11);
 check('功能列表：每个都有骨架', T.TEMPLATE_FEATURES.every(f => f.skeleton && f.skeleton.includes('目标：')), true);
 check('功能列表：每个都有示例', T.TEMPLATE_FEATURES.every(f => f.example), true);
 check('功能列表：id 唯一', new Set(T.TEMPLATE_FEATURES.map(f => f.id)).size, T.TEMPLATE_FEATURES.length);
@@ -144,7 +144,7 @@ check('切换功能：不串草稿', document.getElementById('tpl-input').value.
 check('切换功能：骨架含分类字段行', document.getElementById('tpl-input').value.includes('分类字段：'), true);
 
 // ---- 9. 智慧入口引导界面：步骤定义 ----
-check('引导：10 个功能都有引导步骤', T.TEMPLATE_FEATURES.every(f => T.TEMPLATE_GUIDES[f.id]), true);
+check('引导：11 个功能都有引导步骤', T.TEMPLATE_FEATURES.every(f => T.TEMPLATE_GUIDES[f.id]), true);
 check('引导：每个引导都有 mode/goal/steps', Object.values(T.TEMPLATE_GUIDES).every(g => g.mode && g.goal && Array.isArray(g.steps) && g.steps.length >= 3), true);
 check('引导：每步有 key/title/type', Object.values(T.TEMPLATE_GUIDES).every(g => g.steps.every(st => st.key && st.title && st.type)), true);
 check('引导：最后一步都是 confirm', Object.values(T.TEMPLATE_GUIDES).every(g => g.steps[g.steps.length - 1].type === 'confirm'), true);
@@ -188,7 +188,20 @@ check('build text：深度默认 3', b('text', { searchDir: 'D:\\x', keywords: '
 check('build presence：关键字', b('presence', { searchDir: 'D:\\x', searchDepth: '1', keywords: '张三；李四' }).keywords, '张三；李四');
 check('build search：路径去空格', b('search', { searchDir: '  D:\\x  ', searchDepth: '1', keywords: '张三' }).searchDir, 'D:\\x');
 
+// ---- 13.5 财务分析大师（smart）----
+check('大师：卡片存在且属于智能组', T.TEMPLATE_FEATURES.some(f => f.id === 'smart' && f.group === '智能'), true);
+check('大师：引导第 1 步是 textarea（提问）', T.TEMPLATE_GUIDES.smart.steps[0].type, 'textarea');
+check('大师：引导最后一步是 confirm', T.TEMPLATE_GUIDES.smart.steps[T.TEMPLATE_GUIDES.smart.steps.length - 1].type, 'confirm');
+check('大师：build 返回问题与目录', T.TEMPLATE_GUIDES.smart.build({ question: ' 张三医生分类 ', searchDir: 'D:\\x' }), { question: '张三医生分类', searchDir: 'D:\\x' });
+check('大师：意图映射表覆盖助手全部功能意图', Object.keys(T.SMART_FEATURE_MAP).sort(), ['aggregate', 'batch_search', 'category_stats', 'correlation', 'count', 'presence', 'recommend', 'search_detail']);
+check('大师：目标词兜底映射覆盖 10 个功能', Object.keys(T.GOAL_TO_FEATURE).sort(), ['aggregate', 'category', 'corr', 'corrTarget', 'count', 'presence', 'recommend', 'search', 'text', 'trend']);
+T.openTemplateFeature('smart');
+check('大师：进入后视图为 wizard', T.templateView, 'wizard');
+T.templateWizard.answers.question = '统计张三医生的病人分为几类，每类多少';
+T.backTemplateFeatureList();
+
 // ---- 13. 视图切换：wizard ⇄ editor ⇄ list ----
+T.openTemplateFeature('corr');   // 先打开一个功能（smart 测试已返回列表，状态已重置）
 T.templateView = 'editor';
 T.renderTemplateView();
 check('切到 editor：editor 显示', document.getElementById('tpl-editor').style.display, 'block');

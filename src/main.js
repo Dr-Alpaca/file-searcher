@@ -2620,6 +2620,7 @@ const TEMPLATE_FEATURES = [
   { id: 'aggregate', icon: '📊', name: '聚合统计', group: '查询模式', desc: '对匹配行求和 / 合计 / 去重', skeleton: '目标：📊 聚合统计\n数据：\n关键字：\n求和字段：', example: '目标：📊 聚合统计\n数据：D:\\医院数据\\2026年\n关键字：内科；外科\n求和字段：金额' },
   { id: 'search', icon: '📄', name: '普通搜索', group: '查询模式', desc: '查看匹配的每一条明细记录', skeleton: '目标：📄 普通搜索\n数据：\n关键字：', example: '目标：📄 普通搜索\n数据：D:\\医院数据\\2026年\n关键字：张三' },
   { id: 'text', icon: '🔍', name: '文本搜索', group: '文本搜索', desc: '在 txt / md / 代码等文本文件里搜文字', skeleton: '目标：📄 文本搜索\n数据：\n关键字：', example: '目标：📄 文本搜索\n数据：D:\\资料\\报告\n关键字：检查报告' },
+  { id: 'smart', icon: '🤖', name: '财务分析大师', group: '智能', desc: '用大白话说想分析什么，自动识别功能并预填好参数，你确认后后台运行', skeleton: '目标：🤖 财务分析大师\n数据：\n问题：', example: '目标：🤖 财务分析大师\n数据：D:\\医院数据\\2026年\n问题：营业额下降，和哪些字段最相关' },
 ];
 
 let templateCurrentFeature = null;   // 当前正在编辑的功能 id（null=在功能列表）
@@ -3215,7 +3216,100 @@ const TEMPLATE_GUIDES = {
     ],
     build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 3), keywords: (a.keywords || '').trim() }; },
   },
+  smart: {
+    mode: 'smart', goal: 'smart', icon: '🤖', title: '财务分析大师',
+    desc: '用大白话说你想分析什么，软件自动识别功能并预填参数',
+    steps: [
+      { key: 'question', label: '你的问题', title: '你想分析什么？', desc: '用大白话描述，例如：统计张三医生的病人分为几类；营业额下降，和哪些字段最相关', type: 'textarea' },
+      { key: 'searchDir', label: '数据目录/文件', title: '数据在哪里？（可选）', desc: '问题里已经带路径可以跳过；否则在这里选择 Excel 文件夹 / 文件', type: 'dir', required: false },
+      { key: 'confirm', title: '确认并交给大师', desc: '确认后软件会：识别问题 → 匹配功能 → 自动填好参数 → 你检查后点后台运行', type: 'confirm' },
+    ],
+    build(a) { return { question: (a.question || '').trim(), searchDir: (a.searchDir || '').trim() }; },
+  },
 };
+
+/** 助手意图 id → 模板功能 id（财务分析大师的映射表） */
+const SMART_FEATURE_MAP = {
+  recommend: 'recommend',
+  category_stats: 'category',
+  presence: 'presence',
+  count: 'count',
+  aggregate: 'aggregate',
+  batch_search: 'search',
+  correlation: 'corr',
+  search_detail: 'search',
+};
+
+/** 模板文字目标类型 goal → 功能 id（兜底识别用） */
+const GOAL_TO_FEATURE = {
+  corr: 'corr', corrTarget: 'corrTarget', category: 'category', trend: 'trend',
+  recommend: 'recommend', presence: 'presence', count: 'count', aggregate: 'aggregate',
+  search: 'search', text: 'text',
+};
+
+/** 按功能抽取问题里的字段（复用智能助手的抽取函数） */
+function smartExtractAnswers(featureId, q) {
+  const ans = {};
+  if (featureId === 'category') {
+    const filter = assistantExtractFilter(q);
+    if (filter) { ans.filterField = filter.field; ans.filterValue = filter.value; }
+    ans.categoryField = assistantExtractCategory(q);
+    const money = assistantExtractNumericField(q, 'money');
+    if (money) ans.sumFields = money;
+  } else if (featureId === 'recommend') {
+    ans.target = assistantExtractNumericField(q, 'money') || '营业额';
+  } else if (featureId === 'corr') {
+    const money = assistantExtractNumericField(q, 'money');
+    if (money) ans.corrA = money;
+    ans.corrB = '';
+  } else if (featureId === 'corrTarget') {
+    ans.corrTarget = assistantExtractNumericField(q, 'money') || '';
+  } else if (featureId === 'trend') {
+    ans.trendField = assistantExtractNumericField(q, 'money') || assistantExtractNumericField(q, 'count') || '金额';
+  } else if (featureId === 'presence' || featureId === 'count' || featureId === 'search' || featureId === 'text') {
+    const kw = assistantExtractKeyword(q);
+    if (kw) ans.keywords = kw;
+  } else if (featureId === 'aggregate') {
+    const kw = assistantExtractKeyword(q);
+    if (kw) ans.keywords = kw;
+    const money = assistantExtractNumericField(q, 'money');
+    if (money) ans.sumFields = money;
+  }
+  return ans;
+}
+
+/** 财务分析大师主流程：识别问题 → 匹配功能 → 预填引导参数（不直接运行，交给用户确认） */
+function smartMasterRun() {
+  const a = templateWizard.answers;
+  const q = (a.question || '').trim();
+  if (!q) { statusText.textContent = '⚠️ 请先描述你想分析什么'; return; }
+  const path = assistantExtractPath(q) || (a.searchDir || '').trim();
+  // 1. 先按智能助手意图匹配
+  const res = matchAssistant(q);
+  let featureId = res.rule ? SMART_FEATURE_MAP[res.rule.id] : null;
+  if (!featureId) {
+    // 2. 兜底：按模板文字目标词识别（趋势/找相关等）
+    const g = detectTemplateGoal('目标：' + q);
+    if (g) featureId = GOAL_TO_FEATURE[g.goal] || null;
+  }
+  if (!featureId) {
+    statusText.textContent = '🤔 没听懂，试试带「统计/搜索/相关/建议/分类/趋势」等词，或换个说法';
+    return;
+  }
+  // 3. 抽取字段 + 合并目录 → 切到该功能的引导界面（预填参数，用户确认后后台运行）
+  const answers = smartExtractAnswers(featureId, q);
+  if (path) answers.searchDir = path;
+  const f = TEMPLATE_FEATURES.find(x => x.id === featureId);
+  templateCurrentFeature = featureId;
+  templateView = 'wizard';
+  templateWizard.step = 0;
+  templateWizard.answers = answers;
+  for (const st of TEMPLATE_GUIDES[featureId].steps) {
+    if (st.default !== undefined && answers[st.key] === undefined) answers[st.key] = st.default;
+  }
+  renderTemplateView();
+  statusText.textContent = '🤖 已识别为「' + (f ? f.name : featureId) + '」，参数已自动填好，检查后点「后台运行」';
+}
 
 /** 按 当前功能+视图 刷新模板面板（list / wizard / editor） */
 function renderTemplateView() {
@@ -3294,6 +3388,8 @@ function renderTemplateWizard() {
     html += '<input type="number" id="tpl-wiz-' + s.key + '" value="' + escapeHtml(String(a[s.key] !== undefined ? a[s.key] : (s.default || '1'))) + '" min="0" max="20" style="width:160px;" />';
   } else if (s.type === 'text') {
     html += '<input type="text" id="tpl-wiz-' + s.key + '" placeholder="' + escapeHtml(s.placeholder || '') + '" value="' + escapeHtml(a[s.key] || '') + '" />';
+  } else if (s.type === 'textarea') {
+    html += '<textarea id="tpl-wiz-' + s.key + '" rows="4" placeholder="' + escapeHtml(s.placeholder || '') + '" style="width:100%;box-sizing:border-box;padding:8px 12px;border:1.5px solid #d1d5db;border-radius:6px;font-size:21px;outline:none;resize:vertical;">' + escapeHtml(a[s.key] || '') + '</textarea>';
   } else if (s.type === 'filter') {
     html += '<div class="guide-row">' +
       '<input type="text" id="tpl-wiz-filter-field" placeholder="筛选字段，如：医生（可留空）" value="' + escapeHtml(a.filterField || '') + '" />' +
@@ -3323,7 +3419,7 @@ function renderTemplateWizard() {
       const selected = await invoke('plugin:dialog|open', { options: { title: '选择 Excel 文件' } });
       if (selected) { a.searchDir = selected; renderTemplateWizard(); }
     });
-  } else if (s.type === 'number' || s.type === 'text') {
+  } else if (s.type === 'number' || s.type === 'text' || s.type === 'textarea') {
     const el = document.getElementById('tpl-wiz-' + s.key);
     if (el) el.addEventListener('input', () => { a[s.key] = el.value; });
   } else if (s.type === 'filter') {
@@ -3379,6 +3475,7 @@ async function runTemplateWizard() {
   if (!g) return;
   // 保存本次引导草稿，返回列表再进入时保留
   templateWizardDrafts[templateCurrentFeature] = JSON.parse(JSON.stringify(templateWizard.answers || {}));
+  if (templateCurrentFeature === 'smart') { smartMasterRun(); return; }   // 财务分析大师：先识别再预填
   const parsed = { mode: g.mode, goal: g.goal, answers: g.build(templateWizard.answers) };
   const tab = createTab(parsed.mode, { background: true });
   if (!tab) { statusText.textContent = '⚠️ 创建后台标签失败'; return; }
