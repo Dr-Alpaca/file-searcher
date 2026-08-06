@@ -4952,6 +4952,12 @@ const kbVectorProgressBar = document.getElementById('kb-vector-progress-bar');
 const kbModelSelect = document.getElementById('kb-model');
 const kbMirror = document.getElementById('kb-mirror');
 const kbSemantic = document.getElementById('kb-semantic');
+const kbRerankModelSelect = document.getElementById('kb-rerank-model');
+const kbRerankBtn = document.getElementById('kb-rerank-btn');
+const kbRerankProgress = document.getElementById('kb-rerank-progress');
+const kbRerankProgressText = document.getElementById('kb-rerank-progress-text');
+const kbRerankProgressBar = document.getElementById('kb-rerank-progress-bar');
+const kbRerank = document.getElementById('kb-rerank');
 
 // 目录输入行（与搜索模式同款交互：可输入可浏览）
 let kbDirSeq = 0;
@@ -5036,6 +5042,7 @@ async function renderKbStatus() {
   if (!kbStatus) return;
   try {
     renderKbVectorStatus();
+    renderKbRerankStatus();
     const st = await invoke('kb_status');
     if (st.file_count === 0) {
       kbStatus.style.display = 'block';
@@ -5063,7 +5070,9 @@ async function kbQuery() {
   kbResults.innerHTML = '<div style="color:var(--text-muted);font-size:19px;">🔍 正在搜索知识库...</div>';
   try {
     const useSemantic = kbSemantic ? kbSemantic.checked : true;
-    const hits = await invoke('kb_query', { query: q, limit: 20, semantic: useSemantic });
+    // 精排只在语义搜索开启时有意义（后端仅在语义路径使用重排）
+    const useRerank = kbRerank ? (kbRerank.checked && useSemantic) : false;
+    const hits = await invoke('kb_query', { query: q, limit: 20, semantic: useSemantic, rerank: useRerank });
     if (!hits || !hits.length) {
       kbResults.innerHTML = '<div style="color:var(--text-muted);font-size:19px;">没有找到相关内容。可以先「🧠 开始学习」再搜索；也可以换个说法（如：金额 / 收入 / 病人）。</div>';
       return;
@@ -5165,10 +5174,64 @@ async function renderKbVectorStatus() {
   }
 }
 
+// ---------- 交叉重排（V2.1）：向量粗排后再精排，纠正误召回 ----------
+// 说明：重排模型是交叉编码器（query+列文本拼接一次前向），比向量余弦更准；
+//       首次使用要下载 bge-reranker-base 约 1.1GB，下载在 Rust 后台线程执行。
+
+// 监听 Rust 端重排模型加载进度（kb-rerank-progress：load 加载 / done 完成）
+async function listenKbRerankProgress() {
+  try {
+    await listen('kb-rerank-progress', (e) => {
+      const p = e.payload || {};
+      if (!kbRerankProgress) return;
+      kbRerankProgress.style.display = 'block';
+      kbRerankProgressText.textContent = p.message || '';
+      if (p.phase === 'load') kbRerankProgressBar.style.width = '15%';
+      else if (p.phase === 'done') kbRerankProgressBar.style.width = '100%';
+    });
+  } catch (_) { /* 非 Tauri 环境忽略 */ }
+}
+
+// 加载重排模型（首次需下载约 1.1GB，请耐心等待）
+async function kbLoadRerank() {
+  if (!kbRerankBtn) return;
+  kbRerankBtn.disabled = true;
+  kbRerankProgress.style.display = 'block';
+  kbRerankProgressBar.style.width = '0%';
+  kbRerankProgressText.textContent = '⏳ 正在准备...（首次需要下载约 1.1GB，请耐心等待）';
+  try {
+    const st = await invoke('kb_load_rerank', { model: kbRerankModelSelect.value, mirror: kbMirror.value.trim() });
+    kbRerankProgressBar.style.width = '100%';
+    kbRerankProgressText.textContent = '✅ 重排模型加载完成，搜索时勾选「🔁 精排」即可使用';
+    await renderKbRerankStatus();
+  } catch (e) {
+    kbRerankProgressText.textContent = '❌ 加载重排模型失败: ' + (e?.message || e) + '（如下载失败，可填写镜像地址如 https://hf-mirror.com 后重试）';
+  } finally {
+    kbRerankBtn.disabled = false;
+  }
+}
+if (kbRerankBtn) kbRerankBtn.addEventListener('click', kbLoadRerank);
+
+// 展示重排模型状态（是否已加载 / 用哪个模型）
+async function renderKbRerankStatus() {
+  const el = document.getElementById('kb-rerank-status');
+  if (!el) return;
+  try {
+    const st = await invoke('kb_rerank_status');
+    const modelLabel = st.model === 'v2m3' ? 'bge-reranker-v2-m3' : 'bge-reranker-base';
+    const loaded = st.loaded ? '✅ 已加载' : '⏳ 未加载（可点上方「🔁 加载重排模型」，或搜索时自动加载）';
+    el.innerHTML = '<div style="font-size:19px;color:var(--text-secondary);margin-top:6px;">🔁 重排模型：' + modelLabel + ' · ' + loaded + '</div>';
+  } catch (e) {
+    el.innerHTML = '<div style="font-size:19px;color:#dc2626;margin-top:6px;">❌ 获取重排状态失败: ' + escapeHtml(e?.message || e) + '</div>';
+  }
+}
+
 // 初始化：默认给一个空目录行；监听学习进度
 addKbDirInput();
 listenKbProgress();
 listenKbVectorProgress();
+listenKbRerankProgress();
+renderKbRerankStatus();
 // ============================================================
 // 调试钩子（CDP 自动化验证 / 控制台排查用）：
 // 把模块内部状态暴露到 window.__FS__，方便脚本读取与断言

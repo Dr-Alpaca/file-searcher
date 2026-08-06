@@ -1812,13 +1812,15 @@ fn kb_status(app_handle: tauri::AppHandle) -> Result<knowledge::KbStatus, String
 
 /// 查询知识库：用大白话描述要找的数据，返回最相关的 文件/表/列。
 /// semantic=true 且已有向量时，走"向量语义 + 关键字 RRF 融合"；否则退回纯关键字。
-/// async + spawn_blocking：模型首次加载/向量余弦计算都不卡 UI 线程。
+/// rerank=true 时再加载交叉编码器对粗排 top-30 精排（更准，首次需下载约 1.1GB）。
+/// async + spawn_blocking：模型首次加载/向量余弦/重排都不卡 UI 线程。
 #[tauri::command]
 async fn kb_query(
     app_handle: tauri::AppHandle,
     query: String,
     limit: Option<usize>,
     semantic: Option<bool>,
+    rerank: Option<bool>,
 ) -> Result<Vec<knowledge::KbMatch>, String> {
     let data_dir = app_handle
         .path()
@@ -1827,6 +1829,7 @@ async fn kb_query(
     let db_path = knowledge::kb_db_path(&data_dir);
     let cache_dir = data_dir.join("knowledge").join("models");
     let limit = limit.unwrap_or(20);
+    let use_rerank = rerank.unwrap_or(false);
     if !semantic.unwrap_or(true) {
         return knowledge::query(&db_path, &query, limit);
     }
@@ -1846,7 +1849,25 @@ async fn kb_query(
             );
             *guard = Some(knowledge::load_embedding_model(&cache_dir, &model_name, "")?);
         }
-        knowledge::query_semantic(&db_path, &query, limit, guard.as_mut().unwrap())
+        // 请求了重排：懒加载交叉编码器（首次下载约 1.1GB，有进度提示）
+        let mut rr_guard = if use_rerank {
+            let mut g = knowledge::kb_reranker().lock().map_err(|e| format!("重排模型锁失败: {}", e))?;
+            if g.is_none() {
+                let model_name = knowledge::kb_reranker_model_name().unwrap_or_else(|| "base".into());
+                let _ = app_handle.emit(
+                    "kb-rerank-progress",
+                    serde_json::json!({ "phase": "load", "done": 0, "total": 0, "message": format!("正在加载重排模型 {}（首次使用需下载约 1.1GB，请耐心等待）...", model_name) }),
+                );
+                *g = Some(knowledge::load_reranker_model(&cache_dir, &model_name, "")?);
+            }
+            Some(g)
+        } else {
+            None
+        };
+        knowledge::query_semantic(
+            &db_path, &query, limit, guard.as_mut().unwrap(),
+            rr_guard.as_mut().map(|g| g.as_mut().unwrap()),
+        )
     })
     .await
     .map_err(|e| format!("查询后台任务失败: {}", e))?;
@@ -1929,6 +1950,66 @@ fn kb_model_status(app_handle: tauri::AppHandle) -> Result<knowledge::KbVectorSt
     knowledge::vector_status(&db_path, &cache_dir)
 }
 
+/// 加载重排模型（交叉编码器，后台线程执行不卡 UI）。
+/// 首次使用要下载模型（bge-reranker-base 约 1.1GB），进度走 kb-rerank-progress 事件。
+#[tauri::command]
+async fn kb_load_rerank(
+    app_handle: tauri::AppHandle,
+    model: Option<String>,
+    mirror: Option<String>,
+) -> Result<knowledge::KbRerankStatus, String> {
+    let data_dir = app_handle
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("无法获取应用数据目录: {}", e))?;
+    let cache_dir = data_dir.join("knowledge").join("models");
+    let model_name = model.unwrap_or_else(|| "base".into());
+    let mirror = mirror.unwrap_or_default();
+    let cache_str = cache_dir.to_string_lossy().to_string();
+
+    let inner = tauri::async_runtime::spawn_blocking(move || -> Result<knowledge::KbRerankStatus, String> {
+        let _ = app_handle.emit(
+            "kb-rerank-progress",
+            serde_json::json!({ "phase": "load", "done": 0, "total": 0, "message": format!("正在加载重排模型 {}（首次使用需下载约 1.1GB，请耐心等待）...", model_name) }),
+        );
+        // 懒加载单例（已加载则直接复用）
+        let mut guard = knowledge::kb_reranker().lock().map_err(|e| format!("重排模型锁失败: {}", e))?;
+        if guard.is_none() {
+            *guard = Some(knowledge::load_reranker_model(&cache_dir, &model_name, &mirror)?);
+        }
+        // 【踩坑】这里不能持锁再调 reranker_status()：std Mutex 不可重入，
+        // 加载期间已持有 kb_reranker() 锁，再 lock 会自死锁并拖死整个 IPC。
+        // 因此直接构造状态返回，不重复加锁；构造完先 drop 释放锁。
+        let status = knowledge::KbRerankStatus {
+            loaded: true,
+            model: model_name.clone(),
+            cache_dir: cache_str.clone(),
+        };
+        drop(guard);
+        let _ = app_handle.emit(
+            "kb-rerank-progress",
+            serde_json::json!({ "phase": "done", "done": 1, "total": 1, "message": "重排模型加载完成" }),
+        );
+        Ok(status)
+    })
+    .await
+    .map_err(|e| format!("加载重排模型后台任务失败: {}", e))?;
+    inner
+}
+
+/// 重排模型状态：是否已加载 / 用的哪个模型（供前端状态卡展示）
+/// 用 async：内部要锁重排模型单例，若正好有查询在精排（持锁），
+/// 同步命令在主线程上等锁会拖死整个 IPC（此前踩坑）。
+#[tauri::command]
+async fn kb_rerank_status(app_handle: tauri::AppHandle) -> Result<knowledge::KbRerankStatus, String> {
+    let data_dir = app_handle
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("无法获取应用数据目录: {}", e))?;
+    let cache_dir = data_dir.join("knowledge").join("models").to_string_lossy().to_string();
+    Ok(knowledge::reranker_status(&cache_dir))
+}
+
 
 // ============================================================
 // 多窗口：标签页拖出成新窗口 / 塞回主窗口
@@ -2003,7 +2084,7 @@ pub fn run() {
             Ok(())
         })
         // 注册命令：把 search_files 函数暴露给前端
-        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, export_results_to_excel, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes, analyze_category_stats, analyze_trend, analyze_correlation, analyze_correlation_target, analyze_recommendations, kb_learn, kb_status, kb_query, kb_clear, kb_vectorize, kb_model_status, create_detached_window, claim_detached_payload])
+        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, export_results_to_excel, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes, analyze_category_stats, analyze_trend, analyze_correlation, analyze_correlation_target, analyze_recommendations, kb_learn, kb_status, kb_query, kb_clear, kb_vectorize, kb_model_status, kb_load_rerank, kb_rerank_status, create_detached_window, claim_detached_payload])
         // 加载配置并运行
         .run(tauri::generate_context!())
         // 如果出错，直接崩溃并显示错误信息

@@ -37,7 +37,7 @@
         </button>
       </nav>
       <div class="sidebar-footer">
-        <div id="sidebar-version">v2.11.0</div>
+        <div id="sidebar-version">v2.12.0</div>
         <button id="sidebar-toggle" class="sidebar-toggle" title="收起侧边栏">«</button>
       </div>
     </aside>
@@ -50,7 +50,7 @@
         <div class="topbar-brand">
           <span class="topbar-logo">⚡</span>
           <span class="topbar-title">Flash Searcher</span>
-          <span class="topbar-version" id="app-version">v2.11.0</span>
+          <span class="topbar-version" id="app-version">v2.12.0</span>
         </div>
         <div class="topbar-actions">
           <button id="btn-theme-toggle" class="topbar-btn" title="切换深色 / 浅色主题">🌙 深色模式</button>
@@ -295,12 +295,32 @@
         </div>
         <div id="kb-vector-status"></div>
 
+        <!-- ③.5 交叉重排：向量粗排后再用交叉编码器精排，纠正"长得像但意思不对"的误召回 -->
+        <div class="batch-row" style="align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px;">
+          <span style="font-size:20px;font-weight:600;color:var(--text-secondary);">🔁 交叉重排（更准）：</span>
+          <select id="kb-rerank-model" style="padding:6px 10px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;">
+            <option value="base">bge-reranker-base（推荐：中英/约1.1GB）</option>
+            <option value="v2m3">bge-reranker-v2-m3（更强：多语/约2.3GB）</option>
+          </select>
+          <button id="kb-rerank-btn" class="btn btn-primary">🔁 加载重排模型</button>
+        </div>
+        <div id="kb-rerank-progress" style="display:none;margin-top:8px;">
+          <div style="font-size:19px;color:var(--text-secondary);" id="kb-rerank-progress-text"></div>
+          <div style="height:8px;background:var(--border);border-radius:4px;margin-top:6px;overflow:hidden;">
+            <div id="kb-rerank-progress-bar" style="height:100%;width:0%;background:#22c55e;transition:width .2s;"></div>
+          </div>
+        </div>
+        <div id="kb-rerank-status"></div>
+
         <!-- ② 查询区：用大白话搜索 -->
         <div class="search-row" style="margin-top:10px;margin-bottom:0;">
           <div class="search-input-group" style="flex:1;">
             <div class="search-input-row">
               <label style="display:flex;align-items:center;gap:6px;font-size:19px;color:var(--text-secondary);white-space:nowrap;cursor:pointer;" title="语义搜索：理解"意思"而不是只认字（需要先生成向量索引）">
                 <input type="checkbox" id="kb-semantic" checked style="width:18px;height:18px;cursor:pointer;" /> 🧠 语义搜索
+              </label>
+              <label style="display:flex;align-items:center;gap:6px;font-size:19px;color:var(--text-secondary);white-space:nowrap;cursor:pointer;" title="交叉重排：用重排模型对搜索结果精排，更准但需先在上方加载重排模型（约1.1GB）">
+                <input type="checkbox" id="kb-rerank" style="width:18px;height:18px;cursor:pointer;" /> 🔁 精排
               </label>
               <input type="text" id="kb-query" placeholder="用大白话描述你要找的数据，例如：门诊收入 / 病人分类 / 医保报销 / 金额" style="flex:1;padding:8px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:21px;font-family:var(--font-sans);outline:none;" />
               <button id="kb-query-btn" class="btn btn-primary">🔍 搜索知识库</button>

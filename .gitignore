@@ -11,3 +11,4 @@ Thumbs.db
 # IDE 配置（可选排除）
 .vscode/
 .idea/
+tauri-dev.log

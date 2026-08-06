@@ -971,6 +971,87 @@ pub fn kb_model() -> &'static std::sync::Mutex<Option<fastembed::TextEmbedding>>
     KB_MODEL.get_or_init(|| std::sync::Mutex::new(None))
 }
 
+// ---------- 重排模型（V2.1：交叉编码器精排） ----------
+// 为什么需要重排：向量模型是"双塔"（query 和 列文本各自编码再算余弦），
+// 只能粗看整体语义；重排模型是"交叉编码器"（query 与列文本拼接后一次前向），
+// 能看词与词的交互，排序更准。用法：先用 RRF 粗排取 top-N，再精排取 top-k。
+
+/// 重排模型单例（懒加载）：与 KB_MODEL 同样的"全局静态"模式，
+/// async 命令里可以安全锁住并传 &mut 给查询函数（不卡 UI、无 State 生命周期问题）。
+pub static KB_RERANKER: std::sync::OnceLock<std::sync::Mutex<Option<fastembed::TextRerank>>> =
+    std::sync::OnceLock::new();
+
+/// 记录当前加载的重排模型名（base/v2m3），供状态卡展示（TextRerank 不暴露模型名）
+static KB_RERANK_MODEL: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
+    std::sync::OnceLock::new();
+
+/// 获取重排模型单例引用
+pub fn kb_reranker() -> &'static std::sync::Mutex<Option<fastembed::TextRerank>> {
+    KB_RERANKER.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// 当前重排模型名（还没加载过返回空）
+pub fn kb_reranker_model_name() -> Option<String> {
+    KB_RERANK_MODEL
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+}
+
+/// 模型名 → fastembed 重排模型。base=中英默认（约 1.1GB），v2m3=多语更强但更大（约 2.3GB）
+pub fn pick_reranker_model(name: &str) -> fastembed::RerankerModel {
+    match name {
+        "v2m3" => fastembed::RerankerModel::BGERerankerV2M3,
+        _ => fastembed::RerankerModel::BGERerankerBase,
+    }
+}
+
+/// 加载重排模型（阻塞操作，调用方应放在后台线程）。
+/// 与 load_embedding_model 同样的镜像处理（空镜像必须清掉残留 HF_ENDPOINT，见踩坑记录）
+pub fn load_reranker_model(
+    cache_dir: &Path,
+    model_name: &str,
+    mirror: &str,
+) -> Result<fastembed::TextRerank, String> {
+    if mirror.trim().is_empty() {
+        std::env::remove_var("HF_ENDPOINT");
+    } else {
+        std::env::set_var("HF_ENDPOINT", mirror.trim());
+    }
+    let model = pick_reranker_model(model_name);
+    let options = fastembed::RerankInitOptions::new(model)
+        .with_cache_dir(cache_dir.to_path_buf())
+        .with_show_download_progress(true)
+        .with_intra_threads(4);
+    let reranker = fastembed::TextRerank::try_new(options)
+        .map_err(|e| format!("加载重排模型失败（可尝试填写镜像地址后重试）: {}", e))?;
+    // 记录模型名，供状态卡展示
+    *KB_RERANK_MODEL
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .map_err(|e| e.to_string())? = Some(model_name.to_string());
+    Ok(reranker)
+}
+
+/// 重排模型状态（页面展示用）
+#[derive(Debug, Serialize, Clone)]
+pub struct KbRerankStatus {
+    pub loaded: bool,     // 模型是否已加载进内存
+    pub model: String,    // base / v2m3
+    pub cache_dir: String,
+}
+
+/// 重排模型状态查询
+pub fn reranker_status(cache_dir: &str) -> KbRerankStatus {
+    let loaded = kb_reranker().lock().map(|g| g.is_some()).unwrap_or(false);
+    KbRerankStatus {
+        loaded,
+        model: kb_reranker_model_name().unwrap_or_else(|| "base".into()),
+        cache_dir: cache_dir.to_string(),
+    }
+}
+
 /// 模型名 → fastembed 具体模型（small=快速默认，large=更准但更慢更大）
 pub fn pick_embedding_model(name: &str) -> fastembed::EmbeddingModel {
     match name {
@@ -1219,6 +1300,25 @@ pub fn rrf_fuse(kw_ranked: &[usize], sem_ranked: &[usize], k: f64) -> Vec<(usize
     list
 }
 
+/// sigmoid：把重排模型的 logits 分数映射到 0~1（可理解为"相关概率"）
+fn sigmoid(x: f32) -> f32 {
+    1.0 / (1.0 + (-x).exp())
+}
+
+/// 精排后取最终顺序（纯函数，便于单测）：
+/// candidates 是粗排候选列下标；rerank 是重排结果，每项 (候选相对下标, 分数)；
+/// 有重排时按分数降序，没有时保持粗排顺序；最后统一截取前 limit 个。
+fn final_order(candidates: &[usize], rerank: Option<&[(usize, f32)]>, limit: usize) -> Vec<usize> {
+    match rerank {
+        Some(scores) => {
+            let mut sorted = scores.to_vec();
+            sorted.sort_by(|a, b| b.1.total_cmp(&a.1));
+            sorted.into_iter().map(|(ci, _)| candidates[ci]).take(limit).collect()
+        }
+        None => candidates.iter().copied().take(limit).collect(),
+    }
+}
+
 /// 列查询基座（关键字与语义两条查询路径共用的列信息）
 struct KbMatchBase {
     file: String,
@@ -1234,12 +1334,14 @@ struct KbMatchBase {
 }
 
 /// 语义查询：问题 → 向量 → 与所有列向量算余弦 → 与 V1 关键字打分做 RRF 融合。
+/// 传了 reranker（交叉编码器）时，再对粗排 top-30 做精排，纠正向量误召回。
 /// 没有向量时自动退回纯关键字 query()。
 pub fn query_semantic(
     db_path: &str,
     raw_query: &str,
     limit: usize,
     model: &mut fastembed::TextEmbedding,
+    reranker: Option<&mut fastembed::TextRerank>,
 ) -> Result<Vec<KbMatch>, String> {
     let conn = open_db(db_path)?;
     let q = raw_query.trim().to_lowercase();
@@ -1346,10 +1448,38 @@ pub fn query_semantic(
     sem_ranked.truncate(60);
     let sem_ranked: Vec<usize> = sem_ranked.iter().map(|(i, _)| *i).collect();
 
-    // 4. RRF 融合 + 组装结果
+    // 4. RRF 融合 → 粗排候选（只取前 30 名参与精排：列很多时对全部列精排太慢，
+    //    而 RRF 前 30 名之后基本是无关列，重排也救不回来）
     let fused = rrf_fuse(&kw_ranked, &sem_ranked, 60.0);
+    let fused_map: HashMap<usize, f64> = fused.iter().copied().collect();
+    let candidates: Vec<usize> = fused.iter().take(30).map(|(idx, _)| *idx).collect();
+
+    // 4.1 交叉编码器精排：问题与每列文本拼接后一次前向，分数是 logits（可为负）
+    let mut rerank_scores: HashMap<usize, f32> = HashMap::new(); // 列下标 → sigmoid 相关度
+    let rerank_pairs: Option<Vec<(usize, f32)>> = if let Some(rr) = reranker {
+        // 拼重排输入文本（与向量化时同一套 build_column_text，保证口径一致）
+        let docs: Vec<String> = candidates
+            .iter()
+            .map(|&idx| {
+                let (base, _) = &cols[idx];
+                build_column_text(&base.col, &base.sheet, &base.filename, &base.value_type, &base.samples)
+            })
+            .collect();
+        let results = rr
+            .rerank(raw_query.trim().to_string(), docs, false, Some(16))
+            .map_err(|e| format!("重排失败: {}", e))?;
+        for r in &results {
+            rerank_scores.insert(candidates[r.index], sigmoid(r.score));
+        }
+        Some(results.iter().map(|r| (r.index, r.score)).collect())
+    } else {
+        None
+    };
+
+    // 4.2 按最终顺序（重排时按重排分数降序）组装结果
+    let ordered = final_order(&candidates, rerank_pairs.as_deref(), limit.max(1));
     let mut results: Vec<KbMatch> = Vec::new();
-    for (idx, rrf) in fused.into_iter().take(limit.max(1)) {
+    for idx in ordered {
         let (base, vec) = &cols[idx];
         let cosine = fastembed::similarity::cosine_similarity(&qv, vec) as f64;
         let (_, kw_why) =
@@ -1358,8 +1488,15 @@ pub fn query_semantic(
         if !kw_why.is_empty() {
             why.push_str(&format!("；关键字：{}", kw_why));
         }
-        // RRF 分数很小（0.01~0.03），乘系数映射到 0-100 便于展示
-        let score = (rrf * 2500.0 + 5.0).min(100.0);
+        // 有重排：分数用 sigmoid 相关度（与排序一致，0-100）；没有则退回 RRF 映射
+        let score = if let Some(&sig) = rerank_scores.get(&idx) {
+            why.push_str(&format!("；重排相关度 {:.2}", sig));
+            (sig * 100.0).round().clamp(0.0, 100.0) as f64
+        } else {
+            let rrf = fused_map.get(&idx).copied().unwrap_or(0.0);
+            // RRF 分数很小（0.01~0.03），乘系数映射到 0-100 便于展示
+            (rrf * 2500.0 + 5.0).min(100.0)
+        };
         results.push(KbMatch {
             file: base.file.clone(),
             sheet: base.sheet.clone(),
@@ -1653,5 +1790,31 @@ mod tests {
     fn test_build_column_text() {
         let t = build_column_text("病种", "1月", "2026年患者检查汇总.xlsx", "text", &["高血压".into(), "糖尿病".into()]);
         assert!(t.contains("病种") && t.contains("1月") && t.contains("患者") && t.contains("高血压"));
+    }
+
+    /// sigmoid：0 → 0.5，正分趋近 1，负分趋近 0（重排 logits 的展示映射）
+    #[test]
+    fn test_sigmoid_bounds() {
+        assert!((sigmoid(0.0) - 0.5).abs() < 1e-6);
+        assert!(sigmoid(10.0) > 0.999);
+        assert!(sigmoid(-10.0) < 0.001);
+    }
+
+    /// 精排顺序：重排分数降序 + 只取 limit 个 + 映射回真实列下标
+    #[test]
+    fn test_final_order_rerank() {
+        let candidates = vec![3, 1, 2, 0]; // 粗排顺序：列3,列1,列2,列0
+        // 重排结果（候选相对下标, 分数）：候选0号(列3)最低，候选1号(列1)最高
+        let rerank = vec![(0, -1.0_f32), (1, 9.0), (2, 3.0), (3, 5.0)];
+        let order = final_order(&candidates, Some(&rerank), 2);
+        assert_eq!(order, vec![1, 0], "应取 列1(9.0) 和 列3(5.0)");
+    }
+
+    /// 无重排时按粗排顺序截取
+    #[test]
+    fn test_final_order_no_rerank() {
+        let candidates = vec![3, 1, 2, 0];
+        let order = final_order(&candidates, None, 2);
+        assert_eq!(order, vec![3, 1]);
     }
 }

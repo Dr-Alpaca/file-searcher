@@ -1294,7 +1294,51 @@ Excel 面板「添加目录」旁加「🗑 清空索引」按钮，调用 `clea
 4. **async 命令不能把 tauri::State 移进 spawn_blocking**：模型单例改用全局 static OnceLock<Mutex<Option<TextEmbedding>>>，绕开 State<'r,T> 生命周期跨 await 的编译问题。
 5. **模型缓存位置**：fastembed 的 pull_from_hf 优先读 HF_HOME 环境变量，其次才是 with_cache_dir；未设置 HF_HOME 时缓存在 AppData/knowledge/models（按 HF 标准 layouts/models--Xenova--bge-small-zh-v1.5/snapshots/... 存放），二次启动直接命中不重新下载。
 
-**V2 遗留（V3 计划）：**
-- 语义搜索结果里「联系电话/辅助」这类非金额数字列的误入（向量相似度 0.45 左右），后续可加"数值列语义召回限制"或重排阈值。
+**V2.1 交叉重排实现完成（2026-08-07，已提交）：**
+- 原理：向量模型是"双塔"（query 与列文本各自编码再算余弦，只能粗看整体语义）；重排模型是"交叉编码器"（query 与列文本拼接后一次前向，能看词与词交互），排序更准。
+- 模型：默认 `BGE-reranker-base`（BAAI/bge-reranker-base，中英，约 1.1GB）；可选 `BGE-reranker-v2-m3`（多语更强但约 2.3GB）。懒加载单例（与 embedding 模型同款全局 static 模式），首次下载走 hf-hub 缓存（`AppData/knowledge/models`），之后加载 <5 秒。
+- 流程：query_semantic 先 RRF 粗排取 top-30 → 交叉编码器对这 30 个候选精排 → 按重排分数降序取 top-k；展示分数改用 sigmoid(重排logits)*100，命中原因追加「重排相关度 xx」。
+- 前端：知识库页「🔁 交叉重排」区（模型选择 + 加载按钮 + 进度 + 状态卡），查询行新增「🔁 精排」勾选框；kb_query 新增 rerank 参数，kb_load_rerank / kb_rerank_status 新命令（已注册）。
+- CDP 端到端验证（真实文件 17 列）：
+  - 「医保」：无重排时 医保 88 分、备注/补助类型/红会金额 44-46 分误召回；重排后 医保 84 分稳居第一，误召回列掉到 4-7 分。
+  - 「病人有哪些类别」：无重排 病种 47 分 + 家庭地址/性别/姓名 43-46 分混在一起；重排后 病种 64 分第一，身份列掉到 13-35。
+  - 「联系电话」：无重排 家属电话/家庭地址 43-46 分误召回；重排后 联系电话 85 分第一，其余 0-22 分。
+- Rust 单测 36 通过（新增 sigmoid 边界 / 精排顺序映射 / 无重排退化为粗排 3 例）；前端测试 73/78/37 全绿。
+
+**V2.1 踩坑记录（重要）：**
+1. **持锁调用状态查询导致自死锁，拖死整个 IPC（最坑）**：kb_load_rerank 在 spawn_blocking 里先 kb_reranker().lock()（握重排单例锁），加载完成后又调用 reranker_status()（内部再次 kb_reranker().lock()）——std Mutex 不可重入，同一线程二次加锁直接死锁。加载闭包永远不返回；随后任何**同步命令**（如 kb_rerank_status）在主线程上等这把锁 → 主线程被占死 → 整个 IPC 全挂（页面 JS 还能跑，但所有 invoke 无响应）。现象排查：TextRerank::try_new 明明成功（日志打印到 step3），进程 CPU 全闲、无网络连接，但所有命令超时。修复：持锁期间不调 reranker_status，直接构造 KbRerankStatus 返回并先 drop(guard)；同时把 kb_rerank_status 改 async，避免同步命令在主线程上等锁。
+2. **bge-reranker-base 首次下载约 1.1GB**：本机官方源 40 分钟才下完（期间偶发断流，hf-hub 自动断点续传）；Content-Length 核对与官方一致（1,112,459,588 字节）。快照目录里 0 字节文件是 Windows 符号链接（ReparsePoint），不是损坏——hf-hub 在 Windows 上以相对路径 symlink 指向 blobs，属正常缓存结构。
+
+**V3 计划（下一步候选）：**
+- 语义检索误召回已由 V2.1 精排基本解决；下一步可做 **BGE-M3 稀疏召回实验**（词项精确命中 + dense + 关键字三路 RRF，模型约 2GB，需实测）。
 - bge-large-zh 与 GPU（directml feature）加速：等用户反馈小模型效果不够再上。
 - 本地小模型解读（V3）：llama.cpp GGUF 对检索到的表/列生成财务解读。
+
+## 五、联网学习笔记（2026-08-06，fastembed-rs 进阶 / 本地向量库 / 本地 LLM 生态）
+
+> 依据用户规则持续联网学习并整理，供后续功能直接落地。
+
+### 5.1 fastembed-rs（本地已装 5.17.4）重排（cross-encoder）能力 ✅ 已核对源码并落地（V2.1）
+- **TextRerank**：`TextRerank::try_new(RerankInitOptions::new(RerankerModel::xxx).with_cache_dir(..).with_show_download_progress(true))`。
+- `rerank(query, documents, return_documents, batch_size) -> Vec<RerankResult>`：**直接返回按分数降序的候选**，`RerankResult{ document, score, index }`，index 是候选列表下标。
+- 内置模型（src/models/reranking.rs 核对）：
+  - `BGERerankerBase`（BAAI/bge-reranker-base，中英，onnx/model.onnx）——中文默认首选
+  - `BGERerankerV2M3`（rozgo/bge-reranker-v2-m3，多语更强但更大，model.onnx + model.onnx.data）
+  - `JINARerankerV1TurboEn`（仅英文）
+  - `JINARerankerV2BaseMultiligual`（多语）
+- 与 embedding 不同：重排是交叉编码器，query 与每篇文档拼接后一次前向，分数是 logits（可为负），展示时用 sigmoid 映射到 0-1。**用法建议**：先 RRF/粗排取 top-N（如 30），再重排精排取 top-k，避免对全部列跑重排（列多时太慢）。
+
+### 5.2 BGE-M3 联合嵌入（Joint Embedding）
+- `Bgem3Embedding`（gpahal/bge-m3-onnx-int8，1024 维，单次前向同时输出 **dense + sparse + ColBERT**）：稠密向量管语义、稀疏向量管词项精确命中、ColBERT 管 token 级细粒度相似度。
+- 意义：中文场景"词项精确命中"比纯稠密更稳（如"医保报销"与"医保"），可在 V2.2 用稀疏部分做词项召回，与稠密+关键字三路 RRF。
+- 代价：模型约 2GB，内存/首次下载较大，且 ONNX 量化版为社区转换（gpahal/bge-m3-onnx-int8），需实测效果再决定是否替换 bge-small-zh。
+
+### 5.3 本地语义文件搜索参考项目
+- **vecDir**（Tauri + Rust + sqlite-vec 的本地语义文件搜索）：与本项目技术栈（Tauri/Rust/SQLite）几乎一致，验证了"本地向量检索 = SQLite + ONNX embedding"这条路完全可行。
+- **sqlite-vec / sqlite-vector-rs**：SQLite 官方生态向量扩展；V2 暂用 Rust 内存余弦（列数通常 < 千级，够快），若列数上万再迁移到 sqlite-vec。
+- **fastembed README 提示**：官方建议文档加 `passage:` 前缀、query 加 `query:` 前缀以提升检索一致性；但 bge-zh 中文社区实践通常不加，需实测对比——V2 当前未加前缀，实测效果已可用。
+
+### 5.4 本地财务 LLM 生态（V3 备选）
+- **llama.cpp GGUF 量化**：1.5B~3B 中文模型（如 Qwen2.5-1.5B-Instruct 的 Q4_K_M 约 1GB）可在普通电脑 CPU 上跑，"翻译+解读"而不负责计算，与 TableLLM/SpreadsheetAgent 的"模型翻译、引擎计算"分工一致。
+- **Ollama / LM Studio**：成熟的本地模型运行时，可通过 HTTP API 从 Tauri 侧调用，省去自己集成 llama.cpp 的工程量；缺点是用户机器要另装软件（与"开箱即用"目标冲突，打包内置 llama.cpp 为优先）。
+- 下一功能优先做 **BGE-reranker 精排**（改动小、直接提升 V2 检索准确率），再做 BGE-M3 稀疏召回实验，最后才上 V3 LLM 解读。
