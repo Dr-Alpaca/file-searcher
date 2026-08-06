@@ -3091,14 +3091,19 @@ async function runBackgroundTemplateTab(tab, parsed) {
 
   if (parsed.mode === 'guide') {
     const defDepth = (depth === null) ? 1 : depth;
+    // 区域关键字（恢复 v2.3 能力）：从源文件指定区域读取名单，再逐一到搜索范围里判断
+    const isRange = a.keywordSource === 'range';
     tab.state = {
       mode: 'guide',
       guide: {
         step: guide.steps.length - 1,
         answers: {
           mode: parsed.goal,
-          searchType: 'single',
+          searchType: isRange ? 'range' : 'single',
           keyword: a.keywords || '',
+          sourceFile: a.sourceFile || '',
+          sourceSheet: a.sourceSheet || '',
+          sourceRange: a.sourceRange || '',
           searchDir: a.searchDir || '',
           searchFile: '',
           searchSheets: '',
@@ -3112,7 +3117,7 @@ async function runBackgroundTemplateTab(tab, parsed) {
       },
     };
     const config = {
-      keywords: (a.keywords || '').split(/[;；\r\n]+/).map(s => s.trim()).filter(Boolean),
+      keywords: isRange ? [] : (a.keywords || '').split(/[;；\r\n]+/).map(s => s.trim()).filter(Boolean),
       root_dirs: [a.searchDir],
       enable_associative: false,
       associative_columns: '',
@@ -3129,8 +3134,19 @@ async function runBackgroundTemplateTab(tab, parsed) {
       distinct_fields: '',
       total_fields: '',
     };
+    if (isRange) {
+      // 区域关键字：走 batch_search_excel（源文件+表+范围）；逐行展开不去重（与 v2.3 引导默认一致）
+      config.source_file = a.sourceFile;
+      config.source_sheet = a.sourceSheet || '';
+      config.cell_range = a.sourceRange;
+      config.search_dirs = [a.searchDir];
+      config.link_source_col = '';
+      config.link_target_col = '';
+      config.link_threshold = 0.5;
+      config.dedup_keywords = false;
+    }
     try {
-      const data = await invoke('search_excel', { config });
+      const data = isRange ? await invoke('batch_search_excel', { config }) : await invoke('search_excel', { config });
       const result = { loading: false, error: null, data };
       if (tab.id === activeTabId) {
         guide.answers._results = result;
@@ -3312,10 +3328,16 @@ const TEMPLATE_GUIDES = {
     steps: [
       { key: 'searchDir', label: '数据目录/文件', title: '数据在哪里？', desc: '选择或输入 Excel 文件夹 / 单个文件', type: 'dir' },
       { key: 'searchDepth', label: '搜索深度', title: '搜索深度', desc: '0=不限，1=只搜根目录，2=再进一层…', type: 'number', default: '1' },
-      { key: 'keywords', label: '关键字', title: '要判断哪些关键字？', desc: '多个用分号分隔，逐一判断是否出现', type: 'text', placeholder: '如：张三；住院号12345' },
+      { key: 'keywordSource', label: '关键字来源', title: '关键字从哪里来？', desc: '手动输入，或从 Excel 文件指定区域读取（适合大量名单）', type: 'choice',
+        options: [
+          { value: 'manual', label: '⌨️ 手动输入', desc: '输入一个或多个关键字，分号分隔' },
+          { value: 'range', label: '📋 从 Excel 区域读取', desc: '从某个文件的某个工作表区域读取所有名字 / 号码（如 G1:G10000）' }
+        ] },
+      { key: 'source', label: '关键字来源区域', title: '关键字在哪个区域？', desc: '源文件 + 工作表 + 单元格范围（如 G1:G10000）', type: 'source', condition: (a) => a.keywordSource === 'range' },
+      { key: 'keywords', label: '关键字', title: '要判断哪些关键字？', desc: '多个用分号分隔，逐一判断是否出现', type: 'text', placeholder: '如：张三；住院号12345', condition: (a) => a.keywordSource !== 'range' },
       { key: 'confirm', title: '确认并后台运行', desc: '确认无误后点「后台运行」', type: 'confirm' },
     ],
-    build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 1), keywords: (a.keywords || '').trim() }; },
+    build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 1), keywords: (a.keywords || '').trim(), keywordSource: a.keywordSource || 'manual', sourceFile: (a.sourceFile || '').trim(), sourceSheet: (a.sourceSheet || '').trim(), sourceRange: (a.sourceRange || '').trim() }; },
   },
   count: {
     mode: 'guide', goal: 'count', icon: '🔢', title: '统计出现次数',
@@ -3323,10 +3345,16 @@ const TEMPLATE_GUIDES = {
     steps: [
       { key: 'searchDir', label: '数据目录/文件', title: '数据在哪里？', desc: '选择或输入 Excel 文件夹 / 单个文件', type: 'dir' },
       { key: 'searchDepth', label: '搜索深度', title: '搜索深度', desc: '0=不限，1=只搜根目录，2=再进一层…', type: 'number', default: '1' },
-      { key: 'keywords', label: '关键字', title: '要统计哪些关键字？', desc: '多个用分号分隔，逐一统计出现行数', type: 'text', placeholder: '如：张三；李四' },
+      { key: 'keywordSource', label: '关键字来源', title: '关键字从哪里来？', desc: '手动输入，或从 Excel 文件指定区域读取（适合大量名单）', type: 'choice',
+        options: [
+          { value: 'manual', label: '⌨️ 手动输入', desc: '输入一个或多个关键字，分号分隔' },
+          { value: 'range', label: '📋 从 Excel 区域读取', desc: '从某个文件的某个工作表区域读取所有名字 / 号码（如 G1:G10000）' }
+        ] },
+      { key: 'source', label: '关键字来源区域', title: '关键字在哪个区域？', desc: '源文件 + 工作表 + 单元格范围（如 G1:G10000）', type: 'source', condition: (a) => a.keywordSource === 'range' },
+      { key: 'keywords', label: '关键字', title: '要统计哪些关键字？', desc: '多个用分号分隔，逐一统计出现行数', type: 'text', placeholder: '如：张三；李四', condition: (a) => a.keywordSource !== 'range' },
       { key: 'confirm', title: '确认并后台运行', desc: '确认无误后点「后台运行」', type: 'confirm' },
     ],
-    build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 1), keywords: (a.keywords || '').trim() }; },
+    build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 1), keywords: (a.keywords || '').trim(), keywordSource: a.keywordSource || 'manual', sourceFile: (a.sourceFile || '').trim(), sourceSheet: (a.sourceSheet || '').trim(), sourceRange: (a.sourceRange || '').trim() }; },
   },
   aggregate: {
     mode: 'guide', goal: 'aggregate', icon: '📊', title: '聚合统计',
@@ -3334,11 +3362,17 @@ const TEMPLATE_GUIDES = {
     steps: [
       { key: 'searchDir', label: '数据目录/文件', title: '数据在哪里？', desc: '选择或输入 Excel 文件夹 / 单个文件', type: 'dir' },
       { key: 'searchDepth', label: '搜索深度', title: '搜索深度', desc: '0=不限，1=只搜根目录，2=再进一层…', type: 'number', default: '1' },
-      { key: 'keywords', label: '关键字', title: '按哪些关键字聚合？', desc: '多个用分号分隔，每个关键字一组统计', type: 'text', placeholder: '如：内科；外科' },
+      { key: 'keywordSource', label: '关键字来源', title: '关键字从哪里来？', desc: '手动输入，或从 Excel 文件指定区域读取（适合大量名单）', type: 'choice',
+        options: [
+          { value: 'manual', label: '⌨️ 手动输入', desc: '输入一个或多个关键字，分号分隔' },
+          { value: 'range', label: '📋 从 Excel 区域读取', desc: '从某个文件的某个工作表区域读取所有名字 / 号码（如 G1:G10000）' }
+        ] },
+      { key: 'source', label: '关键字来源区域', title: '关键字在哪个区域？', desc: '源文件 + 工作表 + 单元格范围（如 G1:G10000）', type: 'source', condition: (a) => a.keywordSource === 'range' },
+      { key: 'keywords', label: '关键字', title: '按哪些关键字聚合？', desc: '多个用分号分隔，每个关键字一组统计', type: 'text', placeholder: '如：内科；外科', condition: (a) => a.keywordSource !== 'range' },
       { key: 'sumFields', label: '求和字段（可选）', title: '需要求和金额吗？（可选）', desc: '对匹配行按这些数值字段求和，逗号分隔', type: 'text', required: false, placeholder: '如：金额（可留空）' },
       { key: 'confirm', title: '确认并后台运行', desc: '确认无误后点「后台运行」', type: 'confirm' },
     ],
-    build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 1), keywords: (a.keywords || '').trim(), sumFields: (a.sumFields || '').trim() }; },
+    build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 1), keywords: (a.keywords || '').trim(), sumFields: (a.sumFields || '').trim(), keywordSource: a.keywordSource || 'manual', sourceFile: (a.sourceFile || '').trim(), sourceSheet: (a.sourceSheet || '').trim(), sourceRange: (a.sourceRange || '').trim() }; },
   },
   search: {
     mode: 'guide', goal: 'search', icon: '📄', title: '普通搜索',
@@ -3346,10 +3380,16 @@ const TEMPLATE_GUIDES = {
     steps: [
       { key: 'searchDir', label: '数据目录/文件', title: '数据在哪里？', desc: '选择或输入 Excel 文件夹 / 单个文件', type: 'dir' },
       { key: 'searchDepth', label: '搜索深度', title: '搜索深度', desc: '0=不限，1=只搜根目录，2=再进一层…', type: 'number', default: '1' },
-      { key: 'keywords', label: '关键字', title: '搜索什么关键字？', desc: '多个用分号分隔，分别搜索', type: 'text', placeholder: '如：张三' },
+      { key: 'keywordSource', label: '关键字来源', title: '关键字从哪里来？', desc: '手动输入，或从 Excel 文件指定区域读取（适合大量名单）', type: 'choice',
+        options: [
+          { value: 'manual', label: '⌨️ 手动输入', desc: '输入一个或多个关键字，分号分隔' },
+          { value: 'range', label: '📋 从 Excel 区域读取', desc: '从某个文件的某个工作表区域读取所有名字 / 号码（如 G1:G10000）' }
+        ] },
+      { key: 'source', label: '关键字来源区域', title: '关键字在哪个区域？', desc: '源文件 + 工作表 + 单元格范围（如 G1:G10000）', type: 'source', condition: (a) => a.keywordSource === 'range' },
+      { key: 'keywords', label: '关键字', title: '搜索什么关键字？', desc: '多个用分号分隔，分别搜索', type: 'text', placeholder: '如：张三', condition: (a) => a.keywordSource !== 'range' },
       { key: 'confirm', title: '确认并后台运行', desc: '确认无误后点「后台运行」', type: 'confirm' },
     ],
-    build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 1), keywords: (a.keywords || '').trim() }; },
+    build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 1), keywords: (a.keywords || '').trim(), keywordSource: a.keywordSource || 'manual', sourceFile: (a.sourceFile || '').trim(), sourceSheet: (a.sourceSheet || '').trim(), sourceRange: (a.sourceRange || '').trim() }; },
   },
   text: {
     mode: 'text', goal: 'text', icon: '🔍', title: '文本搜索',
@@ -3479,9 +3519,26 @@ function buildWizardSummary(g, a) {
   const rows = [];
   for (const st of g.steps) {
     if (st.type === 'confirm') continue;
+    // 跳过 condition 不满足的步骤（如"区域关键字"只在选中后显示）
+    if (st.condition && !st.condition(a)) continue;
     if (st.type === 'filter') {
       const f = (a.filterField || '').trim(), v = (a.filterValue || '').trim();
       if (f || v) rows.push('<strong>筛选：</strong>' + escapeHtml(f + (f && v ? ' = ' : '') + v));
+      continue;
+    }
+    if (st.type === 'source') {
+      // 源文件 + 工作表 + 单元格范围（区域关键字）
+      const parts = [];
+      if ((a.sourceFile || '').trim()) parts.push('文件 ' + escapeHtml(a.sourceFile.trim()));
+      if ((a.sourceSheet || '').trim()) parts.push('表 ' + escapeHtml(a.sourceSheet.trim()));
+      if ((a.sourceRange || '').trim()) parts.push('范围 ' + escapeHtml(a.sourceRange.trim()));
+      if (parts.length) rows.push('<strong>' + escapeHtml(st.label || st.title) + '：</strong>' + parts.join(' · '));
+      continue;
+    }
+    if (st.key === 'keywordSource') {
+      // 关键字来源：显示友好文字而不是原始值 range/manual
+      const label = a.keywordSource === 'range' ? '📋 从 Excel 区域读取' : '⌨️ 手动输入';
+      rows.push('<strong>' + escapeHtml(st.label || st.title) + '：</strong>' + label);
       continue;
     }
     const v = a[st.key];
@@ -3504,13 +3561,18 @@ function renderTemplateWizard() {
   const titleEl = document.getElementById('tpl-wizard-title');
   if (titleEl) titleEl.textContent = g.icon + ' ' + g.title + ' — ' + g.desc;
 
-  // 进度条（复用查询模式的 guide-dot 样式）
+  // 进度条（复用查询模式的 guide-dot 样式；跳过 condition 不满足的步骤，如"区域关键字"只在选中后显示）
   const progress = document.getElementById('tpl-wizard-progress');
   if (progress) {
-    progress.innerHTML = g.steps.map((st, i) => {
-      const cur = i < templateWizard.step ? 'done' : i === templateWizard.step ? 'active' : '';
-      const line = i < g.steps.length - 1 ? '<div class="guide-step-line' + (i < templateWizard.step ? ' done' : '') + '"></div>' : '';
-      return '<div class="guide-dot ' + cur + '" title="' + escapeHtml(st.title) + '">' + (i + 1) + '</div>' + line;
+    const shown = [];
+    for (let i = 0; i < g.steps.length; i++) {
+      if (tplWizStepOk(g, i, a)) shown.push(i);
+    }
+    const curIdx = shown.indexOf(templateWizard.step);
+    progress.innerHTML = shown.map((idx, k) => {
+      const cur = k < curIdx ? 'done' : k === curIdx ? 'active' : '';
+      const line = k < shown.length - 1 ? '<div class="guide-step-line' + (k < curIdx ? ' done' : '') + '"></div>' : '';
+      return '<div class="guide-dot ' + cur + '" title="' + escapeHtml(g.steps[idx].title) + '">' + (k + 1) + '</div>' + line;
     }).join('');
   }
 
@@ -3536,6 +3598,17 @@ function renderTemplateWizard() {
     html += '<input type="text" id="tpl-wiz-' + s.key + '" placeholder="' + escapeHtml(s.placeholder || '') + '" value="' + escapeHtml(a[s.key] || '') + '" />';
   } else if (s.type === 'textarea') {
     html += '<textarea id="tpl-wiz-' + s.key + '" rows="4" placeholder="' + escapeHtml(s.placeholder || '') + '" style="width:100%;box-sizing:border-box;padding:8px 12px;border:1.5px solid #d1d5db;border-radius:6px;font-size:21px;outline:none;resize:vertical;">' + escapeHtml(a[s.key] || '') + '</textarea>';
+  } else if (s.type === 'source') {
+    // 关键字来源区域：源文件 + 工作表 + 单元格范围（恢复 v2.3 的区域关键字能力）
+    html += '<div class="guide-row">' +
+      '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">源文件（含关键字的 Excel）</label>' +
+      '<input type="text" id="tpl-wiz-source-file" placeholder="选择或输入 Excel 文件路径..." value="' + escapeHtml(a.sourceFile || '') + '" />' +
+      '<button class="btn btn-small" id="tpl-wiz-browse-source">📁 浏览</button></div>' +
+      '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">工作表名（留空=遍历所有表）</label>' +
+      '<input type="text" id="tpl-wiz-source-sheet" placeholder="如: 1月" value="' + escapeHtml(a.sourceSheet || '') + '" /></div>' +
+      '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">单元格范围</label>' +
+      '<input type="text" id="tpl-wiz-source-range" placeholder="如: G1:G10000" value="' + escapeHtml(a.sourceRange || '') + '" /></div>' +
+      '</div>';
   } else if (s.type === 'filter') {
     html += '<div class="guide-row">' +
       '<input type="text" id="tpl-wiz-filter-field" placeholder="筛选字段，如：医生（可留空）" value="' + escapeHtml(a.filterField || '') + '" />' +
@@ -3568,6 +3641,18 @@ function renderTemplateWizard() {
   } else if (s.type === 'number' || s.type === 'text' || s.type === 'textarea') {
     const el = document.getElementById('tpl-wiz-' + s.key);
     if (el) el.addEventListener('input', () => { a[s.key] = el.value; });
+  } else if (s.type === 'source') {
+    const sf = document.getElementById('tpl-wiz-source-file');
+    const ss = document.getElementById('tpl-wiz-source-sheet');
+    const sr = document.getElementById('tpl-wiz-source-range');
+    if (sf) sf.addEventListener('input', () => { a.sourceFile = sf.value; });
+    if (ss) ss.addEventListener('input', () => { a.sourceSheet = ss.value; });
+    if (sr) sr.addEventListener('input', () => { a.sourceRange = sr.value; });
+    const btn = document.getElementById('tpl-wiz-browse-source');
+    if (btn) btn.addEventListener('click', async () => {
+      const selected = await invoke('plugin:dialog|open', { options: { title: '选择包含关键字的 Excel 文件' } });
+      if (selected) { a.sourceFile = selected; renderTemplateWizard(); }
+    });
   } else if (s.type === 'filter') {
     const f = document.getElementById('tpl-wiz-filter-field');
     const v = document.getElementById('tpl-wiz-filter-value');
@@ -3579,13 +3664,37 @@ function renderTemplateWizard() {
   const prevBtn = document.getElementById('tpl-wizard-prev');
   const nextBtn = document.getElementById('tpl-wizard-next');
   const resetBtn = document.getElementById('tpl-wizard-reset');
-  if (prevBtn) prevBtn.style.visibility = templateWizard.step > 0 ? 'visible' : 'hidden';
-  if (nextBtn) nextBtn.textContent = (s.type === 'confirm' || templateWizard.step >= g.steps.length - 1) ? '🚀 后台运行' : '下一步 ➡';
+  if (prevBtn) prevBtn.style.visibility = tplWizPrevIndex(g, templateWizard.step, a) !== templateWizard.step ? 'visible' : 'hidden';
+  if (nextBtn) nextBtn.textContent = (s.type === 'confirm' || templateWizard.step >= tplWizLastIndex(g, a)) ? '🚀 后台运行' : '下一步 ➡';
   if (resetBtn) resetBtn.style.visibility = (templateWizard.step > 0 || Object.keys(a).length > 0) ? 'visible' : 'hidden';
 }
 
+/** 判断某个引导步骤当前是否有效（condition 为空或满足；如"区域关键字"只在选中后显示） */
+function tplWizStepOk(g, i, a) {
+  const st = g.steps[i];
+  return !!st && (!st.condition || st.condition(a));
+}
+/** 找下一个有效步骤下标（找不到返回 g.steps.length = 结束） */
+function tplWizNextIndex(g, cur, a) {
+  for (let i = cur + 1; i < g.steps.length; i++) if (tplWizStepOk(g, i, a)) return i;
+  return g.steps.length;
+}
+/** 找上一个有效步骤下标（找不到返回自身，表示已在第一步） */
+function tplWizPrevIndex(g, cur, a) {
+  for (let i = cur - 1; i >= 0; i--) if (tplWizStepOk(g, i, a)) return i;
+  return cur;
+}
+/** 最后一个有效步骤下标（确认页） */
+function tplWizLastIndex(g, a) {
+  for (let i = g.steps.length - 1; i >= 0; i--) if (tplWizStepOk(g, i, a)) return i;
+  return 0;
+}
+
 function templateWizardPrev() {
-  if (templateWizard.step > 0) { templateWizard.step--; renderTemplateWizard(); }
+  const g = TEMPLATE_GUIDES[templateCurrentFeature];
+  if (!g) return;
+  templateWizard.step = tplWizPrevIndex(g, templateWizard.step, templateWizard.answers);
+  renderTemplateWizard();
 }
 
 function templateWizardReset() {
@@ -3604,14 +3713,19 @@ function templateWizardNext() {
   const s = g.steps[templateWizard.step];
   const a = templateWizard.answers;
   const missing = (key) => !String(a[key] || '').trim();
+  if (s.type === 'choice' && !a[s.key]) { statusText.textContent = '⚠️ 请先选择：' + s.title; return; }
   if (s.type === 'dir' && missing('searchDir')) { statusText.textContent = '⚠️ 请先填写数据目录或文件'; return; }
   if (s.type === 'text' && s.required !== false && missing(s.key)) { statusText.textContent = '⚠️ 请填写：' + s.title; return; }
   if (s.type === 'number') {
     const n = parseInt(a[s.key], 10);
     if (isNaN(n) || n < 0) { statusText.textContent = '⚠️ 深度请填 0~20 的数字（0=不限）'; return; }
   }
-  if (s.type === 'confirm' || templateWizard.step >= g.steps.length - 1) { runTemplateWizard(); return; }
-  templateWizard.step++;
+  if (s.type === 'source') {
+    if (missing('sourceFile')) { statusText.textContent = '⚠️ 请先选择包含关键字的源文件'; return; }
+    if (missing('sourceRange')) { statusText.textContent = '⚠️ 请填写单元格范围（如 G1:G10000）'; return; }
+  }
+  if (s.type === 'confirm' || templateWizard.step >= tplWizLastIndex(g, a)) { runTemplateWizard(); return; }
+  templateWizard.step = tplWizNextIndex(g, templateWizard.step, a);
   renderTemplateWizard();
 }
 

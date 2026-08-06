@@ -1148,6 +1148,22 @@ if (prev) {
 
 **教训**：面板显隐依赖「切换动作」来修正的代码，遇到「启动即默认激活」的路径会漏执行——初始化路径必须显式调用一次模式切换，不能依赖用户操作。
 
+### 36. 智慧入口丢失「从 Excel 区域读取关键字」能力（2026-08-07）
+
+**现象**：智慧入口的「判断是否出现」只能手动输入关键字，无法像 v2.3 那样"从某个 Excel 文件指定区域读取名单"（如 004-收费项目收入统计2026年.xlsx 的 1月 表 G1:G10000）。统计次数 / 聚合统计 / 普通搜索同样受影响。
+
+**诊断**：智慧入口改造时，`TEMPLATE_GUIDES` 的 presence/count/aggregate/search 引导被简化成「数据目录→深度→关键字（手动）→确认」，删掉了 v2.3 引导里的「关键字来源（单个/区域）+ 源文件/表/范围」两步；同时 `runBackgroundTemplateTab` 的 guide 分支只调 `search_excel`（手动关键字），没有 `batch_search_excel`（区域关键字）分支。后端 `batch_search_excel` 能力一直完整（v2.3 就有），只是前端没接上——用户后来在界面里根本找不到区域入口。
+
+**修复**：
+- `TEMPLATE_GUIDES` 四个功能恢复「关键字来源」步骤（⌨️ 手动输入 / 📋 从 Excel 区域读取），区域模式显示「源文件 + 工作表 + 单元格范围」（新增步骤类型 `source`，含浏览按钮）。
+- `renderTemplateWizard` 支持条件步骤（`tplWizStepOk / tplWizNextIndex / tplWizPrevIndex / tplWizLastIndex`），进度条与上/下一步都跳过未生效步骤。
+- `runBackgroundTemplateTab` guide 分支：`keywordSource === 'range'` 时走 `batch_search_excel`（source_file/source_sheet/cell_range，dedup 逐行展开与 v2.3 引导默认一致）。
+- `buildWizardSummary` 确认页友好显示「关键字来源：📋 从 Excel 区域读取」+「文件/表/范围」。
+
+**验证**：前端测试 210 全绿；CDP 端到端：presence 卡片→选「从 Excel 区域读取」→填 004-收费项目收入统计2026年.xlsx / 1月 / G1:G10→后台运行→查询模式标签 8 条判断结果（患者姓名/包焓/孙文博…→是/否）正确、可导出；手动输入路径回归正常；count 卡片同样出现区域选项。
+
+**教训**：前端大改（智慧入口改造）时，功能引导的「条件步骤」（区域输入）容易在简化中被删掉，而后端命令（batch_search_excel）还健在——改造后要做「旧版本能力清单」逐项核对（v2.3 的区域关键字对 判断/统计/聚合/普通搜索 全部可用），不能只验证新 UI 通路。
+
 # 附录A：医院财务知识库（联网调研笔记，2026-08-06）
 
 > 目标：让软件成为「医院财务分析大师」。先积累领域知识，后续逐步接入智能能力（规则 → 语义 → 小模型）。
