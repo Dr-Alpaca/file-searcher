@@ -2042,6 +2042,93 @@ async fn kb_rerank_status(app_handle: tauri::AppHandle) -> Result<knowledge::KbR
     Ok(knowledge::reranker_status(&cache_dir))
 }
 
+// ============================================================
+// 本地知识库 V3：本地小模型智能解读（llamafile + Qwen2.5-1.5B）
+// ============================================================
+// 说明：用户用大白话问财务问题 → 知识库召回相关字段 → 本地小模型
+//       生成财务解读。推理完全离线（llamafile 子进程监听 127.0.0.1:8081），
+//       不上传任何数据。模型/引擎下载与解读都放后台线程，不卡 UI。
+
+/// 本地模型状态：引擎与模型是否已下载 / 服务是否在跑（前端状态卡展示）
+#[tauri::command]
+fn llm_status(app_handle: tauri::AppHandle) -> Result<knowledge::LlmStatus, String> {
+    let data_dir = app_handle
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("无法获取应用数据目录: {}", e))?;
+    Ok(knowledge::llm_status(&data_dir))
+}
+
+/// 下载本地引擎 + 模型（引擎约 40MB，模型约 1.1GB，支持断点续传与镜像）
+#[tauri::command]
+async fn llm_download(
+    app_handle: tauri::AppHandle,
+    mirror: Option<String>,
+) -> Result<String, String> {
+    let data_dir = app_handle
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("无法获取应用数据目录: {}", e))?;
+    let mirror = mirror.unwrap_or_default();
+    // 克隆一份给后台线程用，外面的 app_handle 留给收尾事件
+    let handle = app_handle.clone();
+    let inner = tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+        let mut progress = |msg: &str, done: u64, total: u64| {
+            let _ = handle.emit(
+                "llm-progress",
+                serde_json::json!({ "message": msg, "done": done, "total": total }),
+            );
+        };
+        knowledge::download_llm(&data_dir, &mirror, &mut progress)
+    })
+    .await
+    .map_err(|e| format!("下载后台任务失败: {}", e))?;
+    let _ = app_handle.emit(
+        "llm-progress",
+        serde_json::json!({ "message": "", "done": 1, "total": 1 }),
+    );
+    inner
+}
+
+/// 智能解读：知识库召回 + 本地小模型生成财务解读
+#[tauri::command]
+async fn llm_interpret(
+    app_handle: tauri::AppHandle,
+    question: String,
+    limit: Option<usize>,
+    semantic: Option<bool>,
+    rerank: Option<bool>,
+) -> Result<String, String> {
+    let data_dir = app_handle
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("无法获取应用数据目录: {}", e))?;
+    let db_path = knowledge::kb_db_path(&data_dir);
+    let limit = limit.unwrap_or(6);
+    let use_semantic = semantic.unwrap_or(true);
+    let use_rerank = rerank.unwrap_or(false);
+    let inner = tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+        let mut progress = |msg: &str, done: u64, total: u64| {
+            let _ = app_handle.emit(
+                "llm-progress",
+                serde_json::json!({ "message": msg, "done": done, "total": total }),
+            );
+        };
+        knowledge::interpret(
+            &db_path,
+            &data_dir,
+            &question,
+            limit,
+            use_semantic,
+            use_rerank,
+            &mut progress,
+        )
+    })
+    .await
+    .map_err(|e| format!("解读后台任务失败: {}", e))?;
+    inner
+}
+
 
 // ============================================================
 // 多窗口：标签页拖出成新窗口 / 塞回主窗口
@@ -2116,11 +2203,17 @@ pub fn run() {
             Ok(())
         })
         // 注册命令：把 search_files 函数暴露给前端
-        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, export_results_to_excel, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes, analyze_category_stats, analyze_trend, analyze_correlation, analyze_correlation_target, analyze_recommendations, kb_learn, kb_status, kb_query, kb_clear, kb_vectorize, kb_model_status, kb_load_rerank, kb_rerank_status, create_detached_window, claim_detached_payload])
-        // 加载配置并运行
-        .run(tauri::generate_context!())
+        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, export_results_to_excel, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes, analyze_category_stats, analyze_trend, analyze_correlation, analyze_correlation_target, analyze_recommendations, kb_learn, kb_status, kb_query, kb_clear, kb_vectorize, kb_model_status, kb_load_rerank, kb_rerank_status, llm_status, llm_download, llm_interpret, create_detached_window, claim_detached_payload])
+        // 加载配置并运行；用 build+run 回调的方式挂"退出清理"钩子
+        .build(tauri::generate_context!())
         // 如果出错，直接崩溃并显示错误信息
-        .expect("启动程序时出错");
+        .expect("启动程序时出错")
+        .run(|_app, event| {
+            // 应用退出时关闭本地模型服务子进程，避免后台残留占用内存/端口
+            if let tauri::RunEvent::Exit = event {
+                knowledge::shutdown_llm();
+            }
+        });
 }
 
 #[cfg(test)]

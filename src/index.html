@@ -37,7 +37,7 @@
         </button>
       </nav>
       <div class="sidebar-footer">
-        <div id="sidebar-version">v2.13.1</div>
+        <div id="sidebar-version">v2.14.0</div>
         <button id="sidebar-toggle" class="sidebar-toggle" title="收起侧边栏">«</button>
       </div>
     </aside>
@@ -50,7 +50,7 @@
         <div class="topbar-brand">
           <span class="topbar-logo">⚡</span>
           <span class="topbar-title">Flash Searcher</span>
-          <span class="topbar-version" id="app-version">v2.13.1</span>
+          <span class="topbar-version" id="app-version">v2.14.0</span>
         </div>
         <div class="topbar-actions">
           <button id="btn-theme-toggle" class="topbar-btn" title="切换深色 / 浅色主题">🌙 深色模式</button>
@@ -334,6 +334,31 @@
         </div>
         <div style="margin-top:6px;font-size:19px;color:var(--text-muted);">支持口语说法：收入 / 金额 / 门诊 / 住院 / 病种 / 医保 / 病人分类 / 日期 等，会自动做同义词匹配</div>
         <div id="kb-results" class="ana-result" style="margin-top:8px;"></div>
+
+        <!-- ④ 本地智能解读：知识库召回 + 本地小模型（Qwen2.5-1.5B）离线生成财务解读 -->
+        <div class="batch-row" style="align-items:center;gap:10px;flex-wrap:wrap;margin-top:14px;border-top:1px solid var(--border);padding-top:12px;">
+          <span style="font-size:20px;font-weight:600;color:var(--text-secondary);">④ 本地智能解读（离线小模型 Qwen2.5-1.5B）：</span>
+          <button id="llm-download-btn" class="btn btn-primary">⬇ 下载模型（引擎约 40MB + 模型约 1.1GB）</button>
+          <button id="llm-status-btn" class="btn btn-small">🔄 检测状态</button>
+          <input type="text" id="llm-mirror" placeholder="模型下载镜像（可选：hf-mirror.com 或 modelscope.cn，国内更快）" style="flex:1;min-width:220px;padding:8px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;" />
+        </div>
+        <div id="llm-status-text" style="font-size:19px;color:var(--text-muted);margin-top:6px;">正在检测本地模型状态...</div>
+        <div id="llm-progress" style="display:none;margin-top:8px;">
+          <div style="font-size:19px;color:var(--text-secondary);" id="llm-progress-text"></div>
+          <div style="height:8px;background:var(--border);border-radius:4px;margin-top:6px;overflow:hidden;">
+            <div id="llm-progress-bar" style="height:100%;width:0%;background:#ec4899;transition:width .2s;"></div>
+          </div>
+        </div>
+        <div class="search-row" style="margin-top:10px;margin-bottom:0;">
+          <div class="search-input-group" style="flex:1;">
+            <div class="search-input-row">
+              <input type="text" id="llm-question" placeholder="输入你想分析的问题，例如：这个月营业额为什么下降了？门诊和住院哪个是主要收入来源？" style="flex:1;padding:8px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:21px;font-family:var(--font-sans);outline:none;" />
+              <button id="llm-interpret-btn" class="btn btn-primary">🤖 智能解读</button>
+            </div>
+          </div>
+        </div>
+        <div style="margin-top:6px;font-size:19px;color:var(--text-muted);">解读完全在本机离线完成：先从知识库召回相关字段，再由本地小模型给出分析建议；不上传任何数据</div>
+        <div id="llm-result" class="ana-result" style="margin-top:8px;white-space:pre-wrap;line-height:1.7;"></div>
       </div>
     </section>
     <!-- ============== 模板模式（每个功能一个模板窗口，后台生成标签页自动执行） ============== -->

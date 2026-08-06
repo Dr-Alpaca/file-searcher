@@ -1340,10 +1340,26 @@ Excel 面板「添加目录」旁加「🗑 清空索引」按钮，调用 `clea
 3. **curl --retry-all-errors 与 -C - 组合在 308 重定向下失败**：hf-mirror 先 308 跳官方源，带重试标志时 curl 丢掉续传偏移反复拿 0 字节。修复：去掉 --retry 标志，外层脚本循环驱动重试。
 4. **经验：下载"看起来 0 增速"不一定是真卡死**：单流 curl 实际 1MB/s 运行中，45s 采样窗口恰好跨过一次断流导致误判为 0，过早杀掉了正常下载。教训：断流自恢复型的下载要多窗口采样或直接看进程网络连接再决定是否干预。
 
-**V3 计划（下一步候选）：**
-- 语义检索误召回已由 V2.1 精排基本解决；BGE-M3 稀疏召回实验已落地（V2.3）并验证稀疏通道价值，但纯语义场景未优于 bge-small-zh，作为实验选项保留。
-- bge-large-zh 与 GPU（directml feature）加速：等用户反馈小模型效果不够再上。
-- 本地小模型解读（V3）：llama.cpp GGUF 对检索到的表/列生成财务解读。
+**V3 本地小模型解读实现完成（2026-08-07，7.1 最小可行版）：**
+- 引擎：**llamafile-0.10.5-thin（40.4MB）**子进程 + OpenAI 兼容 `/v1/chat/completions`；模型 Qwen2.5-1.5B-Instruct Q4_K_M（1,117,320,736 字节 ≈ 1.04GiB）。
+- knowledge.rs：`llm_status / llm_dir / download_llm / ensure_server / shutdown_llm / chat_completion / build_interpret_prompt / interpret`；下载走 **curl -C - 断点续传 + 多镜像自动切换**（用户镜像 → hf-mirror.com → 官方，ModelScope 特判 `/models/<repo>/resolve/master/<file>`）；引擎校验 MZ 头、模型校验 GGUF magic；服务固定 8081（探活复用）、线程数按逻辑 CPU 数（2~8）动态取、`CREATE_NO_WINDOW` 隐藏黑窗、日志写 server.log。
+- **Job Object 保命**：子进程放进 KILL_ON_JOB_CLOSE 的 Job Object（windows-sys 0.52，需 Win32_System_JobObjects + Win32_System_Threading + Win32_Foundation + Win32_Security 四个 feature），应用崩溃/被任务管理器强杀时子进程自动终止——已用 Stop-Process -Force 实测：llamafile 1.2GB 进程随父进程一起消失，8081 释放。实现上先试 `CREATE_BREAKAWAY_FROM_JOB`（0x01000000）创建（父进程若在 Job 内需 breakaway 才能再分配），失败自动退回普通创建。
+- lib.rs：`llm_status / llm_download / llm_interpret` 三条命令（async + spawn_blocking，进度走 `llm-progress` 事件）；run() 改为 build+run 回调，`RunEvent::Exit` 时 `shutdown_llm()`。
+- 前端：kb-panel 新增「④ 本地智能解读」区——下载/检测按钮 + 镜像输入 + 进度条 + 问题输入 + 解读结果（状态卡区分 引擎/模型完整/模型部分/服务运行/Job 保护）。
+- 实测：冷启动（含模型加载）约 30~40s；热服务一问 13~20s；输出按提示词约束为「结论+要点+建议」结构；示例问答「白内障患者的医保类型主要是哪些？」→「主要是居保」+ 建议补「补助类型」列。
+- Rust 单测 42 通过（新增 模型下载 URL 拼装 / 解读提示词组装 2 例）；前端测试 73/78/37 全绿；CDP 端到端验证记录见 测试记录.md。
+
+**V3 踩坑记录（重要，2026-08-07）：**
+1. **官方 llama-server Windows 构建在本机全部启动即崩（0xC0000005）**：试了 b8121/b7603/b5079（含 noavx）官方 `win-cpu-x64`/`win-avx2-x64` 包，全部在 backend init 阶段崩溃，事件日志无 WER 记录、Defender 已关、无 AppInit_DLLs、VBS 开启——无法定位到具体原因；llamafile（Cosmopolitan 单文件 + 运行时指令集分派）在此机上完全正常 → 引擎定为 llamafile。这是"换引擎"级别的决策依据。
+2. **llamafile thin 版就是 llama-server，不认 `--nobrowser`**：第一次启动 server.log 直接报 `error: invalid argument: --nobrowser` 退出。删除该参数后正常（它本身不会自动弹浏览器）。
+3. **应用数据目录是 `%LOCALAPPDATA%\com.filesearcher.app` 而非 Roaming\file-searcher**：手动把模型下到错误目录，llm_status 一直显示"未下载"。核对 kb.db 位置后确认 `app_local_data_dir()` 解析路径，把断点文件 Move-Item 过去继续续传。
+4. **windows-sys 0.52 的 JobObjects 结构体需要额外 feature**：`CreateJobObjectW` 要 `Win32_Security`，`JOBOBJECT_EXTENDED_LIMIT_INFORMATION` 要 `Win32_System_Threading`——只开 Win32_System_JobObjects 会 E0425。逐个 grep crate 源码的 `#[cfg(feature=...)]` 注释解决。
+5. **hf-mirror 大文件下载 48% 后静默断流**：curl 进程退出（exit 非 0）文件不再增长；换 ModelScope（国内 CDN，单连接 ~3MB/s）续传完成。因此下载逻辑做成「多镜像自动切换 + 断点续传」，任何单一镜像失败都自动换源。
+6. **Rust `#[cfg]` 不能直接用在表达式语句上**（E0658）：`#[cfg(not(windows))] child = ...;` 必须包成块 `#[cfg(not(windows))] { child = ...; }`；cfg 块内的绑定（let child）对外不可见，需在块外声明变量再赋值。
+
+**V3 后续候选（7.2/7.3）：**
+- 建议模式结果解读（7.2）：把「建议模式」的指标分析结果交给本地 LLM 生成"下一步怎么办"。
+- 用户反馈语料（7.3）：把用户的提问 + 满意的答案存成本地语料，供以后微调（V4 候选）。
 
 ## 五、联网学习笔记（2026-08-06，fastembed-rs 进阶 / 本地向量库 / 本地 LLM 生态）
 
@@ -1378,3 +1394,49 @@ Excel 面板「添加目录」旁加「🗑 清空索引」按钮，调用 `clea
 - **llama.cpp GGUF 量化**：1.5B~3B 中文模型（如 Qwen2.5-1.5B-Instruct 的 Q4_K_M 约 1GB）可在普通电脑 CPU 上跑，"翻译+解读"而不负责计算，与 TableLLM/SpreadsheetAgent 的"模型翻译、引擎计算"分工一致。
 - **Ollama / LM Studio**：成熟的本地模型运行时，可通过 HTTP API 从 Tauri 侧调用，省去自己集成 llama.cpp 的工程量；缺点是用户机器要另装软件（与"开箱即用"目标冲突，打包内置 llama.cpp 为优先）。
 - 下一功能优先做 **BGE-reranker 精排**（改动小、直接提升 V2 检索准确率），再做 BGE-M3 稀疏召回实验，最后才上 V3 LLM 解读。
+
+### 5.5 V3 本地小模型接入方案调研（2026-08-06，已定稿）
+
+> 目标：让软件在"完全离线、开箱即用"的前提下，对知识库检索结果做**财务解读**（把命中列/样例翻译成大白话建议），不负责数值计算（计算仍由现有引擎做）。
+
+#### 方案对比（Rust 集成本地 GGUF 模型的四种路径）
+
+| 方案 | 做法 | 优点 | 缺点 | 结论 |
+| --- | --- | --- | --- | --- |
+| A. `llama-cpp-rs`（eugenehp，紧跟上游 b10209） | 编译期把 llama.cpp 编进 Rust | 无子进程、调用零开销、Sampler API 新 | 首次编译要 CMake+构建 llama.cpp（几十分钟）；绑定随上游频繁变动；Windows 工具链要求高 | 备选，不做首选 |
+| B. **`llamafile.exe` 子进程 + OpenAI 兼容 HTTP（✅ 已落地 V3）** | 下载 Mozilla-Ocho 的 `llamafile.exe`（thin 版 40MB，自包含 llama-server），spawn 为子进程，Rust 用轻量 HTTP 客户端调 `/v1/chat/completions` | 单文件、跨机器兼容性最好（实测本机官方 llama-server 全崩、llamafile 正常）；接口稳定（OpenAI 兼容）；Rust 侧只加一个轻量 HTTP 依赖 | 需多维护一个 exe + 模型文件；首次加载模型有数秒延迟 | **首选（已实现）**：最贴近"开箱即用"，以后想换 Ollama/LM Studio 只要改 URL |
+| C. `gguf-runner` / `llama-crab` | 高级封装 crate | 代码少 | 更新慢、中文社区案例少、遇到 bug 难修 | 观望，不采用 |
+| D. Ollama / LM Studio | 另装一个运行时 | 最省事、有模型管理 UI | 用户要装第三方软件，违背开箱即用；打包分发麻烦 | 仅作"高级玩家"旁路，软件内置仍走方案B |
+
+#### 模型选型（GGUF 量化）
+- **首选 Qwen2.5-1.5B-Instruct-GGUF（Q4_K_M，实测文件 1,117,320,736 字节 ≈ 1.04GiB）**：1.5B 是"能跟随指令 + 输出可靠结构化文本"的最小甜点（0.5B 会循环、忽略格式要求）；32768 token 上下文；Q4_K_M 是体积/质量平衡点；Qwen 官方发布、Apache-2.0、中文好。
+- 内存允许（≥8GB）时可换 **Qwen2.5-3B-Instruct Q4_K_M（≈1.9GB）**，解读质量更高；再往上 7B 在普通财务电脑 CPU 上就明显慢了。
+- 定位：模型只做"翻译/解读/建议"，不做算术——所有数字结论仍由软件现有引擎计算后拼进提示词，避免幻觉。
+- 模型来源仓库：`Qwen/Qwen2.5-1.5B-Instruct-GGUF`（官方）或 `lmstudio-community/Qwen2.5-1.5B-Instruct-GGUF`（社区打包，下载更稳）。
+
+#### llamafile 关键参数（Windows，V3 落地实参）
+- 下载 `llamafile-0.10.5-thin`（约 40MB，来自 `Mozilla-Ocho/llamafile` release）。
+- 启动：`llamafile.exe -m <model.gguf> --host 127.0.0.1 --port 8081 -c 4096 --nobrowser --log-disable`。
+- 就绪探测：轮询 `GET /v1/models`，200 即就绪；模型加载首次要几秒~十几秒。
+- Rust 侧调用：`POST /v1/chat/completions`，body 与 OpenAI 一致（model 名随便填、messages、temperature、max_tokens）。
+- 隐藏窗口：`std::os::windows::process::CommandExt` + `CREATE_NO_WINDOW`（0x08000000），避免弹出黑框。
+- 多实例安全：固定端口 8081，若端口被占说明已有实例在跑，直接复用；进程退出时子进程一并回收。
+
+#### ⚠️ 踩坑记录（为什么从官方 llama-server 换成了 llamafile）
+- 官方 llama.cpp 最新 release（b10297 等）已**不再发布** Windows CPU 预编译包（只留 CUDA 运行时包）；
+  旧版本（b8121 / b7603 / b5079 / noavx）虽有 `win-cpu-x64` / `win-avx2-x64` 包，但在本机
+  （Windows 10 19041，i7-10510U，开 Hyper-V/VBS）**全部启动即 0xC0000005 崩溃**，连 noavx 版也崩，
+  且事件日志无 WER 记录，排除 AV 干扰后确认是官方构建与该机环境的兼容问题。
+- 换 **llamafile**（Cosmopolitan 单文件，运行时 CPU 指令集分派）后 `--version`、模型推理、`/v1/models`、
+  `/v1/chat/completions` 全部正常，跨机器兼容性最好 → 定为 V3 引擎。
+- HF 直连下载 1GB 级文件经常超时（120s 都下不完 1MB 模型），必须走镜像（`hf-mirror.com`）+
+  `curl -L -C -`（断点续传）；软件内下载逻辑已内置这两点。
+
+#### 落地顺序（V3 分三步，与"一次一个功能"节奏一致）
+1. **✅ 检索结果本地解读（V3 最小可行版，2026-08-06 已完成）**：知识库面板新增"④ 本地智能解读"区 →
+   输入问题 → 内部先跑现有语义检索取 top-N 命中列 → 拼成"医院财务分析助手"提示词 →
+   调 llamafile（Qwen2.5-1.5B）→ 返回大白话解读（含引用的列名/样例）。附带的下载流程：
+   一键下载引擎+模型（断点续传 + 镜像），后台线程执行，进度走 `llm-progress` 事件；
+   解读时 `ensure_server` 自动拉起/复用 8081 服务，应用退出时 `RunEvent::Exit` 钩子回收子进程。
+2. 建议模式本地解读：把「建议模式」的指标分析结果交给本地 LLM 生成"下一步怎么办"。
+3. 用户反馈语料：把用户的提问 + 满意的答案存成本地语料，供以后微调（V4 候选）。

@@ -1,6 +1,6 @@
 {
   "name": "file-searcher",
-  "version": "2.13.1",
+  "version": "2.14.0",
   "description": "高性能文件关键字检索工具",
   "scripts": {
     "tauri": "tauri"

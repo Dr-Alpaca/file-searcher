@@ -1,6 +1,6 @@
 [package]
 name = "file-searcher"
-version = "2.13.0"
+version = "2.14.0"
 description = "A high-performance file content search tool"
 authors = ["you"]
 edition = "2021"
@@ -30,6 +30,13 @@ zip = "0.6"
 aho-corasick = "1"
 fastembed = { version = "5", default-features = false, features = ["hf-hub-native-tls", "ort-download-binaries"] }
 hf-hub = { version = "0.5", default-features = false, features = ["native-tls"] }
+# V3 本地小模型：仅用于访问 127.0.0.1 的本地模型服务（HTTP），不需要 TLS，保持依赖轻量
+ureq = { version = "2", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+# V3 本地小模型：把 llamafile 子进程放进 Job Object（KILL_ON_JOB_CLOSE），
+# 应用无论正常退出还是被强制结束，子进程都会被系统一并终止，避免遗留孤儿进程占内存
+windows-sys = { version = "0.52", features = ["Win32_System_JobObjects", "Win32_System_Threading", "Win32_Foundation", "Win32_Security"] }
 
 [profile.release]
 incremental = true

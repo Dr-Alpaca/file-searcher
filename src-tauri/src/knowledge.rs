@@ -2169,6 +2169,588 @@ fn normalize_root(root: &str) -> String {
     norm_path(Path::new(root))
 }
 
+// ============================================================
+// 本地知识库 V3：本地小模型智能解读（llamafile + Qwen2.5-1.5B）
+// ============================================================
+// 目标：让软件"离线读懂"知识库检索结果 —— 用户用大白话问财务问题
+//       （如「为什么这个月营业额下降了？」），软件先从知识库召回相关字段，
+//       再交给本机的小模型（Qwen2.5-1.5B-Instruct 量化版）生成财务解读。
+// 方案：llamafile.exe（Mozilla-Ocho 出品，40MB 自包含单文件，内含 llama-server
+//       与 OpenAI 兼容的 /v1/chat/completions 接口）作为推理引擎；
+//       用子进程方式启动，固定监听 127.0.0.1:8081，全程离线、不上传任何数据。
+// 踩坑记录（2026-08 实测）：
+//   - llama.cpp 官方 b8121/b7603/b5079 的 Windows CPU 构建在本机（i7-10510U）
+//     全部启动即 0xC0000005 崩溃（连 noavx 版也崩），只有 llamafile 能跑，
+//     故最终选定 llamafile 作为跨机器最稳的引擎。
+//   - 官方最新 release（b10297 等）已不再发布 win-cpu-x64 包，旧版才有。
+//   - HF 直连下载经常超时，必须支持镜像（hf-mirror.com），且用 curl 断点续传。
+// ============================================================
+
+/// 推理引擎文件名（llamafile 自包含可执行文件）
+pub const LLM_ENGINE_FILE: &str = "llamafile.exe";
+/// 模型文件名（Qwen2.5-1.5B-Instruct Q4_K_M 量化 GGUF，约 1.1GB）
+pub const LLM_MODEL_FILE: &str = "qwen2.5-1.5b-instruct-q4_k_m.gguf";
+/// 引擎下载地址（GitHub release；thin 版约 40MB）
+pub const LLM_ENGINE_URL: &str =
+    "https://github.com/Mozilla-Ocho/llamafile/releases/download/0.10.5/llamafile-0.10.5-thin";
+/// 模型 HF 仓库名（镜像下载时拼成 镜像地址/仓库名/resolve/main/模型名）
+pub const LLM_MODEL_HF_REPO: &str = "Qwen/Qwen2.5-1.5B-Instruct-GGUF";
+/// 本地模型服务固定端口（先探测是否已有服务在跑，有则复用）
+pub const LLM_PORT: u16 = 8081;
+/// 已知模型文件大小（字节，用于下载进度百分比；探不到 Content-Length 时兜底）
+const LLM_MODEL_KNOWN_SIZE: u64 = 1_117_320_736;
+
+/// 全局子进程句柄：应用退出时 kill 掉，避免后台残留占内存
+static LLM_CHILD: std::sync::OnceLock<std::sync::Mutex<Option<std::process::Child>>> =
+    std::sync::OnceLock::new();
+
+fn llm_child() -> &'static std::sync::Mutex<Option<std::process::Child>> {
+    LLM_CHILD.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// Job Object 句柄：把 llamafile 子进程关进去后，句柄必须保存到进程结束，
+/// 否则一旦被回收，KILL_ON_JOB_CLOSE 会提前把子进程杀掉。
+#[cfg(windows)]
+static LLM_JOB: std::sync::OnceLock<std::sync::Mutex<Option<windows_sys::Win32::Foundation::HANDLE>>> =
+    std::sync::OnceLock::new();
+
+/// 把子进程放进 Job Object（KILL_ON_JOB_CLOSE）：
+/// 应用进程无论正常退出还是被任务管理器强制结束，操作系统都会把子进程一并终止，
+/// 不会遗留后台占内存的孤儿服务。若分配失败（如进程已在别的 Job 中）则跳过，
+/// 回退到 RunEvent::Exit 的优雅清理。
+/// 尝试把子进程放进 Job Object；成功返回 true。失败原因写进独立的 job.log 便于排查
+/// （不写 server.log：那是个与子进程 stdout 共享文件指针的文件，日志顺序不可靠）。
+#[cfg(windows)]
+fn assign_to_job(child: &mut std::process::Child, dir: &std::path::Path) -> bool {
+    use std::io::Write;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{GetLastError, HANDLE};
+    use windows_sys::Win32::System::JobObjects::*;
+    // 独立诊断文件：job.log（与 server.log 分开，避免共享文件指针导致日志错乱）
+    let mut jlog = std::fs::File::create(dir.join("job.log")).ok();
+    let mut err = |phase: &str| {
+        let code = unsafe { GetLastError() };
+        if let Some(j) = jlog.as_mut() {
+            let _ = writeln!(j, "[job-object] {} 失败, GetLastError={}", phase, code);
+        }
+    };
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job == 0 {
+            err("CreateJobObjectW");
+            return false;
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const _,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        );
+        if ok == 0 {
+            err("SetInformationJobObject");
+            return false;
+        }
+        let assigned = AssignProcessToJobObject(job, child.as_raw_handle() as HANDLE);
+        if assigned == 0 {
+            err("AssignProcessToJobObject（多半是应用已在某个 Job 内，嵌套分配被拒）");
+            return false;
+        }
+        LLM_JOB
+            .get_or_init(|| std::sync::Mutex::new(None))
+            .lock()
+            .map(|mut g| *g = Some(job))
+            .ok();
+        if let Some(j) = jlog.as_mut() {
+            let _ = writeln!(j, "[job-object] 分配成功：父进程死亡时子进程将自动终止");
+        }
+        true
+    }
+}
+
+/// 本地模型状态（前端状态卡展示用）
+#[derive(Debug, Serialize, Clone)]
+pub struct LlmStatus {
+    pub engine_downloaded: bool,   // llamafile.exe 是否已就位
+    pub model_downloaded: bool,    // GGUF 模型是否已就位
+    pub model_partial: bool,       // GGUF 已下载一部分（断点续传进行中/中断）
+    pub model_file: Option<String>, // 模型文件名（前端展示）
+    pub model_size: u64,           // 模型文件大小（字节）
+    pub server_running: bool,      // 8081 端口是否已有可用服务
+    pub job_guarded: bool,         // 是否已用 Job Object 保护（应用崩溃时子进程自动终止）
+    pub port: u16,                 // 服务端口
+}
+
+/// V3 文件目录：AppData/knowledge/llm/
+pub fn llm_dir(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("knowledge").join("llm")
+}
+
+/// 当前本地模型状态
+pub fn llm_status(data_dir: &std::path::Path) -> LlmStatus {
+    let dir = llm_dir(data_dir);
+    let engine = dir.join(LLM_ENGINE_FILE);
+    let model = dir.join(LLM_MODEL_FILE);
+    let model_size = std::fs::metadata(&model).map(|m| m.len()).unwrap_or(0);
+    let model_complete = model.exists() && model_size >= LLM_MODEL_KNOWN_SIZE;
+    let job_guarded = LLM_JOB
+        .get()
+        .and_then(|m| m.lock().ok())
+        .map(|g| g.is_some())
+        .unwrap_or(false);
+    LlmStatus {
+        engine_downloaded: engine.exists(),
+        model_downloaded: model_complete,
+        model_partial: model.exists() && !model_complete && model_size > 0,
+        model_file: if model.exists() { Some(LLM_MODEL_FILE.to_string()) } else { None },
+        model_size,
+        server_running: server_alive(),
+        job_guarded,
+        port: LLM_PORT,
+    }
+}
+
+/// 探测 127.0.0.1:LLM_PORT 是否已有本地模型服务（用 /v1/models 探活）
+fn server_alive() -> bool {
+    match ureq::get(&format!("http://127.0.0.1:{}/v1/models", LLM_PORT))
+        .timeout(std::time::Duration::from_secs(2))
+        .call()
+    {
+        Ok(r) => r.status() == 200,
+        Err(_) => false,
+    }
+}
+
+/// 拼模型下载地址：
+/// - 留空 → 官方 huggingface.co
+/// - 镜像含 modelscope → ModelScope 风格（/models/<仓库>/resolve/master/<文件>，国内最快）
+/// - 其他镜像（如 hf-mirror.com）→ HF 风格（/<仓库>/resolve/main/<文件>）
+fn model_download_url(mirror: &str) -> String {
+    let base = mirror.trim().trim_end_matches('/');
+    let base = if base.is_empty() {
+        "https://huggingface.co".to_string()
+    } else {
+        base.to_string()
+    };
+    if base.contains("modelscope") {
+        format!("{}/models/{}/resolve/master/{}", base, LLM_MODEL_HF_REPO, LLM_MODEL_FILE)
+    } else {
+        format!("{}/{}/resolve/main/{}", base, LLM_MODEL_HF_REPO, LLM_MODEL_FILE)
+    }
+}
+
+/// 用 curl 探 URL 的 Content-Length（失败返回 0，表示"总大小未知"）
+fn probe_size_with_curl(url: &str) -> u64 {
+    let out = std::process::Command::new("curl")
+        .args(["-sI", "-L", "--connect-timeout", "10"])
+        .arg(url)
+        .output();
+    match out {
+        Ok(o) => {
+            let text = String::from_utf8_lossy(&o.stdout);
+            for line in text.lines() {
+                let lower = line.to_lowercase();
+                if let Some(v) = lower.strip_prefix("content-length:") {
+                    if let Ok(n) = v.trim().parse::<u64>() {
+                        return n;
+                    }
+                }
+            }
+            0
+        }
+        Err(_) => 0,
+    }
+}
+
+/// 用 curl.exe 下载文件（断点续传 -C -，失败自动重试），进度回调 (已下载, 总大小)
+fn download_with_curl(
+    url: &str,
+    dest: &std::path::Path,
+    fallback_total: u64,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<(), String> {
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建下载目录失败: {}", e))?;
+    }
+    let total = probe_size_with_curl(url).max(fallback_total);
+    let mut child = std::process::Command::new("curl")
+        .args(["-L", "-C", "-", "--retry", "5", "--retry-delay", "3", "--connect-timeout", "15", "-o"])
+        .arg(dest)
+        .arg(url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("无法启动 curl 下载: {}", e))?;
+    // 轮询已下载字节数：既能算百分比，又天然支持断点续传后的进度
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return Err(format!(
+                        "下载失败（curl 退出码 {}），请检查网络后重试",
+                        status.code().unwrap_or(-1)
+                    ));
+                }
+                break;
+            }
+            Ok(None) => {}
+            Err(e) => return Err(format!("等待下载进程失败: {}", e)),
+        }
+        let done = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+        progress(done, total);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    let done = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+    progress(done, total);
+    if total > 0 && done < total {
+        return Err(format!("下载不完整（{} / {} 字节），请重试", done, total));
+    }
+    Ok(())
+}
+
+/// 下载本地引擎 + 模型（在后台线程调用，进度通过 progress 回调推送）
+/// progress 参数：(阶段说明, 已下载字节, 总字节)；总字节为 0 表示未知
+pub fn download_llm(
+    data_dir: &std::path::Path,
+    mirror: &str,
+    progress: &mut dyn FnMut(&str, u64, u64),
+) -> Result<String, String> {
+    let dir = llm_dir(data_dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建目录失败: {}", e))?;
+
+    // 1. 引擎 llamafile.exe（约 40MB）：已存在且大于 30MB 视为完整
+    let engine_path = dir.join(LLM_ENGINE_FILE);
+    let engine_ok = std::fs::metadata(&engine_path)
+        .map(|m| m.len() > 30_000_000)
+        .unwrap_or(false);
+    if !engine_ok {
+        progress("正在下载本地引擎 llamafile.exe（约 40MB，来自 GitHub）...", 0, 0);
+        download_with_curl(LLM_ENGINE_URL, &engine_path, 0, &mut |done, total| {
+            progress("", done, total);
+        })?;
+        // 校验：Windows 可执行文件必须是以 MZ 开头，防止下载到错误页面
+        let head = std::fs::read(&engine_path).map_err(|e| format!("读取引擎文件失败: {}", e))?;
+        if head.len() < 2 || head[0] != b'M' || head[1] != b'Z' {
+            return Err("引擎文件校验失败（可能下载不完整或被拦截），请重试".into());
+        }
+    }
+
+    // 2. 模型 GGUF（约 1.1GB）：支持断点续传与镜像；只有"完整"才跳过，
+    //    半截文件会走 curl -C - 从断点续传。镜像自动切换：用户填的镜像 →
+    //    hf-mirror.com → 官方 huggingface.co（一个断了自动换下一个，断点仍保留）
+    let model_path = dir.join(LLM_MODEL_FILE);
+    let model_ok = std::fs::metadata(&model_path)
+        .map(|m| m.len() >= LLM_MODEL_KNOWN_SIZE)
+        .unwrap_or(false);
+    if !model_ok {
+        progress(
+            &format!("正在下载模型 {}（约 1.1GB，支持断点续传，请耐心等待）...", LLM_MODEL_FILE),
+            0,
+            0,
+        );
+        // 候选镜像列表（去重）：用户显式指定的 > hf-mirror > 官方
+        let mut candidates: Vec<String> = Vec::new();
+        let m = mirror.trim();
+        let mut push_unique = |url: String, list: &mut Vec<String>| {
+            if !list.iter().any(|u| *u == url) {
+                list.push(url);
+            }
+        };
+        if !m.is_empty() {
+            push_unique(model_download_url(m), &mut candidates);
+        }
+        push_unique(model_download_url("https://hf-mirror.com"), &mut candidates);
+        push_unique(model_download_url(""), &mut candidates);
+        let mut last_err = String::from("未知错误");
+        let mut ok = false;
+        for url in &candidates {
+            progress(&format!("正在从 {} 下载模型（断点续传）...", url), 0, 0);
+            match download_with_curl(url, &model_path, LLM_MODEL_KNOWN_SIZE, &mut |done, total| {
+                progress("", done, total);
+            }) {
+                Ok(()) => {
+                    ok = true;
+                    break;
+                }
+                Err(e) => {
+                    last_err = e;
+                    progress(&format!("镜像下载中断，正在尝试下一个镜像..."), 0, 0);
+                }
+            }
+        }
+        if !ok {
+            return Err(format!("模型下载失败（已尝试所有镜像）：{}", last_err));
+        }
+        // 校验 GGUF 文件头：magic 是 "GGUF"
+        let head = std::fs::read(&model_path).map_err(|e| format!("读取模型文件失败: {}", e))?;
+        if head.len() < 4 || &head[..4] != b"GGUF" {
+            return Err("模型文件校验失败（可能下载不完整或被拦截），请重试或更换镜像".into());
+        }
+    }
+
+    Ok("下载完成，本地智能解读已就绪".into())
+}
+
+/// 确保本地模型服务在跑：端口已探活则直接复用；否则启动 llamafile 子进程
+/// 并轮询就绪（模型加载约 10~40 秒）。返回服务端口。
+pub fn ensure_server(data_dir: &std::path::Path) -> Result<u16, String> {
+    if server_alive() {
+        return Ok(LLM_PORT);
+    }
+    let dir = llm_dir(data_dir);
+    let engine = dir.join(LLM_ENGINE_FILE);
+    let model = dir.join(LLM_MODEL_FILE);
+    if !engine.exists() {
+        return Err("本地引擎 llamafile.exe 未下载，请先在上方点击「下载模型」".into());
+    }
+    let model_size = std::fs::metadata(&model).map(|m| m.len()).unwrap_or(0);
+    if model_size < LLM_MODEL_KNOWN_SIZE {
+        let pct = if LLM_MODEL_KNOWN_SIZE > 0 {
+            model_size * 100 / LLM_MODEL_KNOWN_SIZE
+        } else {
+            0
+        };
+        return Err(format!(
+            "本地模型未下载完整（{} / {}，约 {}%），请先在上方点击「下载模型」或等待下载完成",
+            model_size,
+            LLM_MODEL_KNOWN_SIZE,
+            pct
+        ));
+    }
+    // 日志写到 server.log，便于排查启动失败原因（窗口完全隐藏）
+    let log_file = dir.join("server.log");
+    let mut log = std::fs::File::create(&log_file).map_err(|e| format!("创建日志文件失败: {}", e))?;
+    // 线程数：按逻辑 CPU 数取（4C8T 给 8，2C4T 给 4），别硬编码把低配机器压垮
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 8))
+        .unwrap_or(4);
+    let mut cmd = std::process::Command::new(&engine);
+    cmd.args(["-m"])
+        .arg(&model)
+        // 注意：llamafile thin 版就是 llama-server，不认 --nobrowser（实测报 invalid argument），
+        // 且它不会自己弹浏览器；日志打到 server.log，窗口用 CREATE_NO_WINDOW 隐藏。
+        // -t：显式指定线程数，避免个别机器默认线程数过低导致生成偏慢
+        .args(["--host", "127.0.0.1", "--port", "8081", "-c", "4096", "-t", &threads.to_string(), "--log-disable"])
+        .stdout(std::process::Stdio::from(log.try_clone().map_err(|e| format!("日志文件错误: {}", e))?))
+        .stderr(std::process::Stdio::from(log.try_clone().map_err(|e| format!("日志文件错误: {}", e))?));
+    // 声明统一的 child 变量，两个平台分支各自赋值（否则 cfg 块内绑定不对外可见）
+    let mut child;
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        // CREATE_NO_WINDOW(0x08000000) 不弹黑窗；CREATE_BREAKAWAY_FROM_JOB(0x01000000)
+        // 让子进程跳出父进程所在 Job，才能重新放进"父死子亡"的 Job Object。
+        // 若父进程的 Job 不允许 breakaway，CreateProcess 会失败，此时退回普通创建。
+        use std::os::windows::process::CommandExt;
+        let mut breakaway = cmd.creation_flags(0x08000000 | 0x01000000);
+        child = match breakaway.spawn() {
+            Ok(c) => Ok(c),
+            Err(_) => {
+                let _ = writeln!(log, "[job-object] 带 breakaway 创建失败，退回普通创建");
+                breakaway = cmd.creation_flags(0x08000000);
+                breakaway.spawn()
+            }
+        }
+        .map_err(|e| format!("启动本地模型服务失败: {}", e))?;
+        // 放进 Job Object：应用进程结束（含被强制结束）时自动杀掉子进程
+        assign_to_job(&mut child, &dir);
+    }
+    #[cfg(not(windows))]
+    {
+        child = cmd.spawn().map_err(|e| format!("启动本地模型服务失败: {}", e))?;
+    }
+    if let Ok(mut guard) = llm_child().lock() {
+        *guard = Some(child);
+    }
+    // 就绪轮询：前 30 秒每 300ms 探一次，之后每 1s 探一次，最长等 180 秒
+    let mut waited = 0;
+    loop {
+        if server_alive() {
+            return Ok(LLM_PORT);
+        }
+        if waited >= 30_000 {
+            if waited >= 180_000 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            waited += 1_000;
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            waited += 300;
+        }
+    }
+    // 启动超时：回收子进程，避免留下僵尸进程占端口/内存
+    shutdown_llm();
+    let tail = std::fs::read_to_string(&log_file).unwrap_or_default();
+    let tail = tail.lines().rev().take(5).collect::<Vec<_>>().join("\n");
+    Err(format!(
+        "本地模型服务启动超时（模型加载失败？）。最近日志：\n{}",
+        if tail.is_empty() { "（无日志）" } else { &tail }
+    ))
+}
+
+/// 停止本地模型服务（应用退出时调用；也用于启动超时后的清理）
+pub fn shutdown_llm() {
+    if let Some(m) = LLM_CHILD.get() {
+        if let Ok(mut guard) = m.lock() {
+            if let Some(mut child) = guard.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
+/// 调用本地模型补全接口（OpenAI 兼容 /v1/chat/completions）
+fn chat_completion(port: u16, prompt: &str) -> Result<String, String> {
+    let body = serde_json::json!({
+        "model": "local",
+        "messages": [{ "role": "user", "content": prompt }],
+        "temperature": 0.3,
+        "max_tokens": 700,
+        "stream": false,
+    });
+    let resp = ureq::post(&format!("http://127.0.0.1:{}/v1/chat/completions", port))
+        .set("Content-Type", "application/json")
+        .timeout(std::time::Duration::from_secs(600))
+        .send_string(&body.to_string())
+        .map_err(|e| format!("调用本地模型失败: {}", e))?;
+    let text = resp
+        .into_string()
+        .map_err(|e| format!("读取本地模型响应失败: {}", e))?;
+    let v: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("本地模型响应解析失败: {}", e))?;
+    v["choices"][0]["message"]["content"]
+        .as_str()
+        .map(|s| s.trim().to_string())
+        .ok_or_else(|| "本地模型没有返回内容".to_string())
+}
+
+/// 把知识库检索到的字段信息拼成给本地模型的财务解读提示词
+fn build_interpret_prompt(question: &str, matches: &[KbMatch]) -> String {
+    let mut lines = Vec::new();
+    for (i, m) in matches.iter().enumerate() {
+        let samples = m.samples.iter().take(5).cloned().collect::<Vec<_>>().join("、");
+        lines.push(format!(
+            "{}. 文件「{}」｜表「{}」｜列「{}」｜类型：{}｜样例：{}｜有效行 {} / {}｜时间：{}｜相关度：{}",
+            i + 1,
+            m.file,
+            m.sheet,
+            m.column,
+            m.value_type,
+            if samples.is_empty() { "—" } else { &samples },
+            m.filled_rows,
+            m.total_rows,
+            if m.time_hint.is_empty() { "—" } else { &m.time_hint },
+            (m.score * 100.0).round() / 100.0,
+        ));
+    }
+    format!(
+        "你是医院财务分析助手，擅长从 Excel 字段中找出指标间的关系，并用大白话解释给财务人员听。\n\n\
+        用户的问题：{}\n\n\
+        以下是从本地知识库检索到的、与问题可能相关的字段信息（文件｜表｜列｜类型｜样例｜有效行｜时间｜相关度）：\n{}\n\n\
+        请用通俗易懂的中文回答用户的问题，要求：\n\
+        1. 结合上述字段，指出哪些数据可能相关、能说明什么；\n\
+        2. 如果信息不足以回答，明确说出还缺什么数据，并给出下一步建议（例如新增哪些统计列、对比哪些文件）；\n\
+        3. 不要编造字段里没有的数值；\n\
+        4. 回答控制在 300 字以内，先给结论、再用要点展开，不要复述字段清单。",
+        question,
+        lines.join("\n")
+    )
+}
+
+/// 智能解读主流程：确保服务 → 知识库召回 top-N 字段 → 本地模型生成财务解读。
+/// use_semantic=true 时走与 kb_query 完全一致的语义召回（m3/普通稠密 + 可选精排）。
+pub fn interpret(
+    db_path: &str,
+    data_dir: &std::path::Path,
+    question: &str,
+    limit: usize,
+    use_semantic: bool,
+    use_rerank: bool,
+    progress: &mut dyn FnMut(&str, u64, u64),
+) -> Result<String, String> {
+    // 0. 确保本地模型服务已启动（首次启动要加载 1.5B 模型，约 10~40 秒）
+    progress("正在启动本地模型服务（首次需加载约 1.1GB 模型，请耐心等待）...", 0, 0);
+    let port = ensure_server(data_dir)?;
+    let cache_dir = data_dir.join("knowledge").join("models");
+    let question = question.trim();
+    if question.is_empty() {
+        return Err("请输入你想分析的问题".into());
+    }
+
+    // 1. 知识库召回（复用与 kb_query 完全相同的模型单例与召回路径）
+    let matches = if use_semantic && vector_count(db_path)? > 0 {
+        // 重排模型懒加载（与 kb_query 一致：共享全局单例，避免重复下载）
+        let mut rr_guard = if use_rerank {
+            let mut g = kb_reranker()
+                .lock()
+                .map_err(|e| format!("重排模型锁失败: {}", e))?;
+            if g.is_none() {
+                let model_name = kb_reranker_model_name().unwrap_or_else(|| "base".into());
+                progress(
+                    &format!(
+                        "正在加载重排模型 {}（首次使用需下载约 {}）...",
+                        model_name,
+                        reranker_size_hint(&model_name)
+                    ),
+                    0,
+                    0,
+                );
+                *g = Some(load_reranker_model(&cache_dir, &model_name, "")?);
+            }
+            Some(g)
+        } else {
+            None
+        };
+        let rr = rr_guard.as_mut().map(|g| g.as_mut().unwrap());
+        // 上次向量化用的是 BGE-M3 → 走三路 RRF 查询
+        if kb_vector_model(db_path).as_deref() == Some("m3") {
+            let mut guard = kb_m3()
+                .lock()
+                .map_err(|e| format!("BGE-M3 模型锁失败: {}", e))?;
+            if guard.is_none() {
+                progress("正在加载 BGE-M3 模型（首次使用需下载约 2GB，请耐心等待）...", 0, 0);
+                *guard = Some(load_m3_model(&cache_dir, "")?);
+            }
+            query_semantic_m3(db_path, question, limit, guard.as_mut().unwrap(), rr)?
+        } else {
+            let model_name = kb_vector_model(db_path).unwrap_or_else(|| "small".into());
+            let mut guard = kb_model()
+                .lock()
+                .map_err(|e| format!("模型锁失败: {}", e))?;
+            if guard.is_none() {
+                progress(
+                    &format!("正在加载语义模型 {}（首次使用需下载，请耐心等待）...", model_name),
+                    0,
+                    0,
+                );
+                *guard = Some(load_embedding_model(&cache_dir, &model_name, "")?);
+            }
+            query_semantic(db_path, question, limit, guard.as_mut().unwrap(), rr)?
+        }
+    } else {
+        // 没有向量：退回纯关键字查询
+        query(db_path, question, limit)?
+    };
+
+    if matches.is_empty() {
+        return Err(
+            "知识库里没有找到与问题相关的字段。请先在左侧「知识库」里学习相关目录，并生成语义向量索引"
+                .into(),
+        );
+    }
+
+    // 2. 拼提示词（只取 top-N 字段，控制上下文长度）
+    let top = &matches[..limit.min(matches.len())];
+    let prompt = build_interpret_prompt(question, top);
+
+    // 3. 本地模型生成解读
+    progress("本地模型正在思考并生成解读...", 0, 0);
+    chat_completion(port, &prompt)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2313,6 +2895,38 @@ mod tests {
         for (a, b) in v.iter().zip(back.iter()) {
             assert_eq!(a.to_bits(), b.to_bits(), "f32 位级一致");
         }
+    }
+
+    /// V3：模型下载地址拼装——留空用官方，带镜像用镜像，末尾斜杠要清理
+    #[test]
+    fn test_model_download_url() {
+        let official = model_download_url("");
+        assert!(official.starts_with("https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/"));
+        let mirror = model_download_url(" https://hf-mirror.com/ ");
+        assert!(mirror.starts_with("https://hf-mirror.com/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/"));
+    }
+
+    /// V3：解读提示词必须包含用户问题与字段信息，且不能为空
+    #[test]
+    fn test_build_interpret_prompt() {
+        let m = KbMatch {
+            file: "2026年1月门诊收入.xlsx".into(),
+            sheet: "1月份".into(),
+            column: "金额(元)".into(),
+            column_index: 2,
+            value_type: "numeric".into(),
+            samples: vec!["100.5".into(), "200.0".into()],
+            filled_rows: 100,
+            total_rows: 120,
+            score: 87.5,
+            time_hint: "2026-01".into(),
+            why: "列名命中".into(),
+        };
+        let prompt = build_interpret_prompt("为什么这个月营业额下降了？", &[m]);
+        assert!(prompt.contains("为什么这个月营业额下降了？"));
+        assert!(prompt.contains("金额(元)"));
+        assert!(prompt.contains("2026-01"));
+        assert!(prompt.contains("87.5"));
     }
 
     /// 外键级联：文件重学（删除旧记录）后，旧列向量必须被自动清掉

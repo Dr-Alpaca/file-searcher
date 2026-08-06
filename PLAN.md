@@ -28,7 +28,10 @@
 4. ✅ V2.1：BGE-reranker-base 交叉编码器精排（RRF 粗排 top-30 → 精排 top-k；前端加载/勾选/状态卡；修了一个致命死锁，见 DOCS.md 附录C 踩坑 1）
 5. ✅ V2.2：扩展重排模型（base-int8 279MB / base-fp16 531MB / v2m3-int8 570MB，走 fastembed 自带模型 try_new_from_user_defined 加载；FP16 实测与 FP32 逐项一致、INT8 top-1 正确难负例略降；修复 hf_hub 无读超时导致的下载无限挂起 + 模型切换无效两个 bug）——本阶段提交
 6. ✅ V2.3：BGE-M3 稀疏召回实验（dense + sparse + 关键字三路 RRF；kb_column_vectors 新增 sparse 列并支持老库迁移；前端模型下拉新增 BGE-M3 选项；实测：带精排三组查询与 bge-small-zh 结果完全一致，稀疏通道对「医保报销/患者联系电话」等词项精确命中查询加分明显，但纯语义问题「病人有哪些类别」无精排时反而不如 bge-small-zh——结论：作为实验选项保留，默认仍 bge-small-zh）——本阶段提交
-7. ⏳ 待做：V3 本地小模型解读（llama.cpp GGUF 量化 1.5B~3B，对检索结果生成财务解读）
+7. ✅ 已完成 7.1 / 待做 7.2~7.3：V3 本地小模型解读（方案定稿见 DOCS.md 附录C 5.5，分三步落地）：
+   - ✅ 7.1 检索结果本地解读（V3 最小可行版，2026-08-06 完成）：**llamafile**（40MB，官方 llama-server 构建在本机全崩后改选）子进程 + OpenAI 兼容 HTTP；Qwen2.5-1.5B-Instruct Q4_K_M（1.04GiB）；命令 llm_status / llm_download / llm_interpret；知识库面板"④ 本地智能解读"区；退出时回收子进程
+   - ⏳ 7.2 建议模式结果解读：把指标分析结果交给本地 LLM 生成"下一步怎么办"
+   - ⏳ 7.3 用户反馈语料：提问+满意答案存本地语料，供 V4 微调
 8. 🔄 完成后不停：继续联网学习（embedding/微调/表格智能新论文与项目）并整理笔记；开发智能版本
 
 ---

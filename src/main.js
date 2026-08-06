@@ -5245,6 +5245,119 @@ listenKbProgress();
 listenKbVectorProgress();
 listenKbRerankProgress();
 renderKbRerankStatus();
+
+// ---------- 本地智能解读（V3）：知识库召回 + 本地小模型离线生成财务解读 ----------
+// 说明：引擎用 llamafile（40MB 自包含），模型用 Qwen2.5-1.5B 量化版（约 1.1GB）；
+//       下载与解读都在 Rust 后台线程执行，这里只负责状态展示与按钮交互。
+const llmDownloadBtn = document.getElementById('llm-download-btn');
+const llmStatusBtn = document.getElementById('llm-status-btn');
+const llmMirror = document.getElementById('llm-mirror');
+const llmStatusText = document.getElementById('llm-status-text');
+const llmProgress = document.getElementById('llm-progress');
+const llmProgressText = document.getElementById('llm-progress-text');
+const llmProgressBar = document.getElementById('llm-progress-bar');
+const llmQuestion = document.getElementById('llm-question');
+const llmInterpretBtn = document.getElementById('llm-interpret-btn');
+const llmResult = document.getElementById('llm-result');
+
+// 字节数格式化（下载进度展示用）
+function fmtBytes(n) {
+  if (!n) return '0 B';
+  if (n >= 1 << 30) return (n / (1 << 30)).toFixed(2) + ' GB';
+  if (n >= 1 << 20) return (n / (1 << 20)).toFixed(1) + ' MB';
+  return Math.round(n / (1 << 10)) + ' KB';
+}
+
+// 刷新状态卡：引擎/模型是否已下载、本地服务是否在跑
+async function refreshLlmStatus() {
+  if (!llmStatusText) return;
+  try {
+    const st = await invoke('llm_status');
+    const parts = [];
+    parts.push(st.engine_downloaded ? '✅ 引擎已下载' : '⬇ 引擎未下载');
+    if (st.model_downloaded) parts.push('✅ 模型已下载（' + fmtBytes(st.model_size) + '）');
+    else if (st.model_partial) parts.push('⏳ 模型下载中（' + fmtBytes(st.model_size) + '，约 ' + Math.round(st.model_size / 1117320736 * 100) + '%）');
+    else parts.push('⬇ 模型未下载');
+    parts.push(st.server_running ? '🟢 本地服务运行中' : '⚪ 本地服务未启动（解读时自动启动）');
+    llmStatusText.innerHTML = '<span style="color:var(--text-secondary);">' + parts.join(' · ') + '</span>';
+  } catch (e) {
+    llmStatusText.innerHTML = '<span style="color:#dc2626;">❌ 检测状态失败: ' + escapeHtml(e?.message || e) + '</span>';
+  }
+}
+
+// 下载引擎 + 模型（约 1.14GB，支持断点续传与镜像；进度走 llm-progress 事件）
+async function llmDownload() {
+  if (!llmDownloadBtn) return;
+  llmDownloadBtn.disabled = true;
+  llmProgress.style.display = 'block';
+  llmProgressBar.style.width = '0%';
+  llmProgressText.textContent = '⏳ 正在准备下载...';
+  try {
+    const msg = await invoke('llm_download', { mirror: llmMirror ? llmMirror.value.trim() : '' });
+    llmProgressBar.style.width = '100%';
+    llmProgressText.textContent = '✅ ' + msg;
+    await refreshLlmStatus();
+  } catch (e) {
+    llmProgressText.textContent = '❌ 下载失败: ' + (e?.message || e) +
+      '（可填写镜像 https://hf-mirror.com 或 https://modelscope.cn 后重试；下载支持断点续传，重试会从断点继续）';
+  } finally {
+    llmDownloadBtn.disabled = false;
+  }
+}
+
+// 监听 Rust 端下载/解读进度（llm-progress）
+async function listenLlmProgress() {
+  try {
+    await listen('llm-progress', (e) => {
+      const p = e.payload || {};
+      if (!llmProgress) return;
+      llmProgress.style.display = 'block';
+      if (p.done != null && p.total > 0 && p.done < p.total) {
+        const pct = Math.max(2, Math.round((p.done / p.total) * 100));
+        llmProgressBar.style.width = pct + '%';
+        llmProgressText.textContent = (p.message || '下载中') + '（' + fmtBytes(p.done) + ' / ' + fmtBytes(p.total) + '，' + pct + '%）';
+      } else if (p.message) {
+        llmProgressText.textContent = p.message;
+      }
+    });
+  } catch (_) { /* 非 Tauri 环境忽略 */ }
+}
+
+// 智能解读：知识库召回 top-6 字段 → 本地小模型生成财务解读
+async function llmInterpret() {
+  if (!llmQuestion || !llmInterpretBtn) return;
+  const q = llmQuestion.value.trim();
+  if (!q) {
+    llmResult.innerHTML = '<div style="color:var(--text-muted);font-size:19px;">请先输入你想分析的问题，例如：为什么这个月营业额下降了？</div>';
+    return;
+  }
+  llmInterpretBtn.disabled = true;
+  llmProgress.style.display = 'block';
+  llmProgressBar.style.width = '0%';
+  llmProgressText.textContent = '⏳ 正在启动本地模型并检索知识库（首次约 30~60 秒，请耐心等待）...';
+  llmResult.innerHTML = '<div style="color:var(--text-muted);font-size:19px;">🤖 正在分析，请稍候...</div>';
+  try {
+    const answer = await invoke('llm_interpret', { question: q, limit: 6, semantic: true, rerank: false });
+    llmResult.innerHTML = escapeHtml(answer);
+    llmProgressBar.style.width = '100%';
+    llmProgressText.textContent = '✅ 解读完成（完全在本机离线完成，未上传任何数据）';
+    await refreshLlmStatus();
+  } catch (e) {
+    llmResult.innerHTML = '<div style="color:#dc2626;font-size:19px;">❌ 解读失败: ' + escapeHtml(e?.message || e) + '</div>';
+  } finally {
+    llmInterpretBtn.disabled = false;
+  }
+}
+
+if (llmDownloadBtn) llmDownloadBtn.addEventListener('click', llmDownload);
+if (llmStatusBtn) llmStatusBtn.addEventListener('click', refreshLlmStatus);
+if (llmInterpretBtn) llmInterpretBtn.addEventListener('click', llmInterpret);
+if (llmQuestion) llmQuestion.addEventListener('keydown', (e) => { if (e.key === 'Enter') llmInterpret(); });
+
+// 初始化：检测本地模型状态 + 监听进度事件
+refreshLlmStatus();
+listenLlmProgress();
+
 // ============================================================
 // 调试钩子（CDP 自动化验证 / 控制台排查用）：
 // 把模块内部状态暴露到 window.__FS__，方便脚本读取与断言
