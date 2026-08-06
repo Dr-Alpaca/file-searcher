@@ -11,6 +11,7 @@
 // --- 声明子模块 ---
 mod analyze;
 mod excel_search;
+mod knowledge; // 本地知识库（V1 结构画像 / V2 向量语义检索）
 mod sqlite_index;
 mod lightweight_xlsx;
 
@@ -1768,6 +1769,75 @@ fn analyze_correlation_target(
 
 
 // ============================================================
+// 本地知识库（V1：学习本地 Excel 结构画像；V2 将叠加向量语义检索）
+// 存储：AppData/knowledge/kb.db；学习是增量式的（mtime+size 未变跳过）
+// ============================================================
+
+/// 学习：扫描目录/文件，把 文件→表→列 结构画像写入知识库。
+/// 通过 kb-progress 事件向前端推送进度（当前文件 / 已完成数 / 总数）。
+#[tauri::command]
+fn kb_learn(
+    app_handle: tauri::AppHandle,
+    root_dirs: Vec<String>,
+    search_depth: Option<usize>,
+) -> Result<knowledge::KbLearnStats, String> {
+    let root_dirs = normalize_root_dirs(&root_dirs);
+    if root_dirs.is_empty() {
+        return Err("请先选择要学习的目录或文件".into());
+    }
+    let data_dir = app_handle
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("无法获取应用数据目录: {}", e))?;
+    let db_path = knowledge::kb_db_path(&data_dir);
+    let depth = search_depth.unwrap_or(0);
+    knowledge::learn(&db_path, &root_dirs, depth, &mut |msg, done, total| {
+        let _ = app_handle.emit(
+            "kb-progress",
+            serde_json::json!({ "message": msg, "done": done, "total": total }),
+        );
+    })
+}
+
+/// 知识库状态：文件/表/列数量 + 库大小
+#[tauri::command]
+fn kb_status(app_handle: tauri::AppHandle) -> Result<knowledge::KbStatus, String> {
+    let data_dir = app_handle
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("无法获取应用数据目录: {}", e))?;
+    let db_path = knowledge::kb_db_path(&data_dir);
+    knowledge::status(&db_path)
+}
+
+/// 查询知识库：用大白话描述要找的数据，返回最相关的 文件/表/列
+#[tauri::command]
+fn kb_query(
+    app_handle: tauri::AppHandle,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<knowledge::KbMatch>, String> {
+    let data_dir = app_handle
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("无法获取应用数据目录: {}", e))?;
+    let db_path = knowledge::kb_db_path(&data_dir);
+    knowledge::query(&db_path, &query, limit.unwrap_or(20))
+}
+
+/// 清空知识库
+#[tauri::command]
+fn kb_clear(app_handle: tauri::AppHandle) -> Result<String, String> {
+    let data_dir = app_handle
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("无法获取应用数据目录: {}", e))?;
+    let db_path = knowledge::kb_db_path(&data_dir);
+    knowledge::clear(&db_path)
+}
+
+
+// ============================================================
 // 多窗口：标签页拖出成新窗口 / 塞回主窗口
 // ============================================================
 // 说明：把某个标签"拖出"主窗口时，前端把该标签的序列化状态
@@ -1840,7 +1910,7 @@ pub fn run() {
             Ok(())
         })
         // 注册命令：把 search_files 函数暴露给前端
-        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, export_results_to_excel, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes, analyze_category_stats, analyze_trend, analyze_correlation, analyze_correlation_target, analyze_recommendations, create_detached_window, claim_detached_payload])
+        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, export_results_to_excel, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes, analyze_category_stats, analyze_trend, analyze_correlation, analyze_correlation_target, analyze_recommendations, kb_learn, kb_status, kb_query, kb_clear, create_detached_window, claim_detached_payload])
         // 加载配置并运行
         .run(tauri::generate_context!())
         // 如果出错，直接崩溃并显示错误信息

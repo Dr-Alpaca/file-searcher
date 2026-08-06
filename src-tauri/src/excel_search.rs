@@ -229,7 +229,7 @@ fn detect_header_row(all_rows: &[Vec<String>]) -> usize {
 /// 把 calamine 单元格 Data 转成可读字符串。
 /// 关键：日期单元格 Data::DateTime 的默认 Display 只输出序列号（如 46209），
 /// 用户看到的是一串数字而非 "2026/7/6"。这里判断是否日期，转成 YYYY/M/D 或 YYYY/M/D HH:MM:SS。
-fn data_to_string(data: &calamine::Data) -> String {
+pub(crate) fn data_to_string(data: &calamine::Data) -> String {
     use calamine::Data;
     use chrono::{Datelike, Timelike};
     match data {

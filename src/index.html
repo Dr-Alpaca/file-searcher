@@ -31,6 +31,10 @@
           <span class="sidebar-icon">📚</span>
           <span class="sidebar-label">结果中心</span>
         </button>
+        <button class="sidebar-item" data-target="kb-panel" title="知识库 — 让软件学习本地 Excel，用大白话找到你要的数据">
+          <span class="sidebar-icon">🧠</span>
+          <span class="sidebar-label">知识库</span>
+        </button>
       </nav>
       <div class="sidebar-footer">
         <div id="sidebar-version">v2.10.0</div>
@@ -241,6 +245,52 @@
       </div>
     </section>
 
+    <!-- ============== 知识库（让软件学习本地 Excel 结构，用大白话找到数据） ============== -->
+    <section id="kb-panel" class="search-panel" style="display:none;">
+      <div class="batch-section">
+        <div class="batch-header">🧠 知识库 — 让软件学习本地 Excel 的结构（文件 → 表 → 列），之后用大白话就能找到你要的数据；学习数据完全留在本机，不上传任何服务器</div>
+
+        <!-- ① 学习区：选择目录/文件，开始学习 -->
+        <div class="batch-row" style="align-items:center;gap:10px;flex-wrap:wrap;">
+          <span style="font-size:20px;font-weight:600;color:var(--text-secondary);">① 选择要学习的目录 / 文件：</span>
+          <button id="kb-add-dir" class="btn btn-small">➕ 添加目录</button>
+          <span style="flex:1;"></span>
+          <label for="kb-depth" style="font-size:19px;color:var(--text-secondary);">深度：</label>
+          <select id="kb-depth" style="padding:6px 10px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;">
+            <option value="0">不限</option>
+            <option value="1">仅当前目录</option>
+            <option value="2">一层子目录</option>
+            <option value="3">两层子目录</option>
+          </select>
+          <button id="kb-learn-btn" class="btn btn-primary">🧠 开始学习</button>
+        </div>
+        <div class="dir-list" id="kb-dir-list" style="margin-bottom:8px;"></div>
+
+        <!-- 学习进度条 -->
+        <div id="kb-progress" style="display:none;margin-top:8px;">
+          <div style="font-size:19px;color:var(--text-secondary);" id="kb-progress-text"></div>
+          <div style="height:8px;background:var(--border);border-radius:4px;margin-top:6px;overflow:hidden;">
+            <div id="kb-progress-bar" style="height:100%;width:0%;background:var(--accent,#3b82f6);transition:width .2s;"></div>
+          </div>
+        </div>
+
+        <!-- 知识库状态（学了多少） -->
+        <div id="kb-status" class="ana-result" style="display:none;margin-top:8px;"></div>
+
+        <!-- ② 查询区：用大白话搜索 -->
+        <div class="search-row" style="margin-top:10px;margin-bottom:0;">
+          <div class="search-input-group" style="flex:1;">
+            <div class="search-input-row">
+              <input type="text" id="kb-query" placeholder="用大白话描述你要找的数据，例如：门诊收入 / 病人分类 / 医保报销 / 金额" style="flex:1;padding:8px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:21px;font-family:var(--font-sans);outline:none;" />
+              <button id="kb-query-btn" class="btn btn-primary">🔍 搜索知识库</button>
+              <button id="kb-clear-btn" class="btn btn-small" title="清空全部学习记录（不影响你的 Excel 文件）">🗑 清空</button>
+            </div>
+          </div>
+        </div>
+        <div style="margin-top:6px;font-size:19px;color:var(--text-muted);">支持口语说法：收入 / 金额 / 门诊 / 住院 / 病种 / 医保 / 病人分类 / 日期 等，会自动做同义词匹配</div>
+        <div id="kb-results" class="ana-result" style="margin-top:8px;"></div>
+      </div>
+    </section>
     <!-- ============== 模板模式（每个功能一个模板窗口，后台生成标签页自动执行） ============== -->
     <section id="template-panel" class="search-panel" style="display:none;">
       <!-- 视图1：功能模板列表 -->

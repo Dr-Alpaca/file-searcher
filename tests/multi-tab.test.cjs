@@ -70,6 +70,7 @@ const panelAssistant = makeEl('assistant-panel');
 const panelRecommend = makeEl('recommend-panel');
 const panelCenter = makeEl('center-panel');
 const panelTemplate = makeEl('template-panel');
+const panelKb = makeEl('kb-panel'); // 知识库面板桩（与主程序 MODE_META 对应）
 // 查询模式全局状态桩（主程序里定义于更后面，这里按测试需要补一个）
 const guide = { step: 0, answers: {}, steps: [] };
 function renderGuide() {}

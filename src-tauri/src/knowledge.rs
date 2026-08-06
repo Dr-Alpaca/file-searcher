@@ -1,0 +1,1100 @@
+// ============================================================
+// 本地知识库模块（V1：结构画像，零外部依赖）
+// ============================================================
+// 目标：让软件"学习"本地 Excel，形成 文件→表→列 的三层结构画像：
+//   - 文件：路径 / 文件名 / 大小 / mtime / sheet 数 / 总行数 / 时间推断（从文件名）
+//   - 表：表名 / 行数 / 列数 / 时间推断（表名 + 文件名年份合并）
+//   - 列：列名 / 样例值 / 非空行数 / 值类型（数值/日期/流水号/文本/空）/
+//         数值统计（min/max/mean/sum）/ 去重比例
+// 存储：AppData/knowledge/kb.db（SQLite，复用 rusqlite）
+// 查询：V1 用"关键字 + 同义词"打分；V2 将在此之上叠加向量语义检索（fastembed-rs）
+// ============================================================
+
+use calamine::{open_workbook_auto, Data, Reader};
+use rusqlite::{params, Connection};
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use walkdir::WalkDir;
+
+// ---------- 对外数据结构 ----------
+
+/// 学习结果统计（返回给前端展示"学了什么"）
+#[derive(Debug, Default, Serialize, Clone)]
+pub struct KbLearnStats {
+    pub files_scanned: usize,   // 扫描到的 Excel 文件总数
+    pub files_learned: usize,   // 新增或更新的文件数
+    pub files_skipped: usize,   // 内容未变化、跳过的文件数
+    pub files_failed: usize,    // 读取失败的文件数
+    pub sheets_learned: usize,  // 学到的工作表数
+    pub columns_learned: usize, // 学到的列数
+    pub rows_scanned: usize,    // 扫过的数据行数
+    pub elapsed_ms: u64,        // 总耗时
+    pub errors: Vec<String>,    // 失败文件信息（最多保留前 20 条）
+}
+
+/// 知识库状态（页面顶部展示用）
+#[derive(Debug, Serialize, Clone)]
+pub struct KbStatus {
+    pub file_count: usize,
+    pub sheet_count: usize,
+    pub column_count: usize,
+    pub total_rows: usize,
+    pub db_size_bytes: u64,
+    pub db_path: String,
+}
+
+/// 查询命中：文件 / 表 / 列
+#[derive(Debug, Serialize, Clone)]
+pub struct KbMatch {
+    pub file: String,        // 文件路径
+    pub sheet: String,       // 表名
+    pub column: String,      // 列名（为空表示只命中文件/表层级）
+    pub column_index: usize, // 列序号（1 开始，方便定位）
+    pub value_type: String,  // numeric / date / id / text / empty
+    pub samples: Vec<String>, // 样例值
+    pub filled_rows: usize,  // 该列非空行数
+    pub total_rows: usize,   // 表内数据行数
+    pub score: f64,          // 相关度 0-100
+    pub time_hint: String,   // 时间推断（如 2026-01），便于后续按时间分析
+    pub why: String,         // 命中原因（给用户看的说明）
+}
+
+// ---------- 数据库 ----------
+
+/// 知识库数据库路径：AppData/knowledge/kb.db
+pub fn kb_db_path(app_local_data_dir: &Path) -> String {
+    let dir = app_local_data_dir.join("knowledge");
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join("kb.db").to_string_lossy().to_string()
+}
+
+/// 打开知识库（自动建表）；WAL + busy_timeout 保证多标签页并发读写安全
+fn open_db(db_path: &str) -> Result<Connection, String> {
+    let conn = Connection::open(db_path).map_err(|e| format!("无法打开知识库: {}", e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let _ = conn.pragma_update(None, "journal_mode", "WAL");
+    let _ = conn.pragma_update(None, "foreign_keys", "ON");
+    init_schema(&conn)?;
+    Ok(conn)
+}
+
+/// 建表：文件 → 表 → 列 三层；外键级联删除保证清理文件时子表不残留
+fn init_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS kb_files (
+            id INTEGER PRIMARY KEY,
+            path TEXT UNIQUE NOT NULL,
+            filename TEXT NOT NULL,
+            root_dir TEXT NOT NULL DEFAULT '',
+            size_bytes INTEGER NOT NULL DEFAULT 0,
+            mtime INTEGER NOT NULL DEFAULT 0,
+            sheet_count INTEGER NOT NULL DEFAULT 0,
+            total_rows INTEGER NOT NULL DEFAULT 0,
+            time_hint TEXT NOT NULL DEFAULT '',
+            learned_at INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS kb_sheets (
+            id INTEGER PRIMARY KEY,
+            file_id INTEGER NOT NULL REFERENCES kb_files(id) ON DELETE CASCADE,
+            sheet_name TEXT NOT NULL,
+            row_count INTEGER NOT NULL DEFAULT 0,
+            col_count INTEGER NOT NULL DEFAULT 0,
+            time_hint TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS kb_columns (
+            id INTEGER PRIMARY KEY,
+            sheet_id INTEGER NOT NULL REFERENCES kb_sheets(id) ON DELETE CASCADE,
+            col_name TEXT NOT NULL,
+            col_index INTEGER NOT NULL DEFAULT 0,
+            sample_values TEXT NOT NULL DEFAULT '[]',
+            filled_rows INTEGER NOT NULL DEFAULT 0,
+            value_type TEXT NOT NULL DEFAULT 'text',
+            numeric_min REAL,
+            numeric_max REAL,
+            numeric_mean REAL,
+            numeric_sum REAL,
+            distinct_ratio REAL NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_kb_columns_name ON kb_columns(col_name);
+        CREATE INDEX IF NOT EXISTS idx_kb_sheets_file ON kb_sheets(file_id);
+        "#,
+    )
+    .map_err(|e| format!("初始化知识库表结构失败: {}", e))?;
+    Ok(())
+}// ---------- 学习 ----------
+
+/// 学习一个或多个目录/文件。
+/// progress 回调：(当前文件路径, 已处理数, 总数)，用于前端进度提示。
+pub fn learn(
+    db_path: &str,
+    root_dirs: &[String],
+    max_depth: usize,
+    progress: &mut dyn FnMut(&str, usize, usize),
+) -> Result<KbLearnStats, String> {
+    let start = std::time::Instant::now();
+    let conn = open_db(db_path)?;
+    let depth = if max_depth == 0 { usize::MAX } else { max_depth };
+
+    // 第一步：收集所有 Excel 路径；同时记录每个学习目录下有哪些文件（用于清理已删除的）
+    let mut all_paths: Vec<(std::path::PathBuf, String)> = Vec::new();
+    let mut per_root: HashMap<String, HashSet<String>> = HashMap::new();
+    for root_dir in root_dirs {
+        let root_key = normalize_root(root_dir);
+        let p = Path::new(root_dir);
+        if p.is_file() {
+            all_paths.push((p.to_path_buf(), root_key.clone()));
+            per_root.entry(root_key.clone()).or_default().insert(norm_path(p));
+            continue;
+        }
+        if !p.is_dir() {
+            continue;
+        }
+        let set = per_root.entry(root_key.clone()).or_default();
+        for entry in WalkDir::new(root_dir)
+            .max_depth(depth)
+            .follow_links(false)
+            .into_iter()
+            .filter_map(|e| e.ok())
+        {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let path = entry.path();
+            // 跳过 Excel 临时文件（~$xxx.xlsx）
+            if path.file_name().map(|n| n.to_string_lossy().starts_with('~')).unwrap_or(false) {
+                continue;
+            }
+            if !is_excel_path(path) {
+                continue;
+            }
+            all_paths.push((path.to_path_buf(), root_key.clone()));
+            set.insert(norm_path(path));
+        }
+    }
+
+    // 第二步：逐个学习（带进度回调）
+    let mut stats = KbLearnStats::default();
+    let total = all_paths.len();
+    for (i, (path, root_key)) in all_paths.iter().enumerate() {
+        progress(&path.to_string_lossy(), i + 1, total);
+        learn_one_file(&conn, path, root_key, &mut stats);
+    }
+
+    // 第三步：清理"本次学习目录中已被删除的文件"（只清理本次传入的目录，避免误删其它目录知识）
+    for (root_key, paths) in per_root {
+        remove_missing_files(&conn, &root_key, &paths);
+    }
+
+    stats.elapsed_ms = start.elapsed().as_millis() as u64;
+    Ok(stats)
+}
+
+/// 学习单个文件：先按 mtime+size 判断是否变化，变化才重新解析入库
+fn learn_one_file(conn: &Connection, path: &Path, root_key: &str, stats: &mut KbLearnStats) {
+    stats.files_scanned += 1;
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(_) => {
+            stats.files_failed += 1;
+            return;
+        }
+    };
+    let path_str = path.to_string_lossy().to_string();
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let size = meta.len() as i64;
+
+    // 增量判断：库里已有且 mtime、size 都没变 → 内容必然没变，跳过
+    let changed = conn
+        .query_row(
+            "SELECT 1 FROM kb_files WHERE path=?1 AND size_bytes=?2 AND mtime=?3",
+            params![path_str, size, mtime],
+            |_| Ok(()),
+        )
+        .is_err();
+    if !changed {
+        stats.files_skipped += 1;
+        return;
+    }
+
+    // 解析文件（轻量遍历：只做统计，不保留全量行，内存与行数无关）
+    match learn_file_content(path) {
+        Ok(learned) => {
+            stats.files_learned += 1;
+            stats.sheets_learned += learned.sheets.len();
+            // 列数是各表列数之和（之前漏加这一项，导致进度显示“0 列”）
+            stats.columns_learned += learned.sheets.iter().map(|s| s.columns.len()).sum::<usize>();
+            stats.rows_scanned += learned.total_rows;
+            write_learned(conn, &path_str, root_key, size, mtime, &learned);
+        }
+        Err(e) => {
+            stats.files_failed += 1;
+            if stats.errors.len() < 20 {
+                stats.errors.push(format!("{}: {}", path_str, e));
+            }
+        }
+    }
+}
+
+/// 把解析结果写入 SQLite（先删旧记录，外键级联清掉旧的表/列）
+fn write_learned(
+    conn: &Connection,
+    path_str: &str,
+    root_key: &str,
+    size: i64,
+    mtime: i64,
+    learned: &LearnedFile,
+) {
+    let _ = conn.execute("DELETE FROM kb_files WHERE path=?1", params![path_str]);
+    let now = chrono::Utc::now().timestamp();
+    let _ = conn.execute(
+        "INSERT INTO kb_files (path, filename, root_dir, size_bytes, mtime, sheet_count, total_rows, time_hint, learned_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![
+            path_str,
+            learned.filename,
+            root_key,
+            size,
+            mtime,
+            learned.sheets.len() as i64,
+            learned.total_rows as i64,
+            learned.time_hint,
+            now
+        ],
+    );
+    let file_id = conn.last_insert_rowid();
+    for sheet in &learned.sheets {
+        let _ = conn.execute(
+            "INSERT INTO kb_sheets (file_id, sheet_name, row_count, col_count, time_hint) VALUES (?1,?2,?3,?4,?5)",
+            params![file_id, sheet.name, sheet.row_count as i64, sheet.columns.len() as i64, sheet.time_hint],
+        );
+        let sheet_id = conn.last_insert_rowid();
+        for col in &sheet.columns {
+            let samples_json = serde_json::to_string(&col.samples).unwrap_or_else(|_| "[]".into());
+            let _ = conn.execute(
+                "INSERT INTO kb_columns (sheet_id, col_name, col_index, sample_values, filled_rows, value_type, numeric_min, numeric_max, numeric_mean, numeric_sum, distinct_ratio)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                params![
+                    sheet_id,
+                    col.name,
+                    col.index as i64,
+                    samples_json,
+                    col.filled as i64,
+                    col.value_type,
+                    col.n_min,
+                    col.n_max,
+                    col.n_mean,
+                    col.n_sum,
+                    col.distinct_ratio
+                ],
+            );
+        }
+    }
+}
+
+/// 清理某学习目录下"已不在磁盘"的文件记录（防止知识库里残留过期数据）
+fn remove_missing_files(conn: &Connection, root_key: &str, still_exist: &HashSet<String>) {
+    let mut stmt = match conn.prepare("SELECT id, path FROM kb_files WHERE root_dir=?1") {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let rows: Vec<(i64, String)> = stmt
+        .query_map(params![root_key], |r| Ok((r.get(0)?, r.get(1)?)))
+        .ok()
+        .map(|it| it.filter_map(|r| r.ok()).collect())
+        .unwrap_or_default();
+    for (id, path) in rows {
+        if !still_exist.contains(&path) {
+            let _ = conn.execute("DELETE FROM kb_files WHERE id=?1", params![id]);
+        }
+    }
+}// ---------- 轻量解析（只统计，不全量存行） ----------
+
+/// 单列统计器：边扫行边累计，内存占用与行数无关
+struct ColStat {
+    name: String,
+    index: usize,
+    filled: usize,          // 非空单元格数
+    numeric_count: usize,   // 能解析成数字的个数
+    date_count: usize,      // 长得像日期的个数
+    samples: Vec<String>,   // 前几个非空样例
+    n_min: f64,
+    n_max: f64,
+    n_sum: f64,
+    n_count: usize,         // 参与均值计算的数值个数
+    distinct: HashSet<String>, // 去重集合（封顶 500，防止一列全不同的值撑爆内存）
+    distinct_capped: bool,
+}
+
+impl ColStat {
+    fn new(name: &str, index: usize) -> Self {
+        ColStat {
+            name: name.to_string(),
+            index,
+            filled: 0,
+            numeric_count: 0,
+            date_count: 0,
+            samples: Vec::new(),
+            n_min: 0.0,
+            n_max: 0.0,
+            n_sum: 0.0,
+            n_count: 0,
+            distinct: HashSet::new(),
+            distinct_capped: false,
+        }
+    }
+
+    fn feed(&mut self, cell: &Data) {
+        let s = crate::excel_search::data_to_string(cell);
+        if s.is_empty() {
+            return;
+        }
+        self.filled += 1;
+        if self.samples.len() < 5 {
+            self.samples.push(s.clone());
+        }
+        if let Some(n) = crate::excel_search::parse_number(&s) {
+            self.numeric_count += 1;
+            if self.n_count == 0 {
+                self.n_min = n;
+                self.n_max = n;
+            } else {
+                if n < self.n_min {
+                    self.n_min = n;
+                }
+                if n > self.n_max {
+                    self.n_max = n;
+                }
+            }
+            self.n_sum += n;
+            self.n_count += 1;
+        }
+        if looks_like_date(&s) {
+            self.date_count += 1;
+        }
+        if !self.distinct_capped {
+            if self.distinct.len() < 500 {
+                self.distinct.insert(s);
+            } else {
+                self.distinct_capped = true;
+            }
+        }
+    }
+
+    fn finish(&self, total_rows: usize) -> LearnedColumn {
+        let filled = self.filled;
+        let distinct = if self.distinct_capped {
+            500.0
+        } else {
+            self.distinct.len() as f64
+        };
+        let distinct_ratio = if filled == 0 { 0.0 } else { distinct / filled as f64 };
+        // 值类型判定顺序：空 → 数值 → 日期 → 流水号 → 文本
+        let value_type = if filled == 0 {
+            "empty"
+        } else if total_rows > 0 && self.numeric_count as f64 / filled as f64 > 0.9 {
+            "numeric"
+        } else if total_rows > 0 && self.date_count as f64 / filled as f64 > 0.9 {
+            "date"
+        } else if looks_like_id(&self.name, distinct_ratio) {
+            "id"
+        } else {
+            "text"
+        };
+        LearnedColumn {
+            name: self.name.clone(),
+            index: self.index,
+            samples: self.samples.clone(),
+            filled,
+            value_type: value_type.to_string(),
+            n_min: self.n_min,
+            n_max: self.n_max,
+            n_mean: if self.n_count > 0 { self.n_sum / self.n_count as f64 } else { 0.0 },
+            n_sum: self.n_sum,
+            n_count: self.n_count,
+            distinct_ratio,
+        }
+    }
+}
+
+/// 单列最终画像
+struct LearnedColumn {
+    name: String,
+    index: usize,
+    samples: Vec<String>,
+    filled: usize,
+    value_type: String,
+    n_min: f64,
+    n_max: f64,
+    n_mean: f64,
+    n_sum: f64,
+    n_count: usize,
+    distinct_ratio: f64,
+}
+
+struct LearnedSheet {
+    name: String,
+    row_count: usize,
+    columns: Vec<LearnedColumn>,
+    time_hint: String,
+}
+
+struct LearnedFile {
+    filename: String,
+    time_hint: String,
+    total_rows: usize,
+    sheets: Vec<LearnedSheet>,
+}
+
+/// 轻量读取一个 Excel 文件的结构画像
+fn learn_file_content(path: &Path) -> Result<LearnedFile, String> {
+    // open_workbook_auto：自动识别 xlsx/xls/xlsm/csv 等格式
+    let mut workbook = open_workbook_auto(path).map_err(|e| format!("无法打开: {}", e))?;
+    let filename = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let file_time = infer_time_from_name(&filename);
+
+    let mut file = LearnedFile {
+        filename: filename.clone(),
+        time_hint: file_time.clone().unwrap_or_default(),
+        total_rows: 0,
+        sheets: Vec::new(),
+    };
+
+    let sheet_names = workbook.sheet_names().to_vec();
+    for sheet_name in sheet_names {
+        let range = match workbook.worksheet_range(&sheet_name) {
+            Ok(r) => r,
+            Err(e) => {
+                // 单个表读不出来不拖垮整个文件（记录到 stderr，统计里算失败）
+                eprintln!("[知识库] 读取工作表 {} 失败: {}", sheet_name, e);
+                continue;
+            }
+        };
+        let rows: Vec<&[Data]> = range.rows().collect();
+        if rows.is_empty() {
+            continue;
+        }
+        // 调试日志：确认 calamine 实际解析范围（排查假大 used range 导致的学习卡顿）
+        eprintln!(
+            "[知识库] {} :: {} 工作表范围 {} 行 × {} 列",
+            filename,
+            sheet_name,
+            range.height(),
+            range.width()
+        );
+
+        // 智能检测表头行（医院 Excel 常第一行是合并标题，第二行才是列名）
+        let header_idx = detect_header_row_lean(&rows);
+        let header = rows[header_idx];
+        // 生成唯一列名：空列名/重复列名加序号
+        let mut headers: Vec<String> = Vec::new();
+        let mut counter: HashMap<String, usize> = HashMap::new();
+        for (i, h) in header.iter().enumerate() {
+            let base = crate::excel_search::data_to_string(h);
+            let base = if base.is_empty() {
+                format!("列{}", i + 1)
+            } else {
+                base
+            };
+            let cnt = counter.entry(base.clone()).or_insert(0);
+            if *cnt == 0 {
+                headers.push(base);
+            } else {
+                headers.push(format!("{}_{}", base, *cnt));
+            }
+            *cnt += 1;
+        }
+        if headers.is_empty() {
+            continue;
+        }
+
+        // 逐行喂给每列的统计器
+        let mut cols: Vec<ColStat> = headers
+            .iter()
+            .enumerate()
+            .map(|(i, h)| ColStat::new(h, i))
+            .collect();
+        let mut data_rows = 0usize;
+        for row in rows.iter().skip(header_idx + 1) {
+            if row.iter().all(|c| matches!(c, Data::Empty)) {
+                continue; // 跳过完全空行
+            }
+            data_rows += 1;
+            for (ci, col) in cols.iter_mut().enumerate() {
+                if let Some(cell) = row.get(ci) {
+                    col.feed(cell);
+                }
+            }
+        }
+
+        let columns: Vec<LearnedColumn> = cols.into_iter().map(|c| c.finish(data_rows)).collect();
+        let sheet_time = combine_time(&file_time, &infer_time_from_name(&sheet_name));
+        file.sheets.push(LearnedSheet {
+            name: sheet_name,
+            row_count: data_rows,
+            columns,
+            time_hint: sheet_time,
+        });
+        file.total_rows += data_rows;
+    }
+    Ok(file)
+}
+
+/// 智能检测表头行（与 excel_search::detect_header_row 同逻辑，直接吃 calamine 单元格）
+fn detect_header_row_lean(rows: &[&[Data]]) -> usize {
+    if rows.len() < 2 {
+        return 0;
+    }
+    for (row_idx, row) in rows.iter().enumerate().take(rows.len().min(5)) {
+        let non_empty: Vec<&Data> = row.iter().filter(|c| !matches!(c, Data::Empty)).collect();
+        if non_empty.len() < 2 {
+            continue;
+        }
+        // 所有非空值都相同 → 合并标题行（如"2026年1月份体检患者登记"），跳到下一行
+        if non_empty.windows(2).all(|w| crate::excel_search::data_to_string(w[0]) == crate::excel_search::data_to_string(w[1])) {
+            continue;
+        }
+        return row_idx;
+    }
+    0
+}
+
+/// 判断字符串长得像日期（YYYY-M-D / YYYY/M/D / YYYY年M月 等）
+/// 【性能注意】正则只在首次调用时编译一次（OnceLock），
+/// 千万不能在单元格级循环里每次 new —— 编译一次正则耗时约几十微秒，
+/// 110 万格 × 两次编译会拖慢几十秒（此前实测学习一个 11 万行文件卡住）。
+fn looks_like_date(s: &str) -> bool {
+    static RE_YM: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static RE_MD: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let t = s.trim();
+    if t.is_empty() {
+        return false;
+    }
+    // 年月日 或 年月 或 年
+    if RE_YM
+        .get_or_init(|| {
+            regex::Regex::new(r"^\d{4}\s*[-/.年]\s*\d{1,2}\s*(月|[-/.]\d{1,2}\s*日?)?$").unwrap()
+        })
+        .is_match(t)
+    {
+        return true;
+    }
+    // 月/日
+    RE_MD
+        .get_or_init(|| regex::Regex::new(r"^\d{1,2}[-/.]\d{1,2}([-/.]\d{2,4})?$").unwrap())
+        .is_match(t)
+}
+
+/// 判断列是否像"流水号/编号"列：列名含 号/编号/id 等关键字，且取值高度不同
+fn looks_like_id(name: &str, distinct_ratio: f64) -> bool {
+    let kw = ["号", "编号", "id", "身份证", "号码", "编码", "code", "住院号", "就诊号"];
+    let lower = name.to_lowercase();
+    kw.iter().any(|k| lower.contains(k)) && distinct_ratio > 0.7
+}/// 从文件名/表名推断时间：
+///   "2026年1月" → "2026-01"；"202601" → "2026-01"；"1月" → "月01"（年份未知用"月"占位）
+fn infer_time_from_name(name: &str) -> Option<String> {
+    let s = name.trim();
+    if s.is_empty() {
+        return None;
+    }
+    // 2026年1月 / 2026年01月份
+    let re_ym = regex::Regex::new(r"(20\d{2})\s*年\s*(\d{1,2})\s*月?").unwrap();
+    if let Some(c) = re_ym.captures(s) {
+        let m: u32 = c[2].parse().unwrap_or(0);
+        return Some(format!("{}-{:02}", &c[1], m));
+    }
+    // 2026-01 / 2026/01 / 2026.01
+    let re_ym2 = regex::Regex::new(r"(20\d{2})[-/.年](\d{1,2})").unwrap();
+    if let Some(c) = re_ym2.captures(s) {
+        let m: u32 = c[2].parse().unwrap_or(0);
+        return Some(format!("{}-{:02}", &c[1], m));
+    }
+    // 202601 六位数字年月（可出现在文件名任意位置，如 202601患者.xlsx）
+    // 注意：regex crate 不支持前瞻断言，这里手工扫描 + 前后边界检查
+    let bytes = s.as_bytes();
+    for i in 0..bytes.len().saturating_sub(5) {
+        if bytes[i] == b'2'
+            && bytes[i + 1] == b'0'
+            && bytes[i + 2].is_ascii_digit()
+            && bytes[i + 3].is_ascii_digit()
+            && bytes[i + 4].is_ascii_digit()
+            && bytes[i + 5].is_ascii_digit()
+        {
+            let prev_ok = i == 0 || !bytes[i - 1].is_ascii_digit();
+            let next_ok = i + 6 >= bytes.len() || !bytes[i + 6].is_ascii_digit();
+            if prev_ok && next_ok {
+                let m: u32 = s[i + 4..i + 6].parse().unwrap_or(0);
+                if (1..=12).contains(&m) {
+                    return Some(format!("{}-{:02}", &s[i..i + 4], m));
+                }
+            }
+        }
+    }
+    // 只有月：1月 / 01月份
+    let re_m = regex::Regex::new(r"(\d{1,2})\s*月").unwrap();
+    if let Some(c) = re_m.captures(s) {
+        let m: u32 = c[1].parse().unwrap_or(0);
+        return Some(format!("月{:02}", m));
+    }
+    // 只有年：2026年
+    let re_y = regex::Regex::new(r"(20\d{2})\s*年").unwrap();
+    if let Some(c) = re_y.captures(s) {
+        return Some(c[1].to_string());
+    }
+    None
+}
+
+/// 文件时间 + 表时间合并：
+/// - 文件只有年、表有月 → 拼成 年-月
+/// - 文件已是 年-月 且与表月相同 → 直接用文件时间
+/// - 其它情况 → "文件时间（表时间）"
+fn combine_time(file_time: &Option<String>, sheet_time: &Option<String>) -> String {
+    match (file_time, sheet_time) {
+        (Some(f), Some(s)) => {
+            if s.starts_with("月") {
+                let sm = s.trim_start_matches("月");
+                if let Some(dash) = f.rfind('-') {
+                    let fm = &f[dash + 1..];
+                    if fm == sm {
+                        return f.clone(); // 文件已含同月，直接采用
+                    }
+                }
+                if f.len() == 4 {
+                    format!("{}-{}", f, sm)
+                } else {
+                    format!("{}（{}）", f, s)
+                }
+            } else if f != s {
+                format!("{}（{}）", f, s)
+            } else {
+                f.clone()
+            }
+        }
+        (Some(f), None) => f.clone(),
+        (None, Some(s)) => s.clone(),
+        (None, None) => String::new(),
+    }
+}
+
+// ---------- 查询（V1：关键字 + 同义词打分） ----------
+
+/// 医院财务领域同义词组：把口语词映射到列名常用词。
+/// 规则：查询里出现组内任意词，且列名里也出现组内任意词 → 算"语义命中"。
+const SYNONYM_GROUPS: &[&[&str]] = &[
+    &["收入", "营业额", "营收", "收入额"],
+    &["门诊", "挂号", "人次"],
+    &["住院", "出院", "床日", "在院"],
+    &["患者", "病人", "病患", "就诊人"],
+    &["病种", "诊断", "疾病", "病名", "icd"],
+    &["医保", "报销", "保险", "自费", "统筹"],
+    &["医生", "医师", "大夫", "主治"],
+    &["日期", "时间", "年月", "月份"],
+    &["科室", "部门", "病区"],
+    &["性别", "男", "女"],
+    &["年龄", "岁", "出生"],
+    &["姓名", "名字"],
+    &["号码", "编号", "住院号", "就诊号", "身份证"],
+    &["数量", "个数", "次数", "例数"],
+    &["金额", "费用", "收费", "价格", "单价", "合计", "总额"],
+    &["药品", "药费", "耗材", "材料", "检查", "检验", "化验", "手术", "治疗", "护理"],
+];
+
+/// 查询知识库：返回与问题最相关的 文件/表/列
+pub fn query(db_path: &str, raw_query: &str, limit: usize) -> Result<Vec<KbMatch>, String> {
+    let conn = open_db(db_path)?;
+    let q = raw_query.trim().to_lowercase();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    // 拆查询词：按空格与常见分隔符
+    let tokens: Vec<String> = q
+        .split(|c: char| c.is_whitespace() || "；;，,、".contains(c))
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT f.path, f.filename, f.time_hint, s.sheet_name, s.row_count, s.time_hint,
+                    c.col_name, c.col_index, c.sample_values, c.filled_rows, c.value_type, c.distinct_ratio
+             FROM kb_columns c
+             JOIN kb_sheets s ON s.id = c.sheet_id
+             JOIN kb_files f ON f.id = s.file_id",
+        )
+        .map_err(|e| format!("查询知识库失败: {}", e))?;
+
+    let mut results: Vec<KbMatch> = Vec::new();
+    let mut saw_column = false;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, i64>(7)?,
+                r.get::<_, String>(8)?,
+                r.get::<_, i64>(9)?,
+                r.get::<_, String>(10)?,
+                r.get::<_, f64>(11)?,
+            ))
+        })
+        .map_err(|e| format!("读取知识库失败: {}", e))?;
+
+    for row in rows {
+        let row = match row {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        let (file, filename, f_time, sheet, row_count, s_time, col, col_idx, samples_json, filled, value_type, _distinct) = row;
+        let samples: Vec<String> = serde_json::from_str(&samples_json).unwrap_or_default();
+        let time_hint = if !s_time.is_empty() { s_time } else { f_time.clone() };
+
+        let (score, why) = score_column(&q, &tokens, &filename, &file, &sheet, &col, &samples);
+        if score >= 1.0 {
+            saw_column = true;
+            results.push(KbMatch {
+                file: file.clone(),
+                sheet: sheet.clone(),
+                column: col.clone(),
+                column_index: col_idx as usize + 1,
+                value_type,
+                samples,
+                filled_rows: filled as usize,
+                total_rows: row_count as usize,
+                score,
+                time_hint,
+                why,
+            });
+        }
+    }
+    drop(stmt);
+
+    // 如果没有任何列命中，退化为"文件/表 层级"匹配（查文件名/表名里是否含查询词）
+    if !saw_column {
+        let mut file_stmt = conn
+            .prepare(
+                "SELECT f.path, f.filename, f.time_hint, s.sheet_name, s.row_count, s.time_hint
+                 FROM kb_sheets s JOIN kb_files f ON f.id = s.file_id",
+            )
+            .map_err(|e| format!("查询知识库失败: {}", e))?;
+        let file_rows = file_stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            })
+            .map_err(|e| format!("读取知识库失败: {}", e))?;
+        for row in file_rows {
+            let (file, filename, f_time, sheet, row_count, s_time) = match row {
+                Ok(r) => r,
+                Err(_) => continue,
+            };
+            let mut score = 0.0;
+            let mut why = String::new();
+            let filename_l = filename.to_lowercase();
+            let file_l = file.to_lowercase();
+            let sheet_l = sheet.to_lowercase();
+            // 同义词兜底：查询说"病人"，文件名是"患者"也能命中（V1 规则，V2 由向量补齐）
+            for group in SYNONYM_GROUPS {
+                let q_hit = group.iter().any(|m| q.contains(&m.to_lowercase()));
+                if !q_hit {
+                    continue;
+                }
+                let f_hit = group
+                    .iter()
+                    .any(|m| filename_l.contains(&m.to_lowercase()) || file_l.contains(&m.to_lowercase()) || sheet_l.contains(&m.to_lowercase()));
+                if f_hit {
+                    score += 5.0;
+                    why.push_str(&format!("同义词「{}」命中文件/表名 ", group[0]));
+                }
+            }
+            for t in &tokens {
+                if filename_l.contains(t) {
+                    score += 4.0;
+                    why.push_str(&format!("文件名含「{}」 ", t));
+                }
+                if sheet_l.contains(t) {
+                    score += 3.0;
+                    why.push_str(&format!("表名含「{}」 ", t));
+                }
+            }
+            if score >= 1.0 {
+                let time_hint = if !s_time.is_empty() { s_time } else { f_time.clone() };
+                results.push(KbMatch {
+                    file,
+                    sheet,
+                    column: String::new(),
+                    column_index: 0,
+                    value_type: String::new(),
+                    samples: Vec::new(),
+                    filled_rows: 0,
+                    total_rows: row_count as usize,
+                    score,
+                    time_hint,
+                    why,
+                });
+            }
+        }
+    }
+
+    // 按分数降序，截取前 limit 条
+    results.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    results.truncate(limit.max(1));
+    Ok(results)
+}
+
+/// 单列打分：同义词命中(强) + 字面命中（列名/表名/文件名/样例）+ 位置权重
+fn score_column(
+    q: &str,
+    tokens: &[String],
+    filename: &str,
+    file: &str,
+    sheet: &str,
+    col: &str,
+    samples: &[String],
+) -> (f64, String) {
+    let mut score = 0.0;
+    let mut why: Vec<String> = Vec::new();
+    let col_l = col.to_lowercase();
+    let sheet_l = sheet.to_lowercase();
+    let file_l = file.to_lowercase();
+    let filename_l = filename.to_lowercase();
+
+    // 1. 同义词组：查询与列名都命中同一组 → 强语义命中
+    for group in SYNONYM_GROUPS {
+        let q_hit = group.iter().any(|m| q.contains(&m.to_lowercase()));
+        let c_hit = group.iter().any(|m| col_l.contains(&m.to_lowercase()));
+        if q_hit && c_hit {
+            score += 10.0;
+            why.push("同义词命中".to_string());
+        }
+    }
+
+    // 2. 字面命中
+    for t in tokens {
+        if t.len() < 1 {
+            continue;
+        }
+        if col_l.contains(t) {
+            score += 8.0;
+            why.push(format!("列名含「{}」", t));
+        } else if t.len() >= 2 && col_l.len() >= 2 && t.contains(&col_l) {
+            // 查询词是列名的超集（如查"门诊收入"时列名是"门诊"）
+            score += 6.0;
+            why.push(format!("列名「{}」在查询词内", col));
+        }
+        if sheet_l.contains(t) {
+            score += 3.0;
+            why.push(format!("表名含「{}」", t));
+        }
+        if filename_l.contains(t) || file_l.contains(t) {
+            score += 2.0;
+            why.push(format!("文件名含「{}」", t));
+        }
+        if samples.iter().any(|s| s.to_lowercase().contains(t)) {
+            score += 1.0;
+            why.push("样例值命中".to_string());
+        }
+    }
+
+    // 去重原因词
+    let mut seen = HashSet::new();
+    why.retain(|w| seen.insert(w.clone()));
+    let why_str = why.join("、");
+    (score, why_str)
+}// ---------- 状态 / 清空 ----------
+
+/// 知识库状态统计
+pub fn status(db_path: &str) -> Result<KbStatus, String> {
+    let conn = open_db(db_path)?;
+    let file_count: i64 = conn.query_row("SELECT COUNT(*) FROM kb_files", [], |r| r.get(0)).unwrap_or(0);
+    let sheet_count: i64 = conn.query_row("SELECT COUNT(*) FROM kb_sheets", [], |r| r.get(0)).unwrap_or(0);
+    let column_count: i64 = conn.query_row("SELECT COUNT(*) FROM kb_columns", [], |r| r.get(0)).unwrap_or(0);
+    let total_rows: i64 = conn.query_row("SELECT COALESCE(SUM(total_rows),0) FROM kb_files", [], |r| r.get(0)).unwrap_or(0);
+    let db_size_bytes = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
+    Ok(KbStatus {
+        file_count: file_count as usize,
+        sheet_count: sheet_count as usize,
+        column_count: column_count as usize,
+        total_rows: total_rows as usize,
+        db_size_bytes,
+        db_path: db_path.to_string(),
+    })
+}
+
+/// 清空知识库
+pub fn clear(db_path: &str) -> Result<String, String> {
+    let conn = open_db(db_path)?;
+    conn.execute("DELETE FROM kb_files", [])
+        .map_err(|e| format!("清空知识库失败: {}", e))?;
+    Ok("知识库已清空".into())
+}
+
+// ---------- 工具 ----------
+
+/// 判断路径是否是支持的 Excel 文件
+fn is_excel_path(path: &Path) -> bool {
+    path.extension()
+        .map(|e| {
+            let e = e.to_string_lossy().to_lowercase();
+            matches!(e.as_str(), "xlsx" | "xls" | "xlsm" | "xlsb" | "ods" | "csv")
+        })
+        .unwrap_or(false)
+}
+
+/// 统一路径写法（Windows 盘符小写 + 结尾分隔符），用于去重与清理。
+/// 【重要】必须与 lib.rs 的 normalize_root_dir 保持一致（盘符小写、反斜杠、去尾分隔符），
+/// 否则"清理已删除文件"会因大小写不一致误删刚学到的记录（曾踩坑：学习后库里马上被清空）。
+fn norm_path(p: &Path) -> String {
+    let s = p.to_string_lossy().trim().to_string();
+    let mut s = s.replace('/', "\\");
+    if s.len() >= 2 && s.as_bytes()[1] == b':' && s.as_bytes()[0].is_ascii_uppercase() {
+        let mut cs: Vec<char> = s.chars().collect();
+        cs[0] = cs[0].to_ascii_lowercase();
+        s = cs.into_iter().collect();
+    }
+    while s.len() > 3 && s.ends_with('\\') {
+        s.pop();
+    }
+    s
+}
+
+/// 归一化根目录（作为知识库里 root_dir 标记）
+fn normalize_root(root: &str) -> String {
+    norm_path(Path::new(root))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 时间推断：年+月
+    #[test]
+    fn test_infer_time_year_month() {
+        assert_eq!(infer_time_from_name("2026年1月收费.xlsx").as_deref(), Some("2026-01"));
+        assert_eq!(infer_time_from_name("202601患者.xlsx").as_deref(), Some("2026-01"));
+        assert_eq!(infer_time_from_name("2026-12").as_deref(), Some("2026-12"));
+    }
+
+    /// 时间推断：只有月 / 只有年 / 无时间
+    #[test]
+    fn test_infer_time_partial() {
+        assert_eq!(infer_time_from_name("1月份.xlsx").as_deref(), Some("月01"));
+        assert_eq!(infer_time_from_name("2026年").as_deref(), Some("2026"));
+        assert_eq!(infer_time_from_name("患者汇总").as_deref(), None);
+    }
+
+    /// 时间合并：文件年 + 表月 → 年-月
+    #[test]
+    fn test_combine_time() {
+        assert_eq!(
+            combine_time(&Some("2026".into()), &Some("月01".into())),
+            "2026-01"
+        );
+        assert_eq!(combine_time(&Some("2026".into()), &None), "2026");
+        assert_eq!(combine_time(&None, &Some("月03".into())), "月03");
+    }
+
+    /// 值类型启发：流水号列 / 日期 / 非日期
+    #[test]
+    fn test_value_type_heuristics() {
+        assert!(looks_like_id("住院号", 0.9));
+        assert!(!looks_like_id("金额", 0.9));
+        assert!(looks_like_date("2026/1/15"));
+        assert!(looks_like_date("2026年1月"));
+        assert!(!looks_like_date("abc123"));
+    }
+
+    /// 打分：列名字面命中要高于样例命中
+    #[test]
+    fn test_score_column_weights() {
+        let (s1, _) = score_column("金额", &["金额".into()], "2026年.xlsx", "D:\\2026年.xlsx", "Sheet1", "金额(元)", &[]);
+        let (s2, _) = score_column("张三", &["张三".into()], "2026年.xlsx", "D:\\2026年.xlsx", "Sheet1", "姓名", &["张三".into()]);
+        assert!(s1 > s2, "列名命中应强于样例命中: {} vs {}", s1, s2);
+    }
+
+    /// 学习 + 查询 端到端：用临时目录造一个小 xlsx，学习后能查到列
+    #[test]
+    fn test_learn_and_query_end_to_end() {
+        use rust_xlsxwriter::Workbook;
+        // 造一个 xlsx：合并标题行 + 表头 + 两行数据
+        let dir = std::env::temp_dir().join("fs_kb_test");
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("2026年1月门诊收入.xlsx");
+        {
+            let mut wb = Workbook::new();
+            let ws = wb.add_worksheet();
+            ws.set_name("1月份").unwrap();
+            let _ = ws.write(0, 0, "门诊收入统计表");
+            let _ = ws.write(1, 0, "日期");
+            let _ = ws.write(1, 1, "金额(元)");
+            let _ = ws.write(1, 2, "病人类别");
+            let _ = ws.write(2, 0, "2026/1/1");
+            let _ = ws.write(2, 1, 100.5);
+            let _ = ws.write(2, 2, "职工");
+            let _ = ws.write(3, 0, "2026/1/2");
+            let _ = ws.write(3, 1, 200.0);
+            let _ = ws.write(3, 2, "居民");
+            wb.save(&file).unwrap();
+        }
+        let db = dir.join("kb.db");
+        let db_path = db.to_string_lossy().to_string();
+        // 与 lib.rs 一致：盘符统一小写（否则清理逻辑会误删刚学到的记录）
+        let root_str = dir.to_string_lossy().to_string();
+        let root_lower = {
+            let mut cs: Vec<char> = root_str.chars().collect();
+            if cs.len() >= 2 && cs[1] == ':' {
+                cs[0] = cs[0].to_ascii_lowercase();
+            }
+            cs.into_iter().collect::<String>()
+        };
+        let stats = learn(&db_path, &[root_lower.clone()], 0, &mut |_, _, _| {})
+            .expect("学习应成功");
+        assert_eq!(stats.files_learned, 1);
+        assert_eq!(stats.files_failed, 0);
+
+        // 再次学习应全部跳过（增量）
+        let stats2 = learn(&db_path, &[root_lower.clone()], 0, &mut |_, _, _| {})
+            .expect("重复学习应成功");
+        assert_eq!(stats2.files_learned, 0);
+        assert_eq!(stats2.files_skipped, 1);
+
+        // 查询"金额"应命中 金额(元) 列
+        let hits = query(&db_path, "金额", 10).expect("查询应成功");
+        assert!(!hits.is_empty(), "应能查到金额列");
+        let hit = &hits[0];
+        assert_eq!(hit.column, "金额(元)");
+        assert_eq!(hit.time_hint, "2026-01");
+        assert_eq!(hit.total_rows, 2);
+        assert!(hit.score >= 1.0);
+
+        // 查询"门诊"应命中（同义词）
+        let hits2 = query(&db_path, "门诊", 10).expect("查询应成功");
+        assert!(!hits2.is_empty(), "同义词查询应命中");
+
+        // 清空
+        clear(&db_path).expect("清空应成功");
+        let st = status(&db_path).expect("状态应成功");
+        assert_eq!(st.file_count, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

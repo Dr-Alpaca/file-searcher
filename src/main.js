@@ -60,6 +60,7 @@ const panelAnalyze = document.getElementById('analyze-panel');
 const panelAssistant = document.getElementById('assistant-panel');
 const panelRecommend = document.getElementById('recommend-panel');
 const panelCenter = document.getElementById('center-panel');
+const panelKb = document.getElementById('kb-panel');
 const panelTemplate = document.getElementById('template-panel');
 
 // --- 批量搜索 ---
@@ -198,6 +199,7 @@ const panelMap = {
   'assistant-panel': 'assistant',
   'recommend-panel': 'recommend',
   'template-panel': 'template',
+  'kb-panel': 'kb',
   'center-panel': 'center',
   'search-panel-text': 'text',
 };
@@ -210,6 +212,7 @@ const MODE_META = {
   recommend: { name: '建议模式', icon: '💡', panel: panelRecommend },
   template:  { name: '模板模式', icon: '📋', panel: panelTemplate },
   center:    { name: '结果中心', icon: '📚', panel: panelCenter },
+  kb:        { name: '知识库', icon: '🧠', panel: panelKb },
   text:      { name: '文本搜索', icon: '📄', panel: panelText },
 };
 
@@ -1106,7 +1109,7 @@ function switchMode(mode) {
     item.classList.toggle('active', m === mode);
   });
   // 切换面板显隐
-  const panels = { guide: guidePanel, analyze: panelAnalyze, assistant: panelAssistant, recommend: panelRecommend, template: panelTemplate, center: panelCenter, text: panelText };
+  const panels = { guide: guidePanel, analyze: panelAnalyze, assistant: panelAssistant, recommend: panelRecommend, template: panelTemplate, center: panelCenter, kb: panelKb, text: panelText };
   currentMode = mode;
   for (const k of Object.keys(panels)) panels[k].style.display = (k === mode) ? 'block' : 'none';
   // 结果面板只在 文本 模式显示；其它模式内容都在面板内滚动，避免下方出现空占位
@@ -1145,6 +1148,9 @@ function switchMode(mode) {
   } else if (mode === 'center') {
     statusText.textContent = '结果中心 - 各模式结果自动汇总，可勾选合并导出到同一个 Excel';
     renderCenterList();
+  } else if (mode === 'kb') {
+    statusText.textContent = '知识库 - 先学习本地 Excel 结构，再用大白话找到你要的数据';
+    if (typeof renderKbStatus === 'function') renderKbStatus();
   } else if (mode === 'text') {
     statusText.textContent = '就绪 - 输入关键字开始搜索';
   }
@@ -4921,6 +4927,183 @@ openTab('template');
 initDetachedWindow();
 
 // ============================================================
+// 知识库（V1）：让软件学习本地 Excel 结构画像，用大白话查询
+// ============================================================
+// 说明：学习 = 扫描目录把 文件→表→列 的结构统计写进 AppData 的知识库
+//       （SQLite）；查询 = 关键字 + 同义词打分（V2 将叠加向量语义检索）。
+//       数据完全本地，不上传任何服务器。
+
+const kbDirList = document.getElementById('kb-dir-list');
+const kbAddDir = document.getElementById('kb-add-dir');
+const kbLearnBtn = document.getElementById('kb-learn-btn');
+const kbDepth = document.getElementById('kb-depth');
+const kbProgress = document.getElementById('kb-progress');
+const kbProgressText = document.getElementById('kb-progress-text');
+const kbProgressBar = document.getElementById('kb-progress-bar');
+const kbStatus = document.getElementById('kb-status');
+const kbQueryInput = document.getElementById('kb-query');
+const kbQueryBtn = document.getElementById('kb-query-btn');
+const kbClearBtn = document.getElementById('kb-clear-btn');
+const kbResults = document.getElementById('kb-results');
+
+// 目录输入行（与搜索模式同款交互：可输入可浏览）
+let kbDirSeq = 0;
+function addKbDirInput(value = '') {
+  const row = document.createElement('div');
+  row.className = 'dir-input';
+  const inputId = 'kb-dir-input-' + (++kbDirSeq);
+  row.innerHTML = `
+    <input type="text" id="${inputId}" placeholder="选择或输入目录路径..." value="${escapeHtml(value)}" />
+    <button class="btn btn-small dir-browse-btn">📁 浏览</button>
+    <button class="dir-remove-btn">✕</button>
+  `;
+  row.querySelector('.dir-browse-btn').addEventListener('click', async () => {
+    try {
+      const selected = await invoke('plugin:dialog|open', {
+        options: { directory: true, multiple: false, title: '选择要学习的目录' }
+      });
+      if (selected) row.querySelector('input').value = selected;
+    } catch (e) {
+      statusText.textContent = '❌ 错误: ' + (e?.message || e);
+    }
+  });
+  row.querySelector('.dir-remove-btn').addEventListener('click', () => row.remove());
+  kbDirList.appendChild(row);
+}
+kbAddDir.addEventListener('click', () => addKbDirInput());
+
+function getKbDirs() {
+  const inputs = kbDirList.querySelectorAll('.dir-input input[type="text"]');
+  const dirs = [];
+  for (const inp of inputs) {
+    const v = inp.value.trim();
+    if (v) dirs.push(v);
+  }
+  return dirs;
+}
+
+// 监听 Rust 端学习进度事件（kb-progress）
+async function listenKbProgress() {
+  try {
+    await listen('kb-progress', (e) => {
+      const p = e.payload || {};
+      kbProgress.style.display = 'block';
+      kbProgressText.textContent = `📖 学习中 ${p.done}/${p.total}：${p.message || ''}`;
+      if (p.total > 0) kbProgressBar.style.width = Math.round((p.done / p.total) * 100) + '%';
+    });
+  } catch (_) { /* 非 Tauri 环境（如纯浏览器测试）忽略 */ }
+}
+
+// 开始学习：扫描目录 → 结构画像入库（增量：未变化的文件自动跳过）
+async function kbLearn() {
+  const dirs = getKbDirs();
+  if (!dirs.length) {
+    statusText.textContent = '⚠ 请先添加要学习的目录或文件';
+    return;
+  }
+  kbLearnBtn.disabled = true;
+  kbProgress.style.display = 'block';
+  kbProgressBar.style.width = '0%';
+  kbProgressText.textContent = '⏳ 正在扫描文件...';
+  kbResults.innerHTML = '';
+  try {
+    const stats = await invoke('kb_learn', { rootDirs: dirs, searchDepth: parseInt(kbDepth.value, 10) || 0 });
+    kbProgressBar.style.width = '100%';
+    kbProgressText.textContent = `✅ 学习完成：扫描 ${stats.files_scanned} 个文件，新增/更新 ${stats.files_learned}，跳过 ${stats.files_skipped}，失败 ${stats.files_failed}；学到 ${stats.sheets_learned} 张表 / ${stats.columns_learned} 列 / ${stats.rows_scanned} 行，耗时 ${(stats.elapsed_ms / 1000).toFixed(1)} 秒`;
+    await renderKbStatus();
+    if (stats.errors && stats.errors.length) {
+      kbResults.innerHTML = '<div style="color:#dc2626;font-size:19px;">⚠ 以下文件读取失败（格式不支持或已损坏）：<br>' +
+        stats.errors.slice(0, 5).map(escapeHtml).join('<br>') + '</div>';
+    }
+  } catch (e) {
+    kbProgressText.textContent = '❌ 学习失败: ' + (e?.message || e);
+  } finally {
+    kbLearnBtn.disabled = false;
+  }
+}
+kbLearnBtn.addEventListener('click', kbLearn);
+
+// 展示知识库状态（文件/表/列/行数 + 库大小）
+async function renderKbStatus() {
+  if (!kbStatus) return;
+  try {
+    const st = await invoke('kb_status');
+    if (st.file_count === 0) {
+      kbStatus.style.display = 'block';
+      kbStatus.innerHTML = '<div style="color:var(--text-muted);font-size:19px;">知识库还是空的：先在上方选择目录并点击「🧠 开始学习」</div>';
+      return;
+    }
+    kbStatus.style.display = 'block';
+    kbStatus.innerHTML = '<div style="font-size:19px;color:var(--text-secondary);">📦 已学习 <b style="color:var(--text-primary);">' + st.file_count +
+      '</b> 个文件 · <b>' + st.sheet_count + '</b> 张表 · <b>' + st.column_count + '</b> 列 · 共 <b>' +
+      st.total_rows.toLocaleString() + '</b> 行数据（库文件 ' + formatFileSize(st.db_size_bytes) + '）</div>';
+  } catch (e) {
+    kbStatus.style.display = 'block';
+    kbStatus.innerHTML = '<div style="color:#dc2626;font-size:19px;">❌ 获取知识库状态失败: ' + escapeHtml(e?.message || e) + '</div>';
+  }
+}
+
+// 查询知识库：用大白话找到最相关的 文件/表/列
+async function kbQuery() {
+  const q = kbQueryInput.value.trim();
+  if (!q) {
+    kbResults.innerHTML = '<div style="color:var(--text-muted);font-size:19px;">请输入要查找的内容，例如：门诊收入 / 病人类别 / 医保报销</div>';
+    return;
+  }
+  kbQueryBtn.disabled = true;
+  kbResults.innerHTML = '<div style="color:var(--text-muted);font-size:19px;">🔍 正在搜索知识库...</div>';
+  try {
+    const hits = await invoke('kb_query', { query: q, limit: 20 });
+    if (!hits || !hits.length) {
+      kbResults.innerHTML = '<div style="color:var(--text-muted);font-size:19px;">没有找到相关内容。可以先「🧠 开始学习」再搜索；也可以换个说法（如：金额 / 收入 / 病人）。</div>';
+      return;
+    }
+    const typeLabel = { numeric: '数字', date: '日期', id: '流水号', text: '文本', empty: '空' };
+    let html = '<div style="font-size:19px;color:var(--text-secondary);margin-bottom:8px;">找到 ' + hits.length + ' 个相关结果（按相关度排序）：</div>';
+    html += '<table style="width:100%;border-collapse:collapse;">';
+    html += '<tr style="text-align:left;"><th style="padding:6px;">相关度</th><th style="padding:6px;">文件</th><th style="padding:6px;">表</th><th style="padding:6px;">列</th><th style="padding:6px;">类型</th><th style="padding:6px;">样例</th><th style="padding:6px;">时间</th><th style="padding:6px;">原因</th></tr>';
+    for (const h of hits) {
+      const samples = (h.samples || []).slice(0, 3).map(escapeHtml).join('、') || '—';
+      const type = typeLabel[h.value_type] || h.value_type || '—';
+      html += '<tr style="border-top:1px solid var(--border);">' +
+        '<td style="padding:6px;">' + Math.round(h.score) + '</td>' +
+        '<td style="padding:6px;word-break:break-all;">' + escapeHtml(h.file) + '</td>' +
+        '<td style="padding:6px;">' + escapeHtml(h.sheet) + '</td>' +
+        '<td style="padding:6px;font-weight:600;">' + escapeHtml(h.column) + (h.column_index ? '（第' + h.column_index + '列）' : '') + '</td>' +
+        '<td style="padding:6px;">' + type + '</td>' +
+        '<td style="padding:6px;color:var(--text-secondary);">' + samples + '</td>' +
+        '<td style="padding:6px;">' + escapeHtml(h.time_hint || '—') + '</td>' +
+        '<td style="padding:6px;color:var(--text-muted);font-size:17px;">' + escapeHtml(h.why) + '</td></tr>';
+    }
+    html += '</table>';
+    kbResults.innerHTML = html;
+  } catch (e) {
+    kbResults.innerHTML = '<div style="color:#dc2626;font-size:19px;">❌ 搜索失败: ' + escapeHtml(e?.message || e) + '</div>';
+  } finally {
+    kbQueryBtn.disabled = false;
+  }
+}
+kbQueryBtn.addEventListener('click', kbQuery);
+kbQueryInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') kbQuery(); });
+
+// 清空知识库
+kbClearBtn.addEventListener('click', async () => {
+  if (!confirm('确定清空知识库吗？\n\n这会删除软件学习到的全部结构画像，不影响你的 Excel 文件。')) return;
+  try {
+    const r = await invoke('kb_clear');
+    statusText.textContent = '✅ ' + r;
+    kbResults.innerHTML = '';
+    kbStatus.innerHTML = '<div style="color:var(--text-muted);font-size:19px;">知识库已清空，可以重新选择目录学习。</div>';
+    kbStatus.style.display = 'block';
+  } catch (e) {
+    statusText.textContent = '❌ 清空失败: ' + (e?.message || e);
+  }
+});
+
+// 初始化：默认给一个空目录行；监听学习进度
+addKbDirInput();
+listenKbProgress();
+// ============================================================
 // 调试钩子（CDP 自动化验证 / 控制台排查用）：
 // 把模块内部状态暴露到 window.__FS__，方便脚本读取与断言
 // ============================================================
@@ -4933,4 +5116,7 @@ window.__FS__ = {
   get templateCurrentFeature() { return templateCurrentFeature; },
   get guide() { return guide; },
   get analyzeGuide() { return analyzeGuide; },
+  get kbDirs() { return getKbDirs(); },
+  get kbStatusEl() { return kbStatus ? kbStatus.innerHTML : ''; },
+  get kbResultsEl() { return kbResults ? kbResults.innerHTML : ''; },
 };
