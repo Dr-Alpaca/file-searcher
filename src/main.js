@@ -4945,6 +4945,13 @@ const kbQueryInput = document.getElementById('kb-query');
 const kbQueryBtn = document.getElementById('kb-query-btn');
 const kbClearBtn = document.getElementById('kb-clear-btn');
 const kbResults = document.getElementById('kb-results');
+const kbVectorBtn = document.getElementById('kb-vector-btn');
+const kbVectorProgress = document.getElementById('kb-vector-progress');
+const kbVectorProgressText = document.getElementById('kb-vector-progress-text');
+const kbVectorProgressBar = document.getElementById('kb-vector-progress-bar');
+const kbModelSelect = document.getElementById('kb-model');
+const kbMirror = document.getElementById('kb-mirror');
+const kbSemantic = document.getElementById('kb-semantic');
 
 // 目录输入行（与搜索模式同款交互：可输入可浏览）
 let kbDirSeq = 0;
@@ -5011,6 +5018,7 @@ async function kbLearn() {
     kbProgressBar.style.width = '100%';
     kbProgressText.textContent = `✅ 学习完成：扫描 ${stats.files_scanned} 个文件，新增/更新 ${stats.files_learned}，跳过 ${stats.files_skipped}，失败 ${stats.files_failed}；学到 ${stats.sheets_learned} 张表 / ${stats.columns_learned} 列 / ${stats.rows_scanned} 行，耗时 ${(stats.elapsed_ms / 1000).toFixed(1)} 秒`;
     await renderKbStatus();
+    await renderKbVectorStatus();
     if (stats.errors && stats.errors.length) {
       kbResults.innerHTML = '<div style="color:#dc2626;font-size:19px;">⚠ 以下文件读取失败（格式不支持或已损坏）：<br>' +
         stats.errors.slice(0, 5).map(escapeHtml).join('<br>') + '</div>';
@@ -5027,6 +5035,7 @@ kbLearnBtn.addEventListener('click', kbLearn);
 async function renderKbStatus() {
   if (!kbStatus) return;
   try {
+    renderKbVectorStatus();
     const st = await invoke('kb_status');
     if (st.file_count === 0) {
       kbStatus.style.display = 'block';
@@ -5053,7 +5062,8 @@ async function kbQuery() {
   kbQueryBtn.disabled = true;
   kbResults.innerHTML = '<div style="color:var(--text-muted);font-size:19px;">🔍 正在搜索知识库...</div>';
   try {
-    const hits = await invoke('kb_query', { query: q, limit: 20 });
+    const useSemantic = kbSemantic ? kbSemantic.checked : true;
+    const hits = await invoke('kb_query', { query: q, limit: 20, semantic: useSemantic });
     if (!hits || !hits.length) {
       kbResults.innerHTML = '<div style="color:var(--text-muted);font-size:19px;">没有找到相关内容。可以先「🧠 开始学习」再搜索；也可以换个说法（如：金额 / 收入 / 病人）。</div>';
       return;
@@ -5100,9 +5110,65 @@ kbClearBtn.addEventListener('click', async () => {
   }
 });
 
+// ---------- 语义向量索引（V2）：列 → 向量 → 语义搜索 ----------
+// 说明：首次使用要下载中文向量模型（bge-small-zh 约 100MB），下载与向量化
+//       都在 Rust 后台线程执行，这里只监听进度事件 + 展示状态。
+
+// 监听 Rust 端向量化进度事件（kb-vector-progress：load 加载模型 / embed 生成向量 / done 完成）
+async function listenKbVectorProgress() {
+  try {
+    await listen('kb-vector-progress', (e) => {
+      const p = e.payload || {};
+      if (!kbVectorProgress) return;
+      kbVectorProgress.style.display = 'block';
+      kbVectorProgressText.textContent = (p.message || '') + (p.total > 0 && p.done != null ? '（' + p.done + '/' + p.total + '）' : '');
+      if (p.phase === 'load') kbVectorProgressBar.style.width = '15%';
+      else if (p.phase === 'done') kbVectorProgressBar.style.width = '100%';
+      else if (p.total > 0 && p.done != null) kbVectorProgressBar.style.width = Math.round((p.done / p.total) * 100) + '%';
+    });
+  } catch (_) { /* 非 Tauri 环境忽略 */ }
+}
+
+// 生成向量索引：为知识库所有列生成语义向量
+async function kbVectorize() {
+  if (!kbVectorBtn) return;
+  kbVectorBtn.disabled = true;
+  kbVectorProgress.style.display = 'block';
+  kbVectorProgressBar.style.width = '0%';
+  kbVectorProgressText.textContent = '⏳ 正在准备...（首次需要下载模型，请耐心等待）';
+  try {
+    const stats = await invoke('kb_vectorize', { model: kbModelSelect.value, mirror: kbMirror.value.trim() });
+    kbVectorProgressBar.style.width = '100%';
+    kbVectorProgressText.textContent = '✅ 向量化完成：' + stats.columns_embedded + ' 列新生成向量（跳过已有 ' + stats.columns_skipped +
+      ' 列，共 ' + stats.columns_total + ' 列，维度 ' + stats.dim + '，耗时 ' + (stats.elapsed_ms / 1000).toFixed(1) + ' 秒）';
+    await renderKbStatus();
+  } catch (e) {
+    kbVectorProgressText.textContent = '❌ 向量化失败: ' + (e?.message || e) + '（如下载失败，可填写镜像地址如 https://hf-mirror.com 后重试）';
+  } finally {
+    kbVectorBtn.disabled = false;
+  }
+}
+if (kbVectorBtn) kbVectorBtn.addEventListener('click', kbVectorize);
+
+// 展示向量状态（已向量化多少列 / 用的模型 / 模型是否加载）
+async function renderKbVectorStatus() {
+  const el = document.getElementById('kb-vector-status');
+  if (!el) return;
+  try {
+    const vs = await invoke('kb_model_status');
+    const modelLabel = vs.model === 'large' ? 'bge-large-zh' : (vs.model === 'small' ? 'bge-small-zh' : '尚未向量化');
+    const loaded = vs.model_loaded ? '✅ 模型已加载' : '⏳ 模型未加载（首次语义搜索时自动下载）';
+    el.innerHTML = '<div style="font-size:19px;color:var(--text-secondary);margin-top:6px;">🧠 语义向量：<b style="color:var(--text-primary);">' + vs.vectors + '</b>/' + vs.columns_total +
+      ' 列已向量化（模型 ' + modelLabel + (vs.dim ? '，' + vs.dim + ' 维' : '') + '）· ' + loaded + '</div>';
+  } catch (e) {
+    el.innerHTML = '<div style="font-size:19px;color:#dc2626;margin-top:6px;">❌ 获取向量状态失败: ' + escapeHtml(e?.message || e) + '</div>';
+  }
+}
+
 // 初始化：默认给一个空目录行；监听学习进度
 addKbDirInput();
 listenKbProgress();
+listenKbVectorProgress();
 // ============================================================
 // 调试钩子（CDP 自动化验证 / 控制台排查用）：
 // 把模块内部状态暴露到 window.__FS__，方便脚本读取与断言
@@ -5119,4 +5185,6 @@ window.__FS__ = {
   get kbDirs() { return getKbDirs(); },
   get kbStatusEl() { return kbStatus ? kbStatus.innerHTML : ''; },
   get kbResultsEl() { return kbResults ? kbResults.innerHTML : ''; },
+  get kbVectorStatusEl() { const el = document.getElementById('kb-vector-status'); return el ? el.innerHTML : ''; },
+  get kbSemanticChecked() { return kbSemantic ? kbSemantic.checked : true; },
 };

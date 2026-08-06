@@ -119,6 +119,15 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
         );
         CREATE INDEX IF NOT EXISTS idx_kb_columns_name ON kb_columns(col_name);
         CREATE INDEX IF NOT EXISTS idx_kb_sheets_file ON kb_sheets(file_id);
+        CREATE TABLE IF NOT EXISTS kb_column_vectors (
+            column_id INTEGER PRIMARY KEY REFERENCES kb_columns(id) ON DELETE CASCADE,
+            dim INTEGER NOT NULL DEFAULT 0,
+            vector BLOB NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS kb_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
         "#,
     )
     .map_err(|e| format!("初始化知识库表结构失败: {}", e))?;
@@ -920,7 +929,455 @@ fn score_column(
     why.retain(|w| seen.insert(w.clone()));
     let why_str = why.join("、");
     (score, why_str)
-}// ---------- 状态 / 清空 ----------
+}// ---------- 向量语义检索（V2：fastembed-rs） ----------
+// 目标：让搜索理解"意思"而不是只认字。
+// 做法：把每一列拼成一段"自我介绍"文本（列名+表名+文件名+类型+样例），
+//       用中文向量模型（BGE）嵌入成向量存库；查询时把问题也嵌入成向量，
+//       与所有列向量算余弦相似度，再与 V1 关键字打分做 RRF 融合排序。
+// 模型：bge-small-zh-v1.5（512 维，约 100MB，默认）/ bge-large-zh-v1.5（1024 维，约 1.3GB）
+// 存储：kb_column_vectors 表（column_id 外键，文件重学时级联删除自动重算）
+
+/// 向量化结果统计（返回给前端展示）
+#[derive(Debug, Default, Serialize, Clone)]
+pub struct KbVectorStats {
+    pub columns_total: usize,    // 知识库总列数
+    pub columns_embedded: usize, // 本次新嵌入的列数
+    pub columns_skipped: usize,  // 已有向量、跳过不重复算的列数
+    pub dim: usize,              // 向量维度（512 / 1024）
+    pub model: String,           // 使用的模型名（small / large）
+    pub elapsed_ms: u64,
+    pub errors: Vec<String>,     // 失败信息（最多保留前 10 条）
+}
+
+/// 向量状态（页面展示用：已向量化多少列 / 用的哪个模型 / 模型是否已加载）
+#[derive(Debug, Serialize, Clone)]
+pub struct KbVectorStatus {
+    pub columns_total: usize,
+    pub vectors: usize,
+    pub model: String,       // 上次向量化用的模型（small/large），空=从未向量化
+    pub dim: usize,
+    pub model_loaded: bool,  // 模型是否已加载进内存（没加载则首次语义搜索要等下载）
+    pub cache_dir: String,
+}
+
+/// 语义模型单例（懒加载）：首次使用时才下载模型 + 创建 ONNX 会话（约 10-30 秒）。
+/// 用全局静态而不是 tauri::State：async 命令要把它移进 spawn_blocking 时
+/// 生命周期更简单，不会遇到 State<'r,T> 借用跨 await 的编译问题。
+pub static KB_MODEL: std::sync::OnceLock<std::sync::Mutex<Option<fastembed::TextEmbedding>>> =
+    std::sync::OnceLock::new();
+
+/// 获取语义模型单例引用
+pub fn kb_model() -> &'static std::sync::Mutex<Option<fastembed::TextEmbedding>> {
+    KB_MODEL.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// 模型名 → fastembed 具体模型（small=快速默认，large=更准但更慢更大）
+pub fn pick_embedding_model(name: &str) -> fastembed::EmbeddingModel {
+    match name {
+        "large" => fastembed::EmbeddingModel::BGELargeZHV15,
+        _ => fastembed::EmbeddingModel::BGESmallZHV15,
+    }
+}
+
+/// 加载模型（阻塞操作，调用方应放在后台线程）。
+/// mirror：HuggingFace 镜像地址（如 https://hf-mirror.com），为空用官方源。
+/// 【踩坑记录】hf-hub crate 通过环境变量 HF_ENDPOINT 指定镜像，必须在
+/// 发起下载之前 set_var（同一进程后续读取时已生效）。
+pub fn load_embedding_model(
+    cache_dir: &Path,
+    model_name: &str,
+    mirror: &str,
+) -> Result<fastembed::TextEmbedding, String> {
+    // 镜像为空时必须清除已设置的 HF_ENDPOINT（长驻进程里上次设置的残留会导致
+    // 本次仍走旧镜像；hf-mirror.com 308 重定向到官方源且缺 x-repo-commit 头，
+    // hf-hub 0.5 的 metadata 解析会直接失败——这是踩过的坑）
+    if mirror.trim().is_empty() {
+        std::env::remove_var("HF_ENDPOINT");
+    } else {
+        std::env::set_var("HF_ENDPOINT", mirror.trim());
+    }
+    fastembed::TextEmbedding::try_new(
+        fastembed::InitOptions::new(pick_embedding_model(model_name))
+            .with_cache_dir(cache_dir.to_path_buf())
+            .with_show_download_progress(true)
+            .with_intra_threads(4),
+    )
+    .map_err(|e| format!("加载语义模型失败（可尝试填写镜像地址后重试）: {}", e))
+}
+
+/// 把列拼成模型输入文本。样例只取前 5 个，避免句子超长影响效果。
+fn build_column_text(col: &str, sheet: &str, filename: &str, value_type: &str, samples: &[String]) -> String {
+    let mut s = format!(
+        "列名：{}；所在表：{}；所在文件：{}；类型：{}",
+        col, sheet, filename, value_type
+    );
+    if !samples.is_empty() {
+        let sample_str = samples.iter().take(5).cloned().collect::<Vec<_>>().join("、");
+        s.push_str("；样例值：");
+        s.push_str(&sample_str);
+    }
+    s
+}
+
+/// f32 向量 → SQLite BLOB（每维 4 字节小端）
+fn vector_to_blob(v: &[f32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(v.len() * 4);
+    for f in v {
+        bytes.extend_from_slice(&f.to_le_bytes());
+    }
+    bytes
+}
+
+/// BLOB → f32 向量（与 vector_to_blob 严格互逆）
+fn blob_to_vector(blob: &[u8]) -> Vec<f32> {
+    blob.chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect()
+}
+
+/// 向量化：为还没有向量的列生成向量并入库。
+/// 如果上次用的模型和本次不一样，先清掉旧向量（维度不一致不能混用）。
+pub fn vectorize(
+    db_path: &str,
+    model_name: &str,
+    model: &mut fastembed::TextEmbedding,
+    progress: &mut dyn FnMut(&str, usize, usize),
+) -> Result<KbVectorStats, String> {
+    let start = std::time::Instant::now();
+    let conn = open_db(db_path)?;
+
+    // 模型切换检测：上次向量化用的模型不同 → 旧向量维度对不上，全部作废重算
+    let prev_model: Option<String> = conn
+        .query_row("SELECT value FROM kb_meta WHERE key='vector_model'", [], |r| r.get(0))
+        .ok();
+    if let Some(prev) = &prev_model {
+        if prev != model_name {
+            conn.execute("DELETE FROM kb_column_vectors", [])
+                .map_err(|e| format!("清理旧向量失败: {}", e))?;
+        }
+    }
+
+    // 加载所有还没有向量的列（外键级联保证文件重学后旧向量已自动删除）
+    let mut stmt = conn
+        .prepare(
+            "SELECT c.id, c.col_name, c.sample_values, c.value_type, s.sheet_name, f.filename
+             FROM kb_columns c
+             JOIN kb_sheets s ON s.id = c.sheet_id
+             JOIN kb_files f ON f.id = s.file_id
+             LEFT JOIN kb_column_vectors v ON v.column_id = c.id
+             WHERE v.column_id IS NULL",
+        )
+        .map_err(|e| format!("读取列失败: {}", e))?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })
+        .map_err(|e| format!("读取列失败: {}", e))?;
+    let mut pending: Vec<(i64, String)> = Vec::new();
+    for row in rows {
+        let (id, col, samples_json, value_type, sheet, filename) = match row {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        let samples: Vec<String> = serde_json::from_str(&samples_json).unwrap_or_default();
+        pending.push((
+            id,
+            build_column_text(&col, &sheet, &filename, &value_type, &samples),
+        ));
+    }
+    drop(stmt);
+
+    let columns_total = conn
+        .query_row("SELECT COUNT(*) FROM kb_columns", [], |r| r.get::<_, i64>(0))
+        .unwrap_or(0) as usize;
+    let mut stats = KbVectorStats {
+        columns_total,
+        columns_embedded: 0,
+        columns_skipped: columns_total.saturating_sub(pending.len()),
+        dim: 0,
+        model: model_name.to_string(),
+        elapsed_ms: 0,
+        errors: Vec::new(),
+    };
+
+    // 分批嵌入（batch 64：兼顾吞吐与内存，进度按批推进）
+    const BATCH: usize = 64;
+    let total = pending.len();
+    for (bi, chunk) in pending.chunks(BATCH).enumerate() {
+        let done = (bi * BATCH).min(total);
+        progress("正在生成向量", done, total);
+        let texts: Vec<String> = chunk.iter().map(|(_, t)| t.clone()).collect();
+        let vecs = match model.embed(texts, Some(BATCH)) {
+            Ok(v) => v,
+            Err(e) => {
+                if stats.errors.len() < 10 {
+                    stats.errors.push(format!("第 {} 批嵌入失败: {}", bi, e));
+                }
+                continue;
+            }
+        };
+        for ((col_id, _), v) in chunk.iter().zip(vecs.iter()) {
+            if stats.dim == 0 {
+                stats.dim = v.len();
+            }
+            let blob = vector_to_blob(v);
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO kb_column_vectors (column_id, dim, vector) VALUES (?1,?2,?3)",
+                params![col_id, stats.dim as i64, blob],
+            );
+            stats.columns_embedded += 1;
+        }
+    }
+    progress("向量化完成", total, total);
+
+    // 记住本次用的模型与维度（查询时按它加载模型，避免维度不匹配）
+    let _ = conn.execute(
+        "INSERT OR REPLACE INTO kb_meta (key, value) VALUES ('vector_model', ?1)",
+        params![model_name],
+    );
+    let _ = conn.execute(
+        "INSERT OR REPLACE INTO kb_meta (key, value) VALUES ('vector_dim', ?1)",
+        params![stats.dim.to_string()],
+    );
+
+    stats.elapsed_ms = start.elapsed().as_millis() as u64;
+    Ok(stats)
+}
+
+/// 已向量化列数（快速判断是否需要/能否走语义检索）
+pub fn vector_count(db_path: &str) -> Result<usize, String> {
+    let conn = open_db(db_path)?;
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM kb_column_vectors", [], |r| r.get(0))
+        .unwrap_or(0);
+    Ok(n as usize)
+}
+
+/// 上次向量化用的模型名（small/large），空表示还没向量化
+pub fn kb_vector_model(db_path: &str) -> Option<String> {
+    let conn = open_db(db_path).ok()?;
+    conn.query_row("SELECT value FROM kb_meta WHERE key='vector_model'", [], |r| r.get(0))
+        .ok()
+}
+
+/// 向量状态：已向量化列数 / 总列数 / 模型名 / 维度 / 模型是否已加载
+pub fn vector_status(db_path: &str, cache_dir: &str) -> Result<KbVectorStatus, String> {
+    let conn = open_db(db_path)?;
+    let columns_total: i64 = conn
+        .query_row("SELECT COUNT(*) FROM kb_columns", [], |r| r.get(0))
+        .unwrap_or(0);
+    let vectors: i64 = conn
+        .query_row("SELECT COUNT(*) FROM kb_column_vectors", [], |r| r.get(0))
+        .unwrap_or(0);
+    let model: String = conn
+        .query_row("SELECT value FROM kb_meta WHERE key='vector_model'", [], |r| r.get(0))
+        .unwrap_or_default();
+    let dim: usize = conn
+        .query_row("SELECT value FROM kb_meta WHERE key='vector_dim'", [], |r| r.get::<_, String>(0))
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let model_loaded = kb_model().lock().map(|g| g.is_some()).unwrap_or(false);
+    Ok(KbVectorStatus {
+        columns_total: columns_total as usize,
+        vectors: vectors as usize,
+        model,
+        dim,
+        model_loaded,
+        cache_dir: cache_dir.to_string(),
+    })
+}
+
+/// 拆分查询词（空格 / 常见中文分隔符）
+fn split_tokens(q: &str) -> Vec<String> {
+    q.split(|c: char| c.is_whitespace() || "；;，,、".contains(c))
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// RRF（Reciprocal Rank Fusion）：融合两路排序结果。
+/// 每路第 rank 名（从 0 开始）贡献 1/(k + rank)，两路贡献相加得最终分。
+/// 好处：不需要两路分数在同一量纲，只依赖排序位置，稳定不敏感。
+pub fn rrf_fuse(kw_ranked: &[usize], sem_ranked: &[usize], k: f64) -> Vec<(usize, f64)> {
+    let mut fused: HashMap<usize, f64> = HashMap::new();
+    for (rank, &idx) in kw_ranked.iter().enumerate() {
+        *fused.entry(idx).or_insert(0.0) += 1.0 / (k + rank as f64);
+    }
+    for (rank, &idx) in sem_ranked.iter().enumerate() {
+        *fused.entry(idx).or_insert(0.0) += 1.0 / (k + rank as f64);
+    }
+    let mut list: Vec<(usize, f64)> = fused.into_iter().collect();
+    list.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    list
+}
+
+/// 列查询基座（关键字与语义两条查询路径共用的列信息）
+struct KbMatchBase {
+    file: String,
+    filename: String,
+    sheet: String,
+    col: String,
+    col_idx: usize,
+    value_type: String,
+    samples: Vec<String>,
+    filled: usize,
+    total_rows: usize,
+    time_hint: String,
+}
+
+/// 语义查询：问题 → 向量 → 与所有列向量算余弦 → 与 V1 关键字打分做 RRF 融合。
+/// 没有向量时自动退回纯关键字 query()。
+pub fn query_semantic(
+    db_path: &str,
+    raw_query: &str,
+    limit: usize,
+    model: &mut fastembed::TextEmbedding,
+) -> Result<Vec<KbMatch>, String> {
+    let conn = open_db(db_path)?;
+    let q = raw_query.trim().to_lowercase();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tokens = split_tokens(&q);
+
+    // 1. 加载所有"有向量"的列（详情 + 向量）
+    let mut stmt = conn
+        .prepare(
+            "SELECT c.id, f.path, f.filename, f.time_hint, s.sheet_name, s.row_count, s.time_hint,
+                    c.col_name, c.col_index, c.sample_values, c.filled_rows, c.value_type, v.vector
+             FROM kb_column_vectors v
+             JOIN kb_columns c ON c.id = v.column_id
+             JOIN kb_sheets s ON s.id = c.sheet_id
+             JOIN kb_files f ON f.id = s.file_id",
+        )
+        .map_err(|e| format!("读取向量失败: {}", e))?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, i64>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, i64>(10)?,
+                r.get::<_, String>(11)?,
+                r.get::<_, Vec<u8>>(12)?,
+            ))
+        })
+        .map_err(|e| format!("读取向量失败: {}", e))?;
+    let mut cols: Vec<(KbMatchBase, Vec<f32>)> = Vec::new();
+    for row in rows {
+        let (
+            _id,
+            file,
+            filename,
+            f_time,
+            sheet,
+            row_count,
+            s_time,
+            col,
+            col_idx,
+            samples_json,
+            filled,
+            value_type,
+            blob,
+        ) = match row {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        let samples: Vec<String> = serde_json::from_str(&samples_json).unwrap_or_default();
+        let time_hint = if !s_time.is_empty() { s_time } else { f_time.clone() };
+        let base = KbMatchBase {
+            file,
+            filename,
+            sheet,
+            col,
+            col_idx: col_idx as usize,
+            value_type,
+            samples,
+            filled: filled as usize,
+            total_rows: row_count as usize,
+            time_hint,
+        };
+        cols.push((base, blob_to_vector(&blob)));
+    }
+    drop(stmt);
+    if cols.is_empty() {
+        // 还没有任何向量：退回 V1 关键字查询
+        return query(db_path, raw_query, limit);
+    }
+
+    // 2. V1 关键字打分（同一套规则，只对"有向量"的列算）
+    let kw_scores: Vec<f64> = cols
+        .iter()
+        .map(|(b, _)| score_column(&q, &tokens, &b.filename, &b.file, &b.sheet, &b.col, &b.samples).0)
+        .collect();
+    let mut kw_ranked: Vec<usize> = (0..cols.len()).filter(|&i| kw_scores[i] >= 1.0).collect();
+    kw_ranked.sort_by(|&a, &b| {
+        kw_scores[b].partial_cmp(&kw_scores[a]).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    // 3. 查询向量 + 余弦相似度排序（取前 60 名参与融合，更靠后的贡献可忽略）
+    let qv = model
+        .embed(vec![raw_query.trim().to_string()], None)
+        .map_err(|e| format!("语义搜索失败: {}", e))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "模型没有输出向量".to_string())?;
+    let mut sem_ranked: Vec<(usize, f32)> = cols
+        .iter()
+        .enumerate()
+        .map(|(i, (_, v))| (i, fastembed::similarity::cosine_similarity(&qv, v)))
+        .collect();
+    sem_ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    sem_ranked.truncate(60);
+    let sem_ranked: Vec<usize> = sem_ranked.iter().map(|(i, _)| *i).collect();
+
+    // 4. RRF 融合 + 组装结果
+    let fused = rrf_fuse(&kw_ranked, &sem_ranked, 60.0);
+    let mut results: Vec<KbMatch> = Vec::new();
+    for (idx, rrf) in fused.into_iter().take(limit.max(1)) {
+        let (base, vec) = &cols[idx];
+        let cosine = fastembed::similarity::cosine_similarity(&qv, vec) as f64;
+        let (_, kw_why) =
+            score_column(&q, &tokens, &base.filename, &base.file, &base.sheet, &base.col, &base.samples);
+        let mut why = format!("语义相似度 {:.2}", cosine);
+        if !kw_why.is_empty() {
+            why.push_str(&format!("；关键字：{}", kw_why));
+        }
+        // RRF 分数很小（0.01~0.03），乘系数映射到 0-100 便于展示
+        let score = (rrf * 2500.0 + 5.0).min(100.0);
+        results.push(KbMatch {
+            file: base.file.clone(),
+            sheet: base.sheet.clone(),
+            column: base.col.clone(),
+            column_index: base.col_idx + 1,
+            value_type: base.value_type.clone(),
+            samples: base.samples.clone(),
+            filled_rows: base.filled,
+            total_rows: base.total_rows,
+            score,
+            time_hint: base.time_hint.clone(),
+            why,
+        });
+    }
+    Ok(results)
+}
+
+// ---------- 状态 / 清空 ----------
 
 /// 知识库状态统计
 pub fn status(db_path: &str) -> Result<KbStatus, String> {
@@ -943,7 +1400,8 @@ pub fn status(db_path: &str) -> Result<KbStatus, String> {
 /// 清空知识库
 pub fn clear(db_path: &str) -> Result<String, String> {
     let conn = open_db(db_path)?;
-    conn.execute("DELETE FROM kb_files", [])
+    let _ = conn.execute("DELETE FROM kb_files", []);
+    conn.execute("DELETE FROM kb_meta", [])
         .map_err(|e| format!("清空知识库失败: {}", e))?;
     Ok("知识库已清空".into())
 }
@@ -1096,5 +1554,104 @@ mod tests {
         assert_eq!(st.file_count, 0);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// RRF 融合：两路都命中的排最前，单路命中的次之
+    #[test]
+    fn test_rrf_fuse_rank_order() {
+        // 关键字路：0 号列最相关；语义路：1 号列最相关
+        let fused = rrf_fuse(&[0, 2], &[1, 0], 60.0);
+        assert_eq!(fused[0].0, 0, "两路都命中应排第一");
+        assert_eq!(fused[1].0, 1, "单路第一名应排第二");
+        assert_eq!(fused[2].0, 2, "单路第二名最后");
+        assert!(fused[0].1 > fused[1].1 && fused[1].1 > fused[2].1);
+    }
+
+    /// RRF 融合：空输入不崩溃
+    #[test]
+    fn test_rrf_fuse_empty() {
+        let fused = rrf_fuse(&[], &[], 60.0);
+        assert!(fused.is_empty());
+    }
+
+    /// 向量 BLOB 序列化往返：写入读出必须逐位一致
+    #[test]
+    fn test_vector_blob_roundtrip() {
+        let v = vec![0.1_f32, -2.5, 3.0, 0.0, 1e-3];
+        let blob = vector_to_blob(&v);
+        let back = blob_to_vector(&blob);
+        assert_eq!(back.len(), v.len());
+        for (a, b) in v.iter().zip(back.iter()) {
+            assert_eq!(a.to_bits(), b.to_bits(), "f32 位级一致");
+        }
+    }
+
+    /// 外键级联：文件重学（删除旧记录）后，旧列向量必须被自动清掉
+    #[test]
+    fn test_relearn_cascades_vectors() {
+        use rust_xlsxwriter::Workbook;
+        let dir = std::env::temp_dir().join("fs_kb_cascade_test");
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("2026年1月门诊收入.xlsx");
+        {
+            let mut wb = Workbook::new();
+            let ws = wb.add_worksheet();
+            let _ = ws.write(0, 0, "门诊收入统计表");
+            let _ = ws.write(1, 0, "日期");
+            let _ = ws.write(1, 1, "金额(元)");
+            let _ = ws.write(2, 0, "2026/1/1");
+            let _ = ws.write(2, 1, 100.5);
+            wb.save(&file).unwrap();
+        }
+        let db = dir.join("kb.db");
+        let db_path = db.to_string_lossy().to_string();
+        let root_str = dir.to_string_lossy().to_string();
+        let root_lower = {
+            let mut cs: Vec<char> = root_str.chars().collect();
+            if cs.len() >= 2 && cs[1] == ':' {
+                cs[0] = cs[0].to_ascii_lowercase();
+            }
+            cs.into_iter().collect::<String>()
+        };
+        learn(&db_path, &[root_lower.clone()], 0, &mut |_, _, _| {}).expect("首次学习应成功");
+
+        // 手动插入一条假向量（模拟"已向量化"状态）
+        let conn = open_db(&db_path).unwrap();
+        let col_id: i64 = conn
+            .query_row("SELECT id FROM kb_columns LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO kb_column_vectors (column_id, dim, vector) VALUES (?1, 4, ?2)",
+            params![col_id, vec![1u8, 2, 3, 4]],
+        )
+        .unwrap();
+        drop(conn);
+        assert_eq!(vector_count(&db_path).unwrap(), 1);
+
+        // 修改文件内容（多写一行）强制重学：旧记录被删，向量应随外键级联消失
+        {
+            let mut wb = Workbook::new();
+            let ws = wb.add_worksheet();
+            let _ = ws.write(0, 0, "门诊收入统计表");
+            let _ = ws.write(1, 0, "日期");
+            let _ = ws.write(1, 1, "金额(元)");
+            let _ = ws.write(2, 0, "2026/1/1");
+            let _ = ws.write(2, 1, 100.5);
+            let _ = ws.write(3, 0, "2026/1/2");
+            let _ = ws.write(3, 1, 200.0);
+            wb.save(&file).unwrap();
+        }
+        let stats = learn(&db_path, &[root_lower], 0, &mut |_, _, _| {}).expect("重学应成功");
+        assert_eq!(stats.files_learned, 1, "内容变了应重新学习");
+        assert_eq!(vector_count(&db_path).unwrap(), 0, "重学后旧向量应被级联删除");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 列文本拼装：包含列名/表名/文件名/类型/样例
+    #[test]
+    fn test_build_column_text() {
+        let t = build_column_text("病种", "1月", "2026年患者检查汇总.xlsx", "text", &["高血压".into(), "糖尿病".into()]);
+        assert!(t.contains("病种") && t.contains("1月") && t.contains("患者") && t.contains("高血压"));
     }
 }

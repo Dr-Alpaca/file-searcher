@@ -1810,19 +1810,47 @@ fn kb_status(app_handle: tauri::AppHandle) -> Result<knowledge::KbStatus, String
     knowledge::status(&db_path)
 }
 
-/// 查询知识库：用大白话描述要找的数据，返回最相关的 文件/表/列
+/// 查询知识库：用大白话描述要找的数据，返回最相关的 文件/表/列。
+/// semantic=true 且已有向量时，走"向量语义 + 关键字 RRF 融合"；否则退回纯关键字。
+/// async + spawn_blocking：模型首次加载/向量余弦计算都不卡 UI 线程。
 #[tauri::command]
-fn kb_query(
+async fn kb_query(
     app_handle: tauri::AppHandle,
     query: String,
     limit: Option<usize>,
+    semantic: Option<bool>,
 ) -> Result<Vec<knowledge::KbMatch>, String> {
     let data_dir = app_handle
         .path()
         .app_local_data_dir()
         .map_err(|e| format!("无法获取应用数据目录: {}", e))?;
     let db_path = knowledge::kb_db_path(&data_dir);
-    knowledge::query(&db_path, &query, limit.unwrap_or(20))
+    let cache_dir = data_dir.join("knowledge").join("models");
+    let limit = limit.unwrap_or(20);
+    if !semantic.unwrap_or(true) {
+        return knowledge::query(&db_path, &query, limit);
+    }
+
+    let result = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<knowledge::KbMatch>, String> {
+        // 还没有任何向量 → 纯关键字
+        if knowledge::vector_count(&db_path)? == 0 {
+            return knowledge::query(&db_path, &query, limit);
+        }
+        // 模型没加载就按"上次向量化用的模型"加载（维度必须一致，否则余弦失真）
+        let mut guard = knowledge::kb_model().lock().map_err(|e| format!("模型锁失败: {}", e))?;
+        if guard.is_none() {
+            let model_name = knowledge::kb_vector_model(&db_path).unwrap_or_else(|| "small".into());
+            let _ = app_handle.emit(
+                "kb-vector-progress",
+                serde_json::json!({ "phase": "load", "done": 0, "total": 0, "message": format!("正在加载语义模型 {}（首次使用需下载，请耐心等待）...", model_name) }),
+            );
+            *guard = Some(knowledge::load_embedding_model(&cache_dir, &model_name, "")?);
+        }
+        knowledge::query_semantic(&db_path, &query, limit, guard.as_mut().unwrap())
+    })
+    .await
+    .map_err(|e| format!("查询后台任务失败: {}", e))?;
+    result
 }
 
 /// 清空知识库
@@ -1834,6 +1862,71 @@ fn kb_clear(app_handle: tauri::AppHandle) -> Result<String, String> {
         .map_err(|e| format!("无法获取应用数据目录: {}", e))?;
     let db_path = knowledge::kb_db_path(&data_dir);
     knowledge::clear(&db_path)
+}
+
+
+// ============================================================
+// 本地知识库 V2：语义向量检索（fastembed-rs）
+// 原理：每列拼成"自我介绍"文本 → BGE 中文向量模型嵌入成向量存库；
+//       查询时问题也嵌入成向量，余弦相似度 + V1 关键字打分做 RRF 融合。
+// 注意：模型加载是阻塞操作（首次要下载 100MB~1.3GB），全部放后台线程。
+// ============================================================
+
+/// 向量化：为知识库所有列生成语义向量（首次需要下载模型，后台线程执行不卡 UI）
+#[tauri::command]
+async fn kb_vectorize(
+    app_handle: tauri::AppHandle,
+    model: Option<String>,
+    mirror: Option<String>,
+) -> Result<knowledge::KbVectorStats, String> {
+    let data_dir = app_handle
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("无法获取应用数据目录: {}", e))?;
+    let db_path = knowledge::kb_db_path(&data_dir);
+    let cache_dir = data_dir.join("knowledge").join("models");
+    let model_name = model.unwrap_or_else(|| "small".into());
+    let mirror = mirror.unwrap_or_default();
+
+    let inner = tauri::async_runtime::spawn_blocking(move || -> Result<knowledge::KbVectorStats, String> {
+        // 先发"正在加载模型"事件（首次要下载，可能几十秒）
+        let _ = app_handle.emit(
+            "kb-vector-progress",
+            serde_json::json!({ "phase": "load", "done": 0, "total": 0, "message": format!("正在加载语义模型 {}（首次使用需下载，请耐心等待）...", model_name) }),
+        );
+        // 懒加载单例模型（已加载则直接复用）
+        let mut guard = knowledge::kb_model().lock().map_err(|e| format!("模型锁失败: {}", e))?;
+        if guard.is_none() {
+            *guard = Some(knowledge::load_embedding_model(&cache_dir, &model_name, &mirror)?);
+        }
+        // 生成向量（进度通过 kb-vector-progress 事件推送）
+        let stats = knowledge::vectorize(&db_path, &model_name, guard.as_mut().unwrap(), &mut |msg, done, total| {
+            let _ = app_handle.emit(
+                "kb-vector-progress",
+                serde_json::json!({ "phase": "embed", "done": done, "total": total, "message": msg }),
+            );
+        })?;
+        let _ = app_handle.emit(
+            "kb-vector-progress",
+            serde_json::json!({ "phase": "done", "done": 1, "total": 1, "message": "向量化完成" }),
+        );
+        Ok(stats)
+    })
+    .await
+    .map_err(|e| format!("向量化后台任务失败: {}", e))?;
+    inner
+}
+
+/// 向量状态：已向量化列数 / 模型是否已加载（供前端状态卡展示）
+#[tauri::command]
+fn kb_model_status(app_handle: tauri::AppHandle) -> Result<knowledge::KbVectorStatus, String> {
+    let data_dir = app_handle
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("无法获取应用数据目录: {}", e))?;
+    let db_path = knowledge::kb_db_path(&data_dir);
+    let cache_dir = data_dir.join("knowledge").join("models").to_string_lossy().to_string();
+    knowledge::vector_status(&db_path, &cache_dir)
 }
 
 
@@ -1910,7 +2003,7 @@ pub fn run() {
             Ok(())
         })
         // 注册命令：把 search_files 函数暴露给前端
-        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, export_results_to_excel, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes, analyze_category_stats, analyze_trend, analyze_correlation, analyze_correlation_target, analyze_recommendations, kb_learn, kb_status, kb_query, kb_clear, create_detached_window, claim_detached_payload])
+        .invoke_handler(tauri::generate_handler![search_files, search_excel, export_excel, export_word, export_count, export_presence, export_aggregate, export_results_to_excel, batch_search_excel, build_search_index, check_index_status, clear_search_index, clear_all_indexes, analyze_category_stats, analyze_trend, analyze_correlation, analyze_correlation_target, analyze_recommendations, kb_learn, kb_status, kb_query, kb_clear, kb_vectorize, kb_model_status, create_detached_window, claim_detached_payload])
         // 加载配置并运行
         .run(tauri::generate_context!())
         // 如果出错，直接崩溃并显示错误信息

@@ -1240,12 +1240,13 @@ Excel 面板「添加目录」旁加「🗑 清空索引」按钮，调用 `clea
 - **查询**：关键字 + 同义词打分（列名权重 > 表名 > 文件名 > 样例值），返回"文件/表/列"命中及时间提示。
 - **增量**：按 mtime + size 跳过未变化文件，重复学习不重复入库。
 
-### V2：语义检索（fastembed-rs，ONNX 本地 embedding）
-- 依赖：`fastembed`（Apache 2.0，Rust 原生，基于 ort ONNX Runtime）。
-- 模型：`bge-base-zh-v1.5`（102M/768 维，中文性价比）起步；效果不够换 `bge-large-zh-v1.5`（326M/1024 维，中文生产首选）。
-- 流程：学习时对"列名 + 表名 + 文件名 + 样例"生成向量存库；查询时对用户口语问题向量化 → cosine top_k。
-- **混合检索**：V1 关键字分 + V2 向量分 → RRF 融合 → 可加重排（top-100 → top-20）。
-- 模型下载：首次从 HuggingFace 拉取（支持 `HF_ENDPOINT` 国内镜像），缓存到 `FASTEMBED_CACHE_DIR`；Windows 可用 `directml` feature 走 GPU。
+### V2：语义检索（fastembed-rs，ONNX 本地 embedding）✅ 已实现
+- 依赖：`fastembed@5`（Apache 2.0，Rust 原生，基于 ort ONNX Runtime），features=`hf-hub-native-tls,ort-download-binaries`。
+- 模型：默认 `bge-small-zh-v1.5`（512 维，约 100MB，快）；可选 `bge-large-zh-v1.5`（1024 维，约 1.3GB，更准）。模型缓存 `AppData/knowledge/models`。
+- 流程：向量化时对每一列拼"列名+表名+文件名+类型+样例"文本 → 模型嵌入成向量 → 存 `kb_column_vectors`（列外键，文件重学级联自动删除）；查询时对口语问题向量化 → 与所有列向量算余弦 → 取 top 60。
+- **混合检索**：V1 关键字分 + V2 向量分 → RRF 融合（k=60，排名 1/(60+rank) 相加）→ 展示 0-100 分与"语义相似度 xx / 关键字：xx"命中原因。
+- 模型懒加载单例（全局 static Mutex<Option<TextEmbedding>>），首次下载在后台线程，UI 有进度提示；空镜像时**必须清除残留的 `HF_ENDPOINT`**（见踩坑 1）。
+- 查询接口 `kb_query` 新增 `semantic` 开关（前端「🧠 语义搜索」勾选框），无向量时自动退回纯关键字。
 
 ### V3：本地小模型解读（可选增强）
 - `llama.cpp` GGUF 量化 1.5B~3B 模型，对检索到的表/列/统计结果生成"财务解读"（结论 + 证据）。
@@ -1279,6 +1280,21 @@ Excel 面板「添加目录」旁加「🗑 清空索引」按钮，调用 `clea
 4. **regex crate 不支持前瞻断言**：本想用 (?!\d) 匹配「202601」六位年月，编译期直接报错。修复：改手工扫描 + 前后边界检查，并校验月份 1-12。
 5. **测试切片污染**：知识库代码段放在「智能模式」注释前，被 multi-tab 测试的 eval 切片（start..end）卷入，escapeHtml/panelKb 等未定义 → 测试崩。修复：把知识库代码段移到文件末尾 __FS__ 钩子之前。
 
-**遗留（V2 计划）：**
-- fastembed-rs（ONNX bge-base-zh / bge-large-zh）列向量 + 语义检索 top_k；混合检索（V1 关键字分 + V2 向量分 RRF 融合）。
-- 联系电话/辅助列这类「非金额数字文本」的语义识别（V2 向量可覆盖「病人/患者/病种/类别」等口语变体）。
+**V2 实现完成（2026-08-06）：**
+- knowledge.rs 新增：kb_column_vectors / kb_meta 两张表；vectorize（增量：缺向量才嵌入，模型切换自动清旧向量）/ vector_status / query_semantic（余弦 + RRF 融合）/ rrf_fuse / blob 序列化；模型单例 kb_model()。
+- lib.rs 新增命令：kb_vectorize（async + spawn_blocking，不卡 UI，kb-vector-progress 事件推送进度）/ kb_model_status；kb_query 改为 async 支持 semantic 开关。
+- 前端 kb-panel 新增「③ 语义向量索引」区（模型选择 + 镜像输入 + 生成按钮 + 进度条 + 状态卡）与「🧠 语义搜索」勾选框。
+- Rust 单测 33 通过（新增 RRF 融合 2 例 / 向量 BLOB 往返 / 列文本拼装 / 文件重学级联删向量）；前端测试 73/78/37 全绿。
+- CDP 端到端验证（真实文件 2026年患者检查汇总.xlsx）：17 列向量化 0.25s；「病人有哪些类别」→ 病种列第 1（语义 0.57）；「医保」→ 医保列第 1（语义 0.60 + 关键字，RRF 88 分）；重复向量化幂等（0 嵌入 / 17 跳过）。
+
+**V2 踩坑记录（重要）：**
+1. **残留的 HF_ENDPOINT 会"劫持"后续下载（最坑）**：第一次用 hf-mirror.com 尝试失败后，第二次不传镜像时没有清除环境变量 → 长驻进程里 HF_ENDPOINT 仍是 hf-mirror → 每次都失败且错误信息只有 "Failed to retrieve onnx/model.onnx"。修复：空镜像时 std::env::remove_var("HF_ENDPOINT")。
+2. **hf-mirror.com 与 hf-hub 0.5 不兼容**：hf-mirror 对 resolve 文件返回 308 → huggingface.co，且首响应不带 x-repo-commit / etag 头；hf-hub 的 metadata() 强制要求这些头 → MissingHeader 直接失败。结论：镜像字段保留（供其它合规镜像/内网源），默认走官方源（本机实测 94MB 约 90s 可下完）。
+3. **下载中断 "request error: io: unexpected end of file"**：官方 CDN 连接偶发 TLS 断流；hf-hub 会保留 .part 续传，直接重试即可成功（实测第二次 73s 完成，其中大部分是续传）。
+4. **async 命令不能把 tauri::State 移进 spawn_blocking**：模型单例改用全局 static OnceLock<Mutex<Option<TextEmbedding>>>，绕开 State<'r,T> 生命周期跨 await 的编译问题。
+5. **模型缓存位置**：fastembed 的 pull_from_hf 优先读 HF_HOME 环境变量，其次才是 with_cache_dir；未设置 HF_HOME 时缓存在 AppData/knowledge/models（按 HF 标准 layouts/models--Xenova--bge-small-zh-v1.5/snapshots/... 存放），二次启动直接命中不重新下载。
+
+**V2 遗留（V3 计划）：**
+- 语义搜索结果里「联系电话/辅助」这类非金额数字列的误入（向量相似度 0.45 左右），后续可加"数值列语义召回限制"或重排阈值。
+- bge-large-zh 与 GPU（directml feature）加速：等用户反馈小模型效果不够再上。
+- 本地小模型解读（V3）：llama.cpp GGUF 对检索到的表/列生成财务解读。

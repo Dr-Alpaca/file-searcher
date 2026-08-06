@@ -37,7 +37,7 @@
         </button>
       </nav>
       <div class="sidebar-footer">
-        <div id="sidebar-version">v2.10.0</div>
+        <div id="sidebar-version">v2.11.0</div>
         <button id="sidebar-toggle" class="sidebar-toggle" title="收起侧边栏">«</button>
       </div>
     </aside>
@@ -50,7 +50,7 @@
         <div class="topbar-brand">
           <span class="topbar-logo">⚡</span>
           <span class="topbar-title">Flash Searcher</span>
-          <span class="topbar-version" id="app-version">v2.10.0</span>
+          <span class="topbar-version" id="app-version">v2.11.0</span>
         </div>
         <div class="topbar-actions">
           <button id="btn-theme-toggle" class="topbar-btn" title="切换深色 / 浅色主题">🌙 深色模式</button>
@@ -277,10 +277,31 @@
         <!-- 知识库状态（学了多少） -->
         <div id="kb-status" class="ana-result" style="display:none;margin-top:8px;"></div>
 
+        <!-- ③ 语义向量索引：把列"翻译"成向量，搜索才能理解意思（首次需下载模型） -->
+        <div class="batch-row" style="align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;">
+          <span style="font-size:20px;font-weight:600;color:var(--text-secondary);">③ 语义向量索引：</span>
+          <select id="kb-model" style="padding:6px 10px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;">
+            <option value="small">bge-small-zh（推荐：512维/约100MB/快）</option>
+            <option value="large">bge-large-zh（更准：1024维/约1.3GB/慢）</option>
+          </select>
+          <input type="text" id="kb-mirror" placeholder="模型下载镜像（可选，如下载失败可填 https://hf-mirror.com）" style="flex:1;min-width:220px;padding:8px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;" />
+          <button id="kb-vector-btn" class="btn btn-primary">🧠 生成向量索引</button>
+        </div>
+        <div id="kb-vector-progress" style="display:none;margin-top:8px;">
+          <div style="font-size:19px;color:var(--text-secondary);" id="kb-vector-progress-text"></div>
+          <div style="height:8px;background:var(--border);border-radius:4px;margin-top:6px;overflow:hidden;">
+            <div id="kb-vector-progress-bar" style="height:100%;width:0%;background:#a855f7;transition:width .2s;"></div>
+          </div>
+        </div>
+        <div id="kb-vector-status"></div>
+
         <!-- ② 查询区：用大白话搜索 -->
         <div class="search-row" style="margin-top:10px;margin-bottom:0;">
           <div class="search-input-group" style="flex:1;">
             <div class="search-input-row">
+              <label style="display:flex;align-items:center;gap:6px;font-size:19px;color:var(--text-secondary);white-space:nowrap;cursor:pointer;" title="语义搜索：理解"意思"而不是只认字（需要先生成向量索引）">
+                <input type="checkbox" id="kb-semantic" checked style="width:18px;height:18px;cursor:pointer;" /> 🧠 语义搜索
+              </label>
               <input type="text" id="kb-query" placeholder="用大白话描述你要找的数据，例如：门诊收入 / 病人分类 / 医保报销 / 金额" style="flex:1;padding:8px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:21px;font-family:var(--font-sans);outline:none;" />
               <button id="kb-query-btn" class="btn btn-primary">🔍 搜索知识库</button>
               <button id="kb-clear-btn" class="btn btn-small" title="清空全部学习记录（不影响你的 Excel 文件）">🗑 清空</button>
