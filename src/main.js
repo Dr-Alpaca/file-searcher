@@ -5165,7 +5165,7 @@ async function renderKbVectorStatus() {
   if (!el) return;
   try {
     const vs = await invoke('kb_model_status');
-    const modelLabel = vs.model === 'large' ? 'bge-large-zh' : (vs.model === 'small' ? 'bge-small-zh' : '尚未向量化');
+    const modelLabel = vs.model === 'large' ? 'bge-large-zh' : (vs.model === 'small' ? 'bge-small-zh' : (vs.model === 'm3' ? 'BGE-M3' : '尚未向量化'));
     const loaded = vs.model_loaded ? '✅ 模型已加载' : '⏳ 模型未加载（首次语义搜索时自动下载）';
     el.innerHTML = '<div style="font-size:19px;color:var(--text-secondary);margin-top:6px;">🧠 语义向量：<b style="color:var(--text-primary);">' + vs.vectors + '</b>/' + vs.columns_total +
       ' 列已向量化（模型 ' + modelLabel + (vs.dim ? '，' + vs.dim + ' 维' : '') + '）· ' + loaded + '</div>';

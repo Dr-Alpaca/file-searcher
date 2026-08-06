@@ -1327,8 +1327,21 @@ Excel 面板「添加目录」旁加「🗑 清空索引」按钮，调用 `clea
 3. **hf.co 直连 HEAD 快、下载慢**：API 元信息请求（/api/models）会 60s 超时，但 `resolve/main/<file>` 的 302 到 AWS CDN 后下载可达 1.15MB/s；hf-mirror.com 同样不稳定。结论：默认官方源 + hf-hub 断点续传即可，镜像字段仅作备用。
 4. **hf_hub 下载无读超时，弱网下 metadata 请求无限挂起（最坑之二）**：ureq 默认没有读超时，连接静默断流时 `repo.get()` 永久卡住（实测 fp16 的 metadata 请求卡死 10+ 分钟，页面无任何报错、CPU 全闲）。修复：`hf_get_with_timeout` 分两段——先用**短超时（60s）做 metadata 预热**（这段连 huggingface.co 最容易挂），再走**长超时（大文件 30 分钟/小文件 5 分钟）的正式下载**；3 次自动重试，且**每次用全新 Api（全新 ureq 连接池）**绕开陈旧连接；若与"另一个后台线程正在下载同一文件"的 flock 冲突则等待 10s 再试。超时被丢弃的线程会继续在后台下载，重试时常能直接命中其完成的缓存。
 
+**V2.3 BGE-M3 稀疏召回实验（2026-08-07）：**
+- knowledge.rs：kb_column_vectors 新增 `sparse TEXT` 列（JSON 存 indices/values），老库启动时用 `PRAGMA table_info` 探测后 `ALTER TABLE` 迁移；新增 `KB_M3` 独立单例与 `load_m3_model`（下载 ONNX+词表到 `models/m3/`，用 `Bgem3Embedding::try_new_from_path` 直接读文件，省一半内存）；`vectorize_any` 抽公共内核，新增 `vectorize_m3`（batch 16，一次前向输出 dense+sparse）；新增 `query_semantic_m3`：**关键字 + 稠密余弦 + 稀疏词项命中 三路 RRF** 粗排 top-30 →（可选）交叉编码器精排 → 组装（why 含「词项命中 xx」）；新增 `rrf_fuse3` / `sparse_cosine` / `sparse_to_json` / `json_to_sparse`。
+- lib.rs：`kb_vectorize` 按模型分支走 `vectorize_m3`；`kb_query` 按"上次向量化模型==m3"分支走 `query_semantic_m3`（懒加载 KB_M3），重排进度消息改用 `reranker_size_hint`。
+- 前端：kb-model 下拉新增 `BGE-M3（实验：稠密+稀疏三路召回/约 2GB）` 选项；向量状态卡支持 m3 标签。
+- Rust 单测 40 通过（新增稀疏 JSON 往返 / 稀疏余弦 / 三路 RRF 3 例）；前端测试 73/78/37 全绿。
+- CDP 端到端验证（真实文件 17 列）：m3 向量化 17/17 列、1024 维、2.5s；数据库 sparse 列全部有值；三组查询（医保/病人有哪些类别/联系电话）**带精排时与 bge-small-zh + base 重排结果逐项完全一致**（医保84/补助36、病种64/性别35、联系电话85/家属22）；无精排时稀疏通道对词项精确命中查询加分明显（医保报销→医保 词项0.22、患者联系电话→联系电话 词项0.35），但纯语义问题「病人有哪些类别」m3 原始召回病种仅第 7（bge-small-zh 为第 1）。结论：BGE-M3 作为实验选项保留，默认仍 bge-small-zh。
+
+**V2.3 踩坑记录（重要）：**
+1. **HF 官方源网络极不稳定（本次最大外部阻力）**：huggingface.co 直连时通时断——实测能连续下载 176MB 后静默断流 3+ 分钟（读超时 3600s 兜底，期间"看起来"卡死），也可能整段不可达（`curl http=000` 秒断）；hf-mirror.com 依赖 HF 一起挂，ModelScope 全程在线但单连接仅 ~0.2MB/s 且**按 IP 限速**（4 路并行合计反而更低）。结论：官方源断点续传 + 长循环重试是唯一可行路径；本次用 8 路并行分段（hf_hub 不支持，自写 curl -r 分块）在 HF 挂掉时毫无收益，最终靠「curl -C - 断点续传 + 交替 hf-mirror/官方源 + 每 8s 重试」把 543MB 拉完。
+2. **Start-Job 传数组参数被展开**：PowerShell `Start-Job -ArgumentList @('a','b')` 会把数组元素逐个绑定到 param($a,$b)，param 只写 $a 时 curl 只收到第一个 flag → `option -: is unknown`。修复：标量参数 + `$using:url` 捕获父作用域变量。
+3. **curl --retry-all-errors 与 -C - 组合在 308 重定向下失败**：hf-mirror 先 308 跳官方源，带重试标志时 curl 丢掉续传偏移反复拿 0 字节。修复：去掉 --retry 标志，外层脚本循环驱动重试。
+4. **经验：下载"看起来 0 增速"不一定是真卡死**：单流 curl 实际 1MB/s 运行中，45s 采样窗口恰好跨过一次断流导致误判为 0，过早杀掉了正常下载。教训：断流自恢复型的下载要多窗口采样或直接看进程网络连接再决定是否干预。
+
 **V3 计划（下一步候选）：**
-- 语义检索误召回已由 V2.1 精排基本解决；下一步可做 **BGE-M3 稀疏召回实验**（词项精确命中 + dense + 关键字三路 RRF，模型约 2GB，需实测）。
+- 语义检索误召回已由 V2.1 精排基本解决；BGE-M3 稀疏召回实验已落地（V2.3）并验证稀疏通道价值，但纯语义场景未优于 bge-small-zh，作为实验选项保留。
 - bge-large-zh 与 GPU（directml feature）加速：等用户反馈小模型效果不够再上。
 - 本地小模型解读（V3）：llama.cpp GGUF 对检索到的表/列生成财务解读。
 
@@ -1346,10 +1359,10 @@ Excel 面板「添加目录」旁加「🗑 清空索引」按钮，调用 `clea
   - `JINARerankerV2BaseMultiligual`（多语）
 - 与 embedding 不同：重排是交叉编码器，query 与每篇文档拼接后一次前向，分数是 logits（可为负），展示时用 sigmoid 映射到 0-1。**用法建议**：先 RRF/粗排取 top-N（如 30），再重排精排取 top-k，避免对全部列跑重排（列多时太慢）。
 
-### 5.2 BGE-M3 联合嵌入（Joint Embedding）
+### 5.2 BGE-M3 联合嵌入（Joint Embedding）✅ 已落地为 V2.3 实验选项
 - `Bgem3Embedding`（gpahal/bge-m3-onnx-int8，1024 维，单次前向同时输出 **dense + sparse + ColBERT**）：稠密向量管语义、稀疏向量管词项精确命中、ColBERT 管 token 级细粒度相似度。
 - 意义：中文场景"词项精确命中"比纯稠密更稳（如"医保报销"与"医保"），可在 V2.2 用稀疏部分做词项召回，与稠密+关键字三路 RRF。
-- 代价：模型约 2GB，内存/首次下载较大，且 ONNX 量化版为社区转换（gpahal/bge-m3-onnx-int8），需实测效果再决定是否替换 bge-small-zh。
+- 代价：模型实际 **543MB（INT8）**，比预想 2GB 小很多；内存占用仍比 bge-small-zh 大数倍，首次下载受 HF 网络稳定性影响大；ONNX 量化版为社区转换。实测：带精排结果与 bge-small-zh 完全一致、稀疏通道对词项精确命中查询加分，但纯语义问题无精排时略逊——故保留为实验选项，默认仍 bge-small-zh。
 - fastembed-rs 5.17.4 API（已核对 tests/bgem3.rs 源码）：
   - `Bgem3Embedding::try_new(Bgem3InitOptions::new(Bgem3Model::BGEM3Q).with_cache_dir(..))` 或自带模型 `try_new_from_user_defined(UserDefinedBgem3Model::new(onnx_bytes, TokenizerFiles), InitOptionsUserDefined::default())`——注意 UserDefinedBgem3Model 收的是**内存字节**（Vec<u8>），与重排的 OnnxSource::File 不同。
   - `embed(sentences, batch_size) -> Bgem3EmbeddingOutput { dense: Vec<Vec<f32>>, sparse: Vec<SparseEmbedding>, colbert }`；`SparseEmbedding { indices: Vec<usize>, values: Vec<f32> }`。

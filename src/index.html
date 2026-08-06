@@ -37,7 +37,7 @@
         </button>
       </nav>
       <div class="sidebar-footer">
-        <div id="sidebar-version">v2.13.0</div>
+        <div id="sidebar-version">v2.13.1</div>
         <button id="sidebar-toggle" class="sidebar-toggle" title="收起侧边栏">«</button>
       </div>
     </aside>
@@ -50,7 +50,7 @@
         <div class="topbar-brand">
           <span class="topbar-logo">⚡</span>
           <span class="topbar-title">Flash Searcher</span>
-          <span class="topbar-version" id="app-version">v2.13.0</span>
+          <span class="topbar-version" id="app-version">v2.13.1</span>
         </div>
         <div class="topbar-actions">
           <button id="btn-theme-toggle" class="topbar-btn" title="切换深色 / 浅色主题">🌙 深色模式</button>
@@ -283,6 +283,7 @@
           <select id="kb-model" style="padding:6px 10px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;">
             <option value="small">bge-small-zh（推荐：512维/约100MB/快）</option>
             <option value="large">bge-large-zh（更准：1024维/约1.3GB/慢）</option>
+            <option value="m3">BGE-M3（实验：稠密+稀疏三路召回/约2GB）</option>
           </select>
           <input type="text" id="kb-mirror" placeholder="模型下载镜像（可选，如下载失败可填 https://hf-mirror.com）" style="flex:1;min-width:220px;padding:8px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;" />
           <button id="kb-vector-btn" class="btn btn-primary">🧠 生成向量索引</button>

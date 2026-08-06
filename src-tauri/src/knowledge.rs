@@ -122,7 +122,8 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
         CREATE TABLE IF NOT EXISTS kb_column_vectors (
             column_id INTEGER PRIMARY KEY REFERENCES kb_columns(id) ON DELETE CASCADE,
             dim INTEGER NOT NULL DEFAULT 0,
-            vector BLOB NOT NULL
+            vector BLOB NOT NULL,
+            sparse TEXT
         );
         CREATE TABLE IF NOT EXISTS kb_meta (
             key TEXT PRIMARY KEY,
@@ -131,6 +132,24 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
         "#,
     )
     .map_err(|e| format!("初始化知识库表结构失败: {}", e))?;
+    // 老库迁移：V2.3 新增 sparse 列（BGE-M3 稀疏向量，JSON 存储），旧库没有则补上
+    // 注意：不能用 pragma_query（它只支持纯关键字 pragma，不接受 table_info(表名) 这种带参形式）
+    let mut has_sparse = false;
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(kb_column_vectors)")
+        .map_err(|e| format!("读取表结构失败: {}", e))?;
+    let mut rows = stmt.query([]).map_err(|e| format!("读取表结构失败: {}", e))?;
+    while let Some(row) = rows.next().map_err(|e| format!("读取表结构失败: {}", e))? {
+        let name: String = row.get(1).map_err(|e| format!("读取表结构失败: {}", e))?;
+        if name == "sparse" {
+            has_sparse = true;
+            break;
+        }
+    }
+    if !has_sparse {
+        conn.execute("ALTER TABLE kb_column_vectors ADD COLUMN sparse TEXT", [])
+            .map_err(|e| format!("升级知识库表结构（新增 sparse 列）失败: {}", e))?;
+    }
     Ok(())
 }// ---------- 学习 ----------
 
@@ -1283,6 +1302,124 @@ pub fn load_embedding_model(
     .map_err(|e| format!("加载语义模型失败（可尝试填写镜像地址后重试）: {}", e))
 }
 
+// ---------- BGE-M3 联合嵌入（V2.3 实验：dense + sparse + colbert 一次前向） ----------
+// 为什么做：中文"词项精确命中"比纯稠密更稳（如「医保报销」↔「医保」），
+// 稀疏向量就是 MLM 加权的词项重要性，天然适合与稠密余弦 + V1 关键字做三路 RRF。
+// 注意：模型约 2GB（INT8），仅当用户主动选 "m3" 向量化时才下载，默认不动。
+
+/// BGE-M3 模型单例（懒加载）：与 KB_MODEL 同款全局 static 模式
+pub static KB_M3: std::sync::OnceLock<std::sync::Mutex<Option<fastembed::Bgem3Embedding>>> =
+    std::sync::OnceLock::new();
+
+/// 获取 BGE-M3 模型单例引用
+pub fn kb_m3() -> &'static std::sync::Mutex<Option<fastembed::Bgem3Embedding>> {
+    KB_M3.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// 是否为 BGE-M3 联合嵌入模型（向量化走另一条路径，输出 dense + sparse）
+pub fn is_m3_model(name: &str) -> bool {
+    name == "m3"
+}
+
+/// 稀疏向量 → JSON 字符串（{indices:[...], values:[...]}，存 SQLite sparse 列）
+fn sparse_to_json(s: &fastembed::SparseEmbedding) -> String {
+    serde_json::json!({
+        "indices": s.indices,
+        "values": s.values,
+    })
+    .to_string()
+}
+
+/// JSON 字符串 → 稀疏向量（与 sparse_to_json 互逆）
+fn json_to_sparse(json: &str) -> Option<fastembed::SparseEmbedding> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let indices: Vec<usize> = v.get("indices")?.as_array()?.iter().filter_map(|x| x.as_u64().map(|u| u as usize)).collect();
+    let values: Vec<f32> = v.get("values")?.as_array()?.iter().filter_map(|x| x.as_f64().map(|f| f as f32)).collect();
+    Some(fastembed::SparseEmbedding { indices, values })
+}
+
+/// 稀疏向量余弦相似度：只对交集 token 求和，再除以双方模长（0~1）
+fn sparse_cosine(a: &fastembed::SparseEmbedding, b: &fastembed::SparseEmbedding) -> f32 {
+    let norm_a: f32 = a.values.iter().map(|x| x * x).sum();
+    let norm_b: f32 = b.values.iter().map(|x| x * x).sum();
+    if norm_a <= 0.0 || norm_b <= 0.0 {
+        return 0.0;
+    }
+    // 两向量都按 indices 升序存储时用双指针；不确定顺序就暴力（维度一般 < 千级，够快）
+    let dot: f32 = a
+        .indices
+        .iter()
+        .zip(a.values.iter())
+        .filter_map(|(&i, &v)| {
+            b.indices
+                .iter()
+                .position(|&j| j == i)
+                .map(|pos| v * b.values[pos])
+        })
+        .sum();
+    dot / (norm_a.sqrt() * norm_b.sqrt())
+}
+
+/// 加载 BGE-M3 模型（阻塞操作，调用方应放在后台线程）。
+/// 走"自带模型"路径：ONNX 用 hf_get_with_timeout 下载（防弱网挂起），
+/// 落地到 cache_dir/m3/model.onnx 后用 try_new_from_path 直接读文件加载，
+/// 避免把 2GB 权重读进内存再 commit_from_memory（省一半内存）。
+pub fn load_m3_model(cache_dir: &Path, mirror: &str) -> Result<fastembed::Bgem3Embedding, String> {
+    // 镜像处理与 load_embedding_model 一致（空镜像必须清掉残留 HF_ENDPOINT）
+    if mirror.trim().is_empty() {
+        std::env::remove_var("HF_ENDPOINT");
+    } else {
+        std::env::set_var("HF_ENDPOINT", mirror.trim());
+    }
+
+    const M3_REPO: &str = "gpahal/bge-m3-onnx-int8";
+    let model_dir = cache_dir.join("m3");
+    std::fs::create_dir_all(&model_dir).map_err(|e| format!("创建模型目录失败: {}", e))?;
+    let onnx_dest = model_dir.join("model.onnx");
+
+    // 1) ONNX 权重：本地已有则跳过（2GB 大文件，用 .part 续传由 hf_hub 缓存保证）
+    if !onnx_dest.exists() {
+        let p = hf_get_with_timeout(
+            cache_dir,
+            M3_REPO,
+            "model_quantized.onnx",
+            std::time::Duration::from_secs(60),    // metadata 预热
+            std::time::Duration::from_secs(3600),  // 大文件下载上限：60 分钟
+        )?;
+        std::fs::copy(&p, &onnx_dest)
+            .map_err(|e| format!("复制 BGE-M3 模型失败: {}", e))?;
+    }
+    // 2) 词表 4 件套（模型仓库自带）
+    for f in ["tokenizer.json", "config.json", "special_tokens_map.json", "tokenizer_config.json"] {
+        let dest = model_dir.join(f);
+        if !dest.exists() {
+            let p = hf_get_with_timeout(
+                cache_dir,
+                M3_REPO,
+                f,
+                std::time::Duration::from_secs(60),  // metadata 预热
+                std::time::Duration::from_secs(300), // 小文件下载上限
+            )?;
+            std::fs::copy(&p, &dest).map_err(|e| format!("复制 {} 失败: {}", f, e))?;
+        }
+    }
+    // 3) 组装词表并加载（try_new_from_path 要求目录里有 model.onnx）
+    let read_f = |f: &str| -> Result<Vec<u8>, String> {
+        std::fs::read(model_dir.join(f)).map_err(|e| format!("读取 {} 失败: {}", f, e))
+    };
+    let tokenizer_files = fastembed::TokenizerFiles {
+        tokenizer_file: read_f("tokenizer.json")?,
+        config_file: read_f("config.json")?,
+        special_tokens_map_file: read_f("special_tokens_map.json")?,
+        tokenizer_config_file: read_f("tokenizer_config.json")?,
+    };
+    let options = fastembed::InitOptionsUserDefined::new()
+        .with_max_length(512)
+        .with_intra_threads(4);
+    fastembed::Bgem3Embedding::try_new_from_path(&model_dir, tokenizer_files, options)
+        .map_err(|e| format!("加载 BGE-M3 模型失败（可尝试填写镜像地址后重试）: {}", e))
+}
+
 /// 把列拼成模型输入文本。样例只取前 5 个，避免句子超长影响效果。
 fn build_column_text(col: &str, sheet: &str, filename: &str, value_type: &str, samples: &[String]) -> String {
     let mut s = format!(
@@ -1313,13 +1450,14 @@ fn blob_to_vector(blob: &[u8]) -> Vec<f32> {
         .collect()
 }
 
-/// 向量化：为还没有向量的列生成向量并入库。
-/// 如果上次用的模型和本次不一样，先清掉旧向量（维度不一致不能混用）。
-pub fn vectorize(
+/// 向量化公共内核：加载未向量化的列 → 分批嵌入 → 入库 → 记模型名/维度。
+/// embed_batch 接收一批列文本，返回每个文本的 (稠密向量, 可选稀疏向量 JSON)。
+/// 两种模型（bge 稠密 / BGE-M3 联合）都走这里，只差嵌入那一步。
+fn vectorize_any(
     db_path: &str,
     model_name: &str,
-    model: &mut fastembed::TextEmbedding,
     progress: &mut dyn FnMut(&str, usize, usize),
+    embed_batch: &mut dyn FnMut(&[String]) -> Result<Vec<(Vec<f32>, Option<String>)>, String>,
 ) -> Result<KbVectorStats, String> {
     let start = std::time::Instant::now();
     let conn = open_db(db_path)?;
@@ -1392,7 +1530,7 @@ pub fn vectorize(
         let done = (bi * BATCH).min(total);
         progress("正在生成向量", done, total);
         let texts: Vec<String> = chunk.iter().map(|(_, t)| t.clone()).collect();
-        let vecs = match model.embed(texts, Some(BATCH)) {
+        let vecs = match embed_batch(&texts) {
             Ok(v) => v,
             Err(e) => {
                 if stats.errors.len() < 10 {
@@ -1401,14 +1539,14 @@ pub fn vectorize(
                 continue;
             }
         };
-        for ((col_id, _), v) in chunk.iter().zip(vecs.iter()) {
+        for ((col_id, _), (v, sparse)) in chunk.iter().zip(vecs.iter()) {
             if stats.dim == 0 {
                 stats.dim = v.len();
             }
             let blob = vector_to_blob(v);
             let _ = conn.execute(
-                "INSERT OR REPLACE INTO kb_column_vectors (column_id, dim, vector) VALUES (?1,?2,?3)",
-                params![col_id, stats.dim as i64, blob],
+                "INSERT OR REPLACE INTO kb_column_vectors (column_id, dim, vector, sparse) VALUES (?1,?2,?3,?4)",
+                params![col_id, stats.dim as i64, blob, sparse],
             );
             stats.columns_embedded += 1;
         }
@@ -1427,6 +1565,44 @@ pub fn vectorize(
 
     stats.elapsed_ms = start.elapsed().as_millis() as u64;
     Ok(stats)
+}
+
+/// 向量化（稠密模型 bge-small/large）：为还没有向量的列生成向量并入库。
+/// 如果上次用的模型和本次不一样，先清掉旧向量（维度不一致不能混用）。
+pub fn vectorize(
+    db_path: &str,
+    model_name: &str,
+    model: &mut fastembed::TextEmbedding,
+    progress: &mut dyn FnMut(&str, usize, usize),
+) -> Result<KbVectorStats, String> {
+    const BATCH: usize = 64;
+    vectorize_any(db_path, model_name, progress, &mut |texts| {
+        let vecs = model
+            .embed(texts.to_vec(), Some(BATCH))
+            .map_err(|e| e.to_string())?;
+        Ok(vecs.into_iter().map(|v| (v, None)).collect())
+    })
+}
+
+/// 向量化（BGE-M3 联合模型）：一次前向同时产出 dense + sparse，稀疏部分入库供三路 RRF 使用。
+pub fn vectorize_m3(
+    db_path: &str,
+    model_name: &str,
+    model: &mut fastembed::Bgem3Embedding,
+    progress: &mut dyn FnMut(&str, usize, usize),
+) -> Result<KbVectorStats, String> {
+    const BATCH: usize = 16; // BGE-M3 输出 dense+sparse+colbert，batch 小一点省内存
+    vectorize_any(db_path, model_name, progress, &mut |texts| {
+        let out = model
+            .embed(texts.to_vec(), Some(BATCH))
+            .map_err(|e| e.to_string())?;
+        Ok(out
+            .dense
+            .into_iter()
+            .zip(out.sparse.into_iter())
+            .map(|(d, s)| (d, Some(sparse_to_json(&s))))
+            .collect())
+    })
 }
 
 /// 已向量化列数（快速判断是否需要/能否走语义检索）
@@ -1462,7 +1638,12 @@ pub fn vector_status(db_path: &str, cache_dir: &str) -> Result<KbVectorStatus, S
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
-    let model_loaded = kb_model().lock().map(|g| g.is_some()).unwrap_or(false);
+    // V2.3：BGE-M3 走独立单例，模型加载状态两个都要看
+    let model_loaded = if model == "m3" {
+        kb_m3().lock().map(|g| g.is_some()).unwrap_or(false)
+    } else {
+        kb_model().lock().map(|g| g.is_some()).unwrap_or(false)
+    };
     Ok(KbVectorStatus {
         columns_total: columns_total as usize,
         vectors: vectors as usize,
@@ -1497,6 +1678,28 @@ pub fn rrf_fuse(kw_ranked: &[usize], sem_ranked: &[usize], k: f64) -> Vec<(usize
     list
 }
 
+/// 三路 RRF（BGE-M3 用）：关键字 + 稠密 + 稀疏各按排名贡献 1/(k+rank)，三路求和
+pub fn rrf_fuse3(
+    a: &[usize],
+    b: &[usize],
+    c: &[usize],
+    k: f64,
+) -> Vec<(usize, f64)> {
+    let mut fused: HashMap<usize, f64> = HashMap::new();
+    for (rank, &idx) in a.iter().enumerate() {
+        *fused.entry(idx).or_insert(0.0) += 1.0 / (k + rank as f64);
+    }
+    for (rank, &idx) in b.iter().enumerate() {
+        *fused.entry(idx).or_insert(0.0) += 1.0 / (k + rank as f64);
+    }
+    for (rank, &idx) in c.iter().enumerate() {
+        *fused.entry(idx).or_insert(0.0) += 1.0 / (k + rank as f64);
+    }
+    let mut list: Vec<(usize, f64)> = fused.into_iter().collect();
+    list.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    list
+}
+
 /// sigmoid：把重排模型的 logits 分数映射到 0~1（可理解为"相关概率"）
 fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
@@ -1514,6 +1717,79 @@ fn final_order(candidates: &[usize], rerank: Option<&[(usize, f32)]>, limit: usi
         }
         None => candidates.iter().copied().take(limit).collect(),
     }
+}
+
+/// 对粗排候选做交叉编码器精排（query + 列文本拼接一次前向）。
+/// 返回 (列下标 → sigmoid 相关度, 候选相对下标 → 原始 logits)，
+/// 前者给结果展示用，后者给 final_order 排序用。
+fn rerank_candidates(
+    rr: &mut fastembed::TextRerank,
+    raw_query: &str,
+    docs: &[String],
+    candidates: &[usize],
+) -> Result<(HashMap<usize, f32>, Vec<(usize, f32)>), String> {
+    let results = rr
+        .rerank(raw_query.trim().to_string(), docs, false, Some(16))
+        .map_err(|e| format!("重排失败: {}", e))?;
+    let mut scores: HashMap<usize, f32> = HashMap::new();
+    for r in &results {
+        scores.insert(candidates[r.index], sigmoid(r.score));
+    }
+    let pairs: Vec<(usize, f32)> = results.iter().map(|r| (r.index, r.score)).collect();
+    Ok((scores, pairs))
+}
+
+/// 按最终顺序组装 KbMatch（query_semantic / query_semantic_m3 共用）。
+/// 无重排时分数用 RRF 映射；有重排用 sigmoid 相关度；sparse_scores 是 BGE-M3 的稀疏命中分（可选）。
+fn assemble_matches(
+    cols: &[(KbMatchBase, Vec<f32>)],
+    ordered: &[usize],
+    fused_map: &HashMap<usize, f64>,
+    qv: &[f32],
+    q: &str,
+    tokens: &[String],
+    rerank_scores: &HashMap<usize, f32>,
+    sparse_scores: Option<&HashMap<usize, f32>>,
+) -> Vec<KbMatch> {
+    let mut results: Vec<KbMatch> = Vec::new();
+    for &idx in ordered {
+        let (base, vec) = &cols[idx];
+        let cosine = fastembed::similarity::cosine_similarity(qv, vec) as f64;
+        let (_, kw_why) =
+            score_column(q, tokens, &base.filename, &base.file, &base.sheet, &base.col, &base.samples);
+        let mut why = format!("语义相似度 {:.2}", cosine);
+        if let Some(sp) = sparse_scores {
+            if let Some(&s) = sp.get(&idx) {
+                why.push_str(&format!("；词项命中 {:.2}", s));
+            }
+        }
+        if !kw_why.is_empty() {
+            why.push_str(&format!("；关键字：{}", kw_why));
+        }
+        // 有重排：分数用 sigmoid 相关度（与排序一致，0-100）；没有则退回 RRF 映射
+        let score = if let Some(&sig) = rerank_scores.get(&idx) {
+            why.push_str(&format!("；重排相关度 {:.2}", sig));
+            (sig * 100.0).round().clamp(0.0, 100.0) as f64
+        } else {
+            let rrf = fused_map.get(&idx).copied().unwrap_or(0.0);
+            // RRF 分数很小（0.01~0.03），乘系数映射到 0-100 便于展示
+            (rrf * 2500.0 + 5.0).min(100.0)
+        };
+        results.push(KbMatch {
+            file: base.file.clone(),
+            sheet: base.sheet.clone(),
+            column: base.col.clone(),
+            column_index: base.col_idx + 1,
+            value_type: base.value_type.clone(),
+            samples: base.samples.clone(),
+            filled_rows: base.filled,
+            total_rows: base.total_rows,
+            score,
+            time_hint: base.time_hint.clone(),
+            why,
+        });
+    }
+    results
 }
 
 /// 列查询基座（关键字与语义两条查询路径共用的列信息）
@@ -1652,8 +1928,7 @@ pub fn query_semantic(
     let candidates: Vec<usize> = fused.iter().take(30).map(|(idx, _)| *idx).collect();
 
     // 4.1 交叉编码器精排：问题与每列文本拼接后一次前向，分数是 logits（可为负）
-    let mut rerank_scores: HashMap<usize, f32> = HashMap::new(); // 列下标 → sigmoid 相关度
-    let rerank_pairs: Option<Vec<(usize, f32)>> = if let Some(rr) = reranker {
+    let (rerank_scores, rerank_pairs) = if let Some(rr) = reranker {
         // 拼重排输入文本（与向量化时同一套 build_column_text，保证口径一致）
         let docs: Vec<String> = candidates
             .iter()
@@ -1662,53 +1937,173 @@ pub fn query_semantic(
                 build_column_text(&base.col, &base.sheet, &base.filename, &base.value_type, &base.samples)
             })
             .collect();
-        let results = rr
-            .rerank(raw_query.trim().to_string(), docs, false, Some(16))
-            .map_err(|e| format!("重排失败: {}", e))?;
-        for r in &results {
-            rerank_scores.insert(candidates[r.index], sigmoid(r.score));
-        }
-        Some(results.iter().map(|r| (r.index, r.score)).collect())
+        rerank_candidates(rr, raw_query, &docs, &candidates)?
     } else {
-        None
+        (HashMap::new(), Vec::new())
     };
 
     // 4.2 按最终顺序（重排时按重排分数降序）组装结果
-    let ordered = final_order(&candidates, rerank_pairs.as_deref(), limit.max(1));
-    let mut results: Vec<KbMatch> = Vec::new();
-    for idx in ordered {
-        let (base, vec) = &cols[idx];
-        let cosine = fastembed::similarity::cosine_similarity(&qv, vec) as f64;
-        let (_, kw_why) =
-            score_column(&q, &tokens, &base.filename, &base.file, &base.sheet, &base.col, &base.samples);
-        let mut why = format!("语义相似度 {:.2}", cosine);
-        if !kw_why.is_empty() {
-            why.push_str(&format!("；关键字：{}", kw_why));
-        }
-        // 有重排：分数用 sigmoid 相关度（与排序一致，0-100）；没有则退回 RRF 映射
-        let score = if let Some(&sig) = rerank_scores.get(&idx) {
-            why.push_str(&format!("；重排相关度 {:.2}", sig));
-            (sig * 100.0).round().clamp(0.0, 100.0) as f64
-        } else {
-            let rrf = fused_map.get(&idx).copied().unwrap_or(0.0);
-            // RRF 分数很小（0.01~0.03），乘系数映射到 0-100 便于展示
-            (rrf * 2500.0 + 5.0).min(100.0)
-        };
-        results.push(KbMatch {
-            file: base.file.clone(),
-            sheet: base.sheet.clone(),
-            column: base.col.clone(),
-            column_index: base.col_idx + 1,
-            value_type: base.value_type.clone(),
-            samples: base.samples.clone(),
-            filled_rows: base.filled,
-            total_rows: base.total_rows,
-            score,
-            time_hint: base.time_hint.clone(),
-            why,
-        });
+    let rerank_ref = if rerank_pairs.is_empty() { None } else { Some(rerank_pairs.as_slice()) };
+    let ordered = final_order(&candidates, rerank_ref, limit.max(1));
+    Ok(assemble_matches(
+        &cols, &ordered, &fused_map, &qv, &q, &tokens, &rerank_scores, None,
+    ))
+}
+
+/// BGE-M3 语义查询：关键字 + 稠密余弦 + 稀疏词项命中 三路 RRF 粗排 →（可选）交叉编码器精排。
+/// 稀疏部分解决"词项精确命中"（如「医保报销」↔「医保」），比纯稠密更稳。
+pub fn query_semantic_m3(
+    db_path: &str,
+    raw_query: &str,
+    limit: usize,
+    model: &mut fastembed::Bgem3Embedding,
+    reranker: Option<&mut fastembed::TextRerank>,
+) -> Result<Vec<KbMatch>, String> {
+    let conn = open_db(db_path)?;
+    let q = raw_query.trim().to_lowercase();
+    if q.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(results)
+    let tokens = split_tokens(&q);
+
+    // 1. 加载所有"有向量"的列（详情 + 稠密向量 + 稀疏向量）
+    let mut stmt = conn
+        .prepare(
+            "SELECT c.id, f.path, f.filename, f.time_hint, s.sheet_name, s.row_count, s.time_hint,
+                    c.col_name, c.col_index, c.sample_values, c.filled_rows, c.value_type, v.vector, v.sparse
+             FROM kb_column_vectors v
+             JOIN kb_columns c ON c.id = v.column_id
+             JOIN kb_sheets s ON s.id = c.sheet_id
+             JOIN kb_files f ON f.id = s.file_id",
+        )
+        .map_err(|e| format!("读取向量失败: {}", e))?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, i64>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, i64>(10)?,
+                r.get::<_, String>(11)?,
+                r.get::<_, Vec<u8>>(12)?,
+                r.get::<_, Option<String>>(13)?,
+            ))
+        })
+        .map_err(|e| format!("读取向量失败: {}", e))?;
+    let mut cols: Vec<(KbMatchBase, Vec<f32>, Option<fastembed::SparseEmbedding>)> = Vec::new();
+    for row in rows {
+        let (
+            _id, file, filename, f_time, sheet, row_count, s_time, col, col_idx,
+            samples_json, filled, value_type, blob, sparse_json,
+        ) = match row {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        let samples: Vec<String> = serde_json::from_str(&samples_json).unwrap_or_default();
+        let time_hint = if !s_time.is_empty() { s_time } else { f_time.clone() };
+        let base = KbMatchBase {
+            file,
+            filename,
+            sheet,
+            col,
+            col_idx: col_idx as usize,
+            value_type,
+            samples,
+            filled: filled as usize,
+            total_rows: row_count as usize,
+            time_hint,
+        };
+        let sparse = sparse_json.as_deref().and_then(json_to_sparse);
+        cols.push((base, blob_to_vector(&blob), sparse));
+    }
+    drop(stmt);
+    if cols.is_empty() {
+        return query(db_path, raw_query, limit);
+    }
+
+    // 2. V1 关键字打分排序
+    let kw_scores: Vec<f64> = cols
+        .iter()
+        .map(|(b, _, _)| score_column(&q, &tokens, &b.filename, &b.file, &b.sheet, &b.col, &b.samples).0)
+        .collect();
+    let mut kw_ranked: Vec<usize> = (0..cols.len()).filter(|&i| kw_scores[i] >= 1.0).collect();
+    kw_ranked.sort_by(|&a, &b| {
+        kw_scores[b].partial_cmp(&kw_scores[a]).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    // 3. 查询嵌入：dense + sparse 一次前向
+    let out = model
+        .embed(vec![raw_query.trim().to_string()], None)
+        .map_err(|e| format!("语义搜索失败: {}", e))?;
+    let qv = out
+        .dense
+        .into_iter()
+        .next()
+        .ok_or_else(|| "模型没有输出向量".to_string())?;
+    let qs = out.sparse.into_iter().next().unwrap_or(fastembed::SparseEmbedding {
+        indices: Vec::new(),
+        values: Vec::new(),
+    });
+
+    // 3.1 稠密余弦排序（前 60）
+    let mut sem_ranked: Vec<(usize, f32)> = cols
+        .iter()
+        .enumerate()
+        .map(|(i, (_, v, _))| (i, fastembed::similarity::cosine_similarity(&qv, v)))
+        .collect();
+    sem_ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    sem_ranked.truncate(60);
+    let sem_ranked: Vec<usize> = sem_ranked.iter().map(|(i, _)| *i).collect();
+
+    // 3.2 稀疏词项命中排序（前 60）：只对交集 token 加权，弥补"词汇面"匹配
+    let mut sp_scores: HashMap<usize, f32> = HashMap::new();
+    let mut sp_ranked: Vec<(usize, f32)> = cols
+        .iter()
+        .enumerate()
+        .map(|(i, (_, _, s))| {
+            let score = s.as_ref().map(|cs| sparse_cosine(&qs, cs)).unwrap_or(0.0);
+            sp_scores.insert(i, score);
+            (i, score)
+        })
+        .collect();
+    sp_ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    sp_ranked.truncate(60);
+    let sp_ranked: Vec<usize> = sp_ranked.iter().map(|(i, _)| *i).collect();
+
+    // 4. 三路 RRF 融合 → 粗排候选（前 30 名参与精排）
+    let fused = rrf_fuse3(&kw_ranked, &sem_ranked, &sp_ranked, 60.0);
+    let fused_map: HashMap<usize, f64> = fused.iter().copied().collect();
+    let candidates: Vec<usize> = fused.iter().take(30).map(|(idx, _)| *idx).collect();
+
+    // 5. 交叉编码器精排 + 组装（稀疏命中分放进 why）
+    let (rerank_scores, rerank_pairs) = if let Some(rr) = reranker {
+        let docs: Vec<String> = candidates
+            .iter()
+            .map(|&idx| {
+                let (base, _, _) = &cols[idx];
+                build_column_text(&base.col, &base.sheet, &base.filename, &base.value_type, &base.samples)
+            })
+            .collect();
+        rerank_candidates(rr, raw_query, &docs, &candidates)?
+    } else {
+        (HashMap::new(), Vec::new())
+    };
+    let rerank_ref = if rerank_pairs.is_empty() { None } else { Some(rerank_pairs.as_slice()) };
+    let ordered = final_order(&candidates, rerank_ref, limit.max(1));
+    let cols2: Vec<(KbMatchBase, Vec<f32>)> = cols
+        .into_iter()
+        .map(|(b, v, _)| (b, v))
+        .collect();
+    Ok(assemble_matches(
+        &cols2, &ordered, &fused_map, &qv, &q, &tokens, &rerank_scores, Some(&sp_scores),
+    ))
 }
 
 // ---------- 状态 / 清空 ----------
@@ -2035,5 +2430,58 @@ mod tests {
         assert_eq!(repo3, "tss-deposium/bge-reranker-v2-m3-onnx-int8");
         assert_eq!(file3, "model_quantized.onnx");
         assert!(custom_reranker_info("base").is_none());
+    }
+
+    /// 稀疏向量 JSON 往返：写入读出必须一致（V2.3 BGE-M3 入库格式）
+    #[test]
+    fn test_sparse_json_roundtrip() {
+        let s = fastembed::SparseEmbedding {
+            indices: vec![3, 7, 100],
+            values: vec![0.5, -1.25, 2.0],
+        };
+        let json = sparse_to_json(&s);
+        let back = json_to_sparse(&json).expect("应能解析");
+        assert_eq!(back.indices, s.indices);
+        assert_eq!(back.values.len(), s.values.len());
+        for (a, b) in s.values.iter().zip(back.values.iter()) {
+            assert!((a - b).abs() < 1e-6);
+        }
+        assert!(json_to_sparse("不是JSON").is_none());
+        assert!(json_to_sparse("{\"indices\":[1]}").is_none());
+    }
+
+    /// 稀疏余弦：相同向量 → 1.0；无交集 → 0；部分交集按点积累积
+    #[test]
+    fn test_sparse_cosine() {
+        let a = fastembed::SparseEmbedding { indices: vec![1, 2], values: vec![1.0, 1.0] };
+        assert!((sparse_cosine(&a, &a) - 1.0).abs() < 1e-6, "相同向量余弦应为 1");
+        let b = fastembed::SparseEmbedding { indices: vec![5, 6], values: vec![1.0, 1.0] };
+        assert_eq!(sparse_cosine(&a, &b), 0.0, "无交集应为 0");
+        let c = fastembed::SparseEmbedding { indices: vec![1, 2, 3], values: vec![1.0, 1.0, 1.0] };
+        let cos = sparse_cosine(&a, &c);
+        assert!((cos - (2.0_f32 / (2.0_f32.sqrt() * 3.0_f32.sqrt()))).abs() < 1e-5, "交集 2/3 权重");
+        let empty = fastembed::SparseEmbedding { indices: vec![], values: vec![] };
+        assert_eq!(sparse_cosine(&empty, &a), 0.0, "空向量应为 0");
+    }
+
+    /// 三路 RRF：三路排名各自贡献 1/(k+rank)，与两路 RRF 行为一致
+    #[test]
+    fn test_rrf_fuse3() {
+        // 一路为空时等价于两路
+        let a = vec![2, 0, 1];
+        let b = vec![1, 2, 0];
+        let two = rrf_fuse(&a, &b, 60.0);
+        let three = rrf_fuse3(&a, &b, &[], 60.0);
+        assert_eq!(two.len(), three.len());
+        for ((i1, s1), (i2, s2)) in two.iter().zip(three.iter()) {
+            assert_eq!(i1, i2);
+            assert!((s1 - s2).abs() < 1e-9);
+        }
+        // 第三路给某元素加分：元素 0 在 c 里排第一应提升
+        let c = vec![0];
+        let fused = rrf_fuse3(&a, &b, &c, 60.0);
+        let score0 = fused.iter().find(|(i, _)| *i == 0).map(|(_, s)| *s).unwrap_or(0.0);
+        let score1 = fused.iter().find(|(i, _)| *i == 1).map(|(_, s)| *s).unwrap_or(0.0);
+        assert!(score0 > score1, "第三路加持后 0 应高于 1");
     }
 }

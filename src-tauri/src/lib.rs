@@ -1839,7 +1839,35 @@ async fn kb_query(
         if knowledge::vector_count(&db_path)? == 0 {
             return knowledge::query(&db_path, &query, limit);
         }
-        // 模型没加载就按"上次向量化用的模型"加载（维度必须一致，否则余弦失真）
+        // 请求了重排：懒加载交叉编码器（有进度提示）
+        let mut rr_guard = if use_rerank {
+            let mut g = knowledge::kb_reranker().lock().map_err(|e| format!("重排模型锁失败: {}", e))?;
+            if g.is_none() {
+                let model_name = knowledge::kb_reranker_model_name().unwrap_or_else(|| "base".into());
+                let _ = app_handle.emit(
+                    "kb-rerank-progress",
+                    serde_json::json!({ "phase": "load", "done": 0, "total": 0, "message": format!("正在加载重排模型 {}（首次使用需下载 {}，请耐心等待）...", model_name, knowledge::reranker_size_hint(&model_name)) }),
+                );
+                *g = Some(knowledge::load_reranker_model(&cache_dir, &model_name, "")?);
+            }
+            Some(g)
+        } else {
+            None
+        };
+        let rr = rr_guard.as_mut().map(|g| g.as_mut().unwrap());
+        // V2.3：上次向量化用的是 BGE-M3 → 走三路 RRF 查询（稠密+稀疏+关键字）
+        if knowledge::kb_vector_model(&db_path).as_deref() == Some("m3") {
+            let mut guard = knowledge::kb_m3().lock().map_err(|e| format!("BGE-M3 模型锁失败: {}", e))?;
+            if guard.is_none() {
+                let _ = app_handle.emit(
+                    "kb-vector-progress",
+                    serde_json::json!({ "phase": "load", "done": 0, "total": 0, "message": "正在加载 BGE-M3 模型（首次使用需下载约 2GB，请耐心等待）..." }),
+                );
+                *guard = Some(knowledge::load_m3_model(&cache_dir, "")?);
+            }
+            return knowledge::query_semantic_m3(&db_path, &query, limit, guard.as_mut().unwrap(), rr);
+        }
+        // 普通稠密模型：模型没加载就按"上次向量化用的模型"加载（维度必须一致，否则余弦失真）
         let mut guard = knowledge::kb_model().lock().map_err(|e| format!("模型锁失败: {}", e))?;
         if guard.is_none() {
             let model_name = knowledge::kb_vector_model(&db_path).unwrap_or_else(|| "small".into());
@@ -1849,24 +1877,8 @@ async fn kb_query(
             );
             *guard = Some(knowledge::load_embedding_model(&cache_dir, &model_name, "")?);
         }
-        // 请求了重排：懒加载交叉编码器（首次下载约 1.1GB，有进度提示）
-        let mut rr_guard = if use_rerank {
-            let mut g = knowledge::kb_reranker().lock().map_err(|e| format!("重排模型锁失败: {}", e))?;
-            if g.is_none() {
-                let model_name = knowledge::kb_reranker_model_name().unwrap_or_else(|| "base".into());
-                let _ = app_handle.emit(
-                    "kb-rerank-progress",
-                    serde_json::json!({ "phase": "load", "done": 0, "total": 0, "message": format!("正在加载重排模型 {}（首次使用需下载约 1.1GB，请耐心等待）...", model_name) }),
-                );
-                *g = Some(knowledge::load_reranker_model(&cache_dir, &model_name, "")?);
-            }
-            Some(g)
-        } else {
-            None
-        };
         knowledge::query_semantic(
-            &db_path, &query, limit, guard.as_mut().unwrap(),
-            rr_guard.as_mut().map(|g| g.as_mut().unwrap()),
+            &db_path, &query, limit, guard.as_mut().unwrap(), rr,
         )
     })
     .await
@@ -1915,18 +1927,32 @@ async fn kb_vectorize(
             "kb-vector-progress",
             serde_json::json!({ "phase": "load", "done": 0, "total": 0, "message": format!("正在加载语义模型 {}（首次使用需下载，请耐心等待）...", model_name) }),
         );
-        // 懒加载单例模型（已加载则直接复用）
-        let mut guard = knowledge::kb_model().lock().map_err(|e| format!("模型锁失败: {}", e))?;
-        if guard.is_none() {
-            *guard = Some(knowledge::load_embedding_model(&cache_dir, &model_name, &mirror)?);
-        }
-        // 生成向量（进度通过 kb-vector-progress 事件推送）
-        let stats = knowledge::vectorize(&db_path, &model_name, guard.as_mut().unwrap(), &mut |msg, done, total| {
-            let _ = app_handle.emit(
-                "kb-vector-progress",
-                serde_json::json!({ "phase": "embed", "done": done, "total": total, "message": msg }),
-            );
-        })?;
+        // V2.3：BGE-M3 走独立单例与向量化路径（输出 dense + sparse）
+        let stats = if knowledge::is_m3_model(&model_name) {
+            let mut guard = knowledge::kb_m3().lock().map_err(|e| format!("BGE-M3 模型锁失败: {}", e))?;
+            if guard.is_none() {
+                *guard = Some(knowledge::load_m3_model(&cache_dir, &mirror)?);
+            }
+            knowledge::vectorize_m3(&db_path, &model_name, guard.as_mut().unwrap(), &mut |msg, done, total| {
+                let _ = app_handle.emit(
+                    "kb-vector-progress",
+                    serde_json::json!({ "phase": "embed", "done": done, "total": total, "message": msg }),
+                );
+            })?
+        } else {
+            // 懒加载单例模型（已加载则直接复用）
+            let mut guard = knowledge::kb_model().lock().map_err(|e| format!("模型锁失败: {}", e))?;
+            if guard.is_none() {
+                *guard = Some(knowledge::load_embedding_model(&cache_dir, &model_name, &mirror)?);
+            }
+            // 生成向量（进度通过 kb-vector-progress 事件推送）
+            knowledge::vectorize(&db_path, &model_name, guard.as_mut().unwrap(), &mut |msg, done, total| {
+                let _ = app_handle.emit(
+                    "kb-vector-progress",
+                    serde_json::json!({ "phase": "embed", "done": done, "total": total, "message": msg }),
+                );
+            })?
+        };
         let _ = app_handle.emit(
             "kb-vector-progress",
             serde_json::json!({ "phase": "done", "done": 1, "total": 1, "message": "向量化完成" }),

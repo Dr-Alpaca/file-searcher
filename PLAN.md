@@ -20,14 +20,14 @@
 ## 📋 当前执行计划：本地知识库 + 神经网络（阶段2，2026-08-06 起）
 
 > 目标：软件用神经网络学习本地 Excel，形成可检索、可推理的本地知识库。
-> 详细设计见 DOCS.md 附录C。总体分层：V1 结构画像（零依赖）→ V2 fastembed-rs 中文 embedding 语义检索 → V2.1 BGE 交叉编码器重排 → V3 本地小模型解读。
+> 详细设计见 DOCS.md 附录C。总体分层：V1 结构画像（零依赖）→ V2 fastembed-rs 中文 embedding 语义检索 → V2.1 BGE 交叉编码器重排 → V2.3 BGE-M3 稀疏召回实验 → V3 本地小模型解读。
 
 1. ✅ V1 知识库 Rust 模块：扫描目录学习 文件→表→列 结构画像（列名/样例/数值统计/时间推断），SQLite 存 AppData，增量跳过未变化文件（已提交 631afaa）
 2. ✅ 前端：侧边栏新增「知识库」入口（与智慧入口/结果中心平行），学习+查询页面（已提交 631afaa）
 3. ✅ V2：集成 fastembed-rs（bge-small-zh / bge-large-zh），列名+样例向量化，语义检索 top_k + RRF 融合（已提交 599820f）
 4. ✅ V2.1：BGE-reranker-base 交叉编码器精排（RRF 粗排 top-30 → 精排 top-k；前端加载/勾选/状态卡；修了一个致命死锁，见 DOCS.md 附录C 踩坑 1）
 5. ✅ V2.2：扩展重排模型（base-int8 279MB / base-fp16 531MB / v2m3-int8 570MB，走 fastembed 自带模型 try_new_from_user_defined 加载；FP16 实测与 FP32 逐项一致、INT8 top-1 正确难负例略降；修复 hf_hub 无读超时导致的下载无限挂起 + 模型切换无效两个 bug）——本阶段提交
-6. 🔄 待做（下一功能候选）：BGE-M3 稀疏召回实验（词项精确命中 + dense + 关键字 三路 RRF，模型约 2GB，需实测效果）
+6. ✅ V2.3：BGE-M3 稀疏召回实验（dense + sparse + 关键字三路 RRF；kb_column_vectors 新增 sparse 列并支持老库迁移；前端模型下拉新增 BGE-M3 选项；实测：带精排三组查询与 bge-small-zh 结果完全一致，稀疏通道对「医保报销/患者联系电话」等词项精确命中查询加分明显，但纯语义问题「病人有哪些类别」无精排时反而不如 bge-small-zh——结论：作为实验选项保留，默认仍 bge-small-zh）——本阶段提交
 7. ⏳ 待做：V3 本地小模型解读（llama.cpp GGUF 量化 1.5B~3B，对检索结果生成财务解读）
 8. 🔄 完成后不停：继续联网学习（embedding/微调/表格智能新论文与项目）并整理笔记；开发智能版本
 
