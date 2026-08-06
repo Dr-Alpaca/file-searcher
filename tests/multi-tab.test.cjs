@@ -69,6 +69,7 @@ const panelAnalyze = makeEl('analyze-panel');
 const panelAssistant = makeEl('assistant-panel');
 const panelRecommend = makeEl('recommend-panel');
 const panelCenter = makeEl('center-panel');
+const panelTemplate = makeEl('template-panel');
 // 查询模式全局状态桩（主程序里定义于更后面，这里按测试需要补一个）
 const guide = { step: 0, answers: {}, steps: [] };
 function renderGuide() {}
@@ -79,7 +80,7 @@ function renderAnalyzeGuide() {}
 function updateAnalyzeNav() {}
 
 // 把多标签内部状态显式导出（eval 里的 const/let 不会泄漏到外部作用域）
-const evalCode = src.slice(start, end) + '\n;globalThis.__multiTabTest = { get tabs() { return tabs; }, get activeTabId() { return activeTabId; }, get tabListEl() { return tabListEl; }, get tabMenuEl() { return tabMenuEl; }, openTab, createTab, closeTab, focusTab, renderTabMenu, renderTabs, captureTabState, restoreTabState, stashBackgroundResult, tabDisplayName, commitRename, get renamingTabId() { return renamingTabId; }, set renamingTabId(v) { renamingTabId = v; }, get renamingInput() { return renamingInput; }, set renamingInput(v) { renamingInput = v; } };';
+const evalCode = src.slice(start, end) + '\n;globalThis.__multiTabTest = { get tabs() { return tabs; }, get activeTabId() { return activeTabId; }, get tabListEl() { return tabListEl; }, get tabMenuEl() { return tabMenuEl; }, openTab, createTab, closeTab, focusTab, renderTabMenu, renderTabs, captureTabState, restoreTabState, stashBackgroundResult, tabDisplayName, commitRename, reorderTab, get renamingTabId() { return renamingTabId; }, set renamingTabId(v) { renamingTabId = v; }, get renamingInput() { return renamingInput; }, set renamingInput(v) { renamingInput = v; } };';
 eval(evalCode);
 
 const T = globalThis.__multiTabTest;
@@ -213,6 +214,27 @@ T.commitRename();
 check('空标题恢复默认（删除 title）', renameTarget.title, undefined);
 T.renamingTabId = null;
 T.renamingInput = null;
+
+// ---- 15. 模板模式：后台创建标签不跳转 ----
+const prevActive = T.activeTabId;
+const prevCount = T.tabs.length;
+const bgTab = T.createTab('template', { background: true });
+check('后台创建：返回新标签对象', typeof bgTab, 'object');
+check('后台创建：标签数 +1', T.tabs.length, prevCount + 1);
+check('后台创建：不跳转（激活标签不变）', T.activeTabId, prevActive);
+check('后台创建：新标签模式为模板', bgTab.mode, 'template');
+T.closeTab(bgTab.id);
+
+// ---- 16. 标签拖拽排序 ----
+const g1 = T.tabs[0];
+const g2 = T.tabs.find(t => t.id !== g1.id && t.mode === 'guide');
+T.reorderTab(g2.id, g1.id);   // 把 g2 拖到 g1 的位置
+check('拖拽排序：g2 移到最前', T.tabs[0].id, g2.id);
+check('拖拽排序：g1 顺移到后', T.tabs[1].id, g1.id);
+T.reorderTab(g1.id, g2.id);   // 拖回
+check('拖拽排序：还原顺序', [T.tabs[0].id, T.tabs[1].id], [g1.id, g2.id]);
+T.reorderTab(g1.id, g1.id);   // 拖到自己：无变化
+check('拖拽排序：拖到自己不变化', T.tabs[0].id, g1.id);
 
 console.log('');
 console.log('结果：' + passed + ' 通过，' + failed + ' 失败');
