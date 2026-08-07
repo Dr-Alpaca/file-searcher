@@ -14,25 +14,25 @@
   </div>
   <!-- 分离标签窗口工具条（仅"拖出为新窗口"的窗口显示；主窗口隐藏） -->
   <div id="detach-bar" style="display:none;">
-    <span class="detach-bar-title">🪟 分离标签窗口</span>
-    <button id="detach-merge-btn" class="btn btn-small">🧲 并入主窗口</button>
+    <span class="detach-bar-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="16" height="16" style="display:inline-block;vertical-align:-3px"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg> 分离标签窗口</span>
+    <button id="detach-merge-btn" class="btn btn-small"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="16" height="16" style="display:inline-block;vertical-align:-3px"><path d="M12 20V8m-5 5 5-5 5 5"/><path d="M3 4h18"/></svg> 并入主窗口</button>
   </div>
   <div id="app">
 
     <!-- ============== 左侧导航栏 ============== -->
     <aside id="sidebar">
-      <div class="sidebar-logo">⚡</div>
+      <div class="sidebar-logo"><svg viewBox="0 0 24 24" fill="currentColor" width="20" height="20" style="display:inline-block;vertical-align:-3px"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5z"/></svg></div>
       <nav class="sidebar-nav">
         <button class="sidebar-item active" data-target="template-panel" title="智慧入口 — 从功能卡片进入，填写后后台自动执行">
-          <span class="sidebar-icon">📋</span>
+          <span class="sidebar-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="18" height="18" style="display:inline-block;vertical-align:-3px"><rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/></svg></span>
           <span class="sidebar-label">智慧入口</span>
         </button>
         <button class="sidebar-item" data-target="center-panel" title="结果中心 — 所有模式的结果自动汇总">
-          <span class="sidebar-icon">📚</span>
+          <span class="sidebar-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="18" height="18" style="display:inline-block;vertical-align:-3px"><path d="M4 6h16M4 12h16M4 18h10"/></svg></span>
           <span class="sidebar-label">结果中心</span>
         </button>
         <button class="sidebar-item" data-target="kb-panel" title="知识库 — 让软件学习本地 Excel，用大白话找到你要的数据">
-          <span class="sidebar-icon">🧠</span>
+          <span class="sidebar-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="18" height="18" style="display:inline-block;vertical-align:-3px"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 19a2 2 0 0 1 2-2h13"/></svg></span>
           <span class="sidebar-label">知识库</span>
         </button>
       </nav>
@@ -48,14 +48,14 @@
       <!-- 顶部栏：全局操作（与左侧导航互补：左侧管"切到哪个功能"，顶部管"全局工具"） -->
       <header id="topbar">
         <div class="topbar-brand">
-          <span class="topbar-logo">⚡</span>
+          <span class="topbar-logo"><svg viewBox="0 0 24 24" fill="currentColor" width="20" height="20" style="display:inline-block;vertical-align:-3px"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5z"/></svg></span>
           <span class="topbar-title">Flash Searcher</span>
           <span class="topbar-version" id="app-version">v2.14.4</span>
         </div>
         <div class="topbar-actions">
-          <button id="btn-theme-toggle" class="topbar-btn" title="切换深色 / 浅色主题">🌙 深色模式</button>
-          <button id="btn-clear-index-global" class="topbar-btn" title="清空 AppData 中的全部搜索索引，释放磁盘空间">🗑 清空索引</button>
-          <button id="btn-open-help" class="topbar-btn" title="不知道怎么操作？打开智能模式">❓ 使用帮助</button>
+          <button id="btn-theme-toggle" class="topbar-btn" title="切换深色 / 浅色主题"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="16" height="16" style="display:inline-block;vertical-align:-3px"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg> 深色模式</button>
+          <button id="btn-clear-index-global" class="topbar-btn" title="清空 AppData 中的全部搜索索引，释放磁盘空间"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="16" height="16" style="display:inline-block;vertical-align:-3px"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg> 清空索引</button>
+          <button id="btn-open-help" class="topbar-btn" title="不知道怎么操作？打开智能模式"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="16" height="16" style="display:inline-block;vertical-align:-3px"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.2a2.6 2.6 0 1 1 4 2.1c-.9.6-1.5 1.1-1.5 2.2v.3"/><path d="M12 17.5h.01"/></svg> 使用帮助</button>
         </div>
       </header>
 
@@ -73,10 +73,10 @@
       <div id="guide-progress" style="display:flex;gap:8px;margin-bottom:16px;padding:0 8px;"></div>
       <div id="guide-content" style="min-height:200px;padding:8px;"></div>
       <div id="guide-nav" style="display:flex;justify-content:center;gap:12px;margin-top:16px;padding:8px;">
-        <button id="guide-prev" class="btn btn-small" style="visibility:hidden;">⬅ 上一步</button>
-        <button id="guide-next" class="btn btn-primary">下一步 ➡</button>
+        <button id="guide-prev" class="btn btn-small" style="visibility:hidden;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="16" height="16" style="display:inline-block;vertical-align:-2px"><path d="M19 12H5M11 6l-6 6 6 6"/></svg> 上一步</button>
+        <button id="guide-next" class="btn btn-primary">下一步 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="16" height="16" style="display:inline-block;vertical-align:-2px"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
         <button id="guide-skip" class="btn btn-small" style="visibility:hidden;">跳过</button>
-        <button id="guide-reset" class="btn btn-small" style="visibility:hidden;">🔄 重新开始</button>
+        <button id="guide-reset" class="btn btn-small" style="visibility:hidden;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M21 3v5h-5"/></svg> 重新开始</button>
       </div>
     </section>
 
@@ -84,12 +84,12 @@
     <section id="search-panel-excel" class="search-panel" style="display:none;">
       <!-- 块1: 搜索区 -->
       <div class="batch-section">
-        <div class="batch-header">🔎 搜索关键字（多个用分号分隔）</div>
+        <div class="batch-header">搜索关键字（多个用分号分隔）</div>
         <div class="search-row" style="margin-bottom:0;">
           <div class="search-input-group">
             <div class="search-input-row">
               <input type="text" id="input-excel-keywords" placeholder="输入关键字，多个用分号分隔，如：张三；李四；王五" style="width:424px;max-width:100%;flex:0 0 auto;padding:7px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:21px;font-family:var(--font-sans);outline:none;" />
-              <button id="btn-excel-search" class="btn btn-primary">🔎 搜索 Excel</button>
+              <button id="btn-excel-search" class="btn btn-primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg> 搜索 Excel</button>
             </div>
           </div>
         </div>
@@ -97,13 +97,13 @@
 
       <!-- 块3: 批量搜索 -->
       <div class="batch-section">
-        <div class="batch-header">📋 搜索批量关键字（从指定 Excel 范围提取关键字逐一搜索）</div>
+        <div class="batch-header">搜索批量关键字（从指定 Excel 范围提取关键字逐一搜索）</div>
         <div class="batch-row">
           <div class="option-group">
             <label for="input-source-file">关键词所在源文件</label>
             <div class="dir-input">
               <input type="text" id="input-source-file" placeholder="选择源 Excel 文件..." />
-              <button id="btn-source-browse" class="btn btn-small">📁 选择</button>
+              <button id="btn-source-browse" class="btn btn-small"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg> 选择</button>
             </div>
           </div>
           <div class="option-group">
@@ -115,16 +115,16 @@
             <input type="text" id="input-cell-range" placeholder="如: C3:D3" style="width:120px;" />
           </div>
           <div class="option-group" style="align-self:flex-end;">
-            <button id="btn-batch-search" class="btn btn-primary">🔎 批量搜索</button>
+            <button id="btn-batch-search" class="btn btn-primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg> 批量搜索</button>
           </div>
         </div>
         <div class="batch-row" style="margin-top:6px;">
           <div class="option-group">
-            <label for="input-link-source-col" title="从源文件取哪一列的值作为关联校验依据（列名或字母，如住院号或D）">🔗 源关联列</label>
+            <label for="input-link-source-col" title="从源文件取哪一列的值作为关联校验依据（列名或字母，如住院号或D）">源关联列</label>
             <input type="text" id="input-link-source-col" placeholder="源文件关联列: 住院号或D" style="width:160px;" />
           </div>
           <div class="option-group">
-            <label for="input-link-target-col" title="命中行用哪一列和源关联值比对（列名或字母）">🔗 范围关联列</label>
+            <label for="input-link-target-col" title="命中行用哪一列和源关联值比对（列名或字母）">范围关联列</label>
             <input type="text" id="input-link-target-col" placeholder="范围文件关联列: 病人ID或E" style="width:160px;" />
           </div>
           <div class="option-group">
@@ -142,16 +142,16 @@
 
       <!-- 块2: 目录区 -->
       <div class="batch-section">
-        <div class="batch-header">📂 excel</div>
+        <div class="batch-header">Excel 文件目录</div>
         <div class="dir-list" id="excel-dir-list" style="margin-bottom:8px;">
           <div class="dir-input">
             <input type="text" id="input-excel-root" placeholder="选择或输入 Excel 文件所在目录..." />
-            <button id="btn-excel-browse" class="btn btn-small">📁 浏览</button>
+            <button id="btn-excel-browse" class="btn btn-small"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg> 浏览</button>
           </div>
         </div>
         <div class="excel-options-row">
-          <button id="btn-add-excel-dir" class="btn btn-small">➕ 添加目录</button>
-          <button id="btn-clear-index" class="btn btn-small" title="清空 AppData 中所有搜索索引，释放磁盘空间">🗑 清空索引</button>
+          <button id="btn-add-excel-dir" class="btn btn-small"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><path d="M12 5v14M5 12h14"/></svg> 添加目录</button>
+          <button id="btn-clear-index" class="btn btn-small" title="清空 AppData 中所有搜索索引，释放磁盘空间"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="16" height="16" style="display:inline-block;vertical-align:-3px"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg> 清空索引</button>
           <label class="checkbox-label"><input type="checkbox" id="chk-associative" />启用关联匹配</label>
           <label class="checkbox-label"><input type="checkbox" id="chk-excel-case" />区分大小写</label>
           <div class="assoc-col-input">
@@ -165,9 +165,9 @@
         <!-- 聚合统计输入 -->
         <div class="excel-options-row" style="margin-top:8px;">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <label for="input-sum-fields" style="font-size:21px;font-weight:500;white-space:nowrap;">➕ 求和字段</label>
+            <label for="input-sum-fields" style="font-size:21px;font-weight:500;white-space:nowrap;">求和字段</label>
             <input type="text" id="input-sum-fields" placeholder="求和: 红会金额,押金" style="width:200px;padding:5px 10px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;outline:none;" />
-            <label for="input-distinct-fields" style="font-size:21px;font-weight:500;white-space:nowrap;">🔢 去重统计</label>
+            <label for="input-distinct-fields" style="font-size:21px;font-weight:500;white-space:nowrap;">去重统计</label>
             <input type="text" id="input-distinct-fields" placeholder="去重: 姓名,身份证号" style="width:200px;padding:5px 10px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;outline:none;" />
             <label for="input-total-fields" style="font-size:21px;font-weight:500;white-space:nowrap;">Σ 合计字段</label>
             <input type="text" id="input-total-fields" placeholder="合计(求和字段子集): 红会金额,押金" style="width:240px;padding:5px 10px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;outline:none;" />
@@ -178,11 +178,11 @@
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <label for="input-search-depth" style="font-size:21px;font-weight:500;white-space:nowrap;">⏬ 搜索深度</label>
             <input type="number" id="input-search-depth" value="1" min="0" max="20" style="width:60px;padding:5px 8px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;outline:none;" title="1=只搜根目录，2=进一层子文件夹，0=不限深度" />
-            <label for="input-search-sheets" style="font-size:21px;font-weight:500;white-space:nowrap;">📋 搜索指定表</label>
+            <label for="input-search-sheets" style="font-size:21px;font-weight:500;white-space:nowrap;">搜索指定表</label>
             <input type="text" id="input-search-sheets" placeholder="工作表名: 7月份,8月 (留空=全部)" style="width:180px;padding:5px 10px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;outline:none;" />
-            <label for="input-search-cols" style="font-size:21px;font-weight:500;white-space:nowrap;">🎯 搜索指定列</label>
+            <label for="input-search-cols" style="font-size:21px;font-weight:500;white-space:nowrap;">搜索指定列</label>
             <input type="text" id="input-search-cols" placeholder="列名或字母: 病人姓名,A (留空=全部)" style="width:280px;padding:5px 10px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;outline:none;" />
-            <label for="sel-summary-mode" style="font-size:21px;font-weight:500;white-space:nowrap;">📋 汇总方式</label>
+            <label for="sel-summary-mode" style="font-size:21px;font-weight:500;white-space:nowrap;">汇总方式</label>
             <select id="sel-summary-mode" style="padding:5px 10px;background:var(--bg-primary);border:1.5px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;outline:none;">
               <option value="merged">汇总模式（合并列+附加列）</option>
               <option value="original" selected>原表模式（各表独立不合并）</option>
@@ -197,51 +197,51 @@
       <div id="ana-progress" style="display:flex;gap:8px;margin-bottom:16px;padding:0 8px;"></div>
       <div id="ana-guide-content" style="min-height:200px;padding:8px;"></div>
       <div id="ana-nav" style="display:flex;justify-content:center;gap:12px;margin-top:16px;padding:8px;">
-        <button id="ana-prev" class="btn btn-small" style="visibility:hidden;">⬅ 上一步</button>
-        <button id="ana-next" class="btn btn-primary">下一步 ➡</button>
+        <button id="ana-prev" class="btn btn-small" style="visibility:hidden;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="16" height="16" style="display:inline-block;vertical-align:-2px"><path d="M19 12H5M11 6l-6 6 6 6"/></svg> 上一步</button>
+        <button id="ana-next" class="btn btn-primary">下一步 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="16" height="16" style="display:inline-block;vertical-align:-2px"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
         <button id="ana-skip" class="btn btn-small" style="visibility:hidden;">跳过</button>
-        <button id="ana-reset" class="btn btn-small" style="visibility:hidden;">🔄 重新开始</button>
+        <button id="ana-reset" class="btn btn-small" style="visibility:hidden;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M21 3v5h-5"/></svg> 重新开始</button>
       </div>
     </section>
 
     <!-- ============== 建议模式（医院财务：指标提升建议） ============== -->
     <section id="recommend-panel" class="search-panel" style="display:none;">
       <div class="batch-section">
-        <div class="batch-header">💡 建议模式 — 告诉我你想提升的指标（如 营业额 / 门诊收入 / 检查人次），软件会像财务分析师一样综合分析数据，找出关键关系并给出提升建议</div>
+        <div class="batch-header">建议模式 — 告诉我你想提升的指标（如 营业额 / 门诊收入 / 检查人次），软件会像财务分析师一样综合分析数据，找出关键关系并给出提升建议</div>
         <div class="batch-row">
           <div class="option-group">
-            <label for="rec-dir">📂 数据目录 / 文件</label>
+            <label for="rec-dir">数据目录 / 文件</label>
             <div class="dir-input">
               <input type="text" id="rec-dir" placeholder="选择或输入 Excel 目录/文件..." style="width:260px;" />
-              <button class="btn btn-small ana-browse-dir">📁 浏览</button>
+              <button class="btn btn-small ana-browse-dir"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg> 浏览</button>
             </div>
           </div>
           <div class="option-group">
-            <label for="rec-depth" title="0=不限深度">⏬ 深度</label>
+            <label for="rec-depth" title="0=不限深度">深度</label>
             <input type="number" id="rec-depth" value="0" min="0" max="20" style="width:64px;" />
           </div>
           <div class="option-group">
-            <label for="rec-target">🎯 想提升的指标</label>
+            <label for="rec-target">想提升的指标</label>
             <input type="text" id="rec-target" placeholder="如: 营业额 / 门诊收入 / 检查人次" style="width:200px;" />
           </div>
           <div class="option-group" style="align-self:flex-end;">
-            <button id="btn-rec-run" class="btn btn-primary">💡 生成建议</button>
+            <button id="btn-rec-run" class="btn btn-primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 1 3.5 10.9c-.8.6-1.5 1.3-1.5 2.1h-4c0-.8-.7-1.5-1.5-2.1A6 6 0 0 1 12 3z"/></svg> 生成建议</button>
           </div>
         </div>
         <!-- V3 7.2：AI 解读——把上面精确算出的分析结果交给本地小模型，翻译成"下一步怎么办" -->
         <div class="batch-row" style="align-items:center;gap:10px;flex-wrap:wrap;margin-top:6px;">
-          <span style="font-size:19px;font-weight:600;color:var(--text-secondary);">🤖 AI 解读（离线小模型，可选）：</span>
+          <span style="font-size:19px;font-weight:600;color:var(--text-secondary);">AI 解读（离线小模型，可选）：</span>
           <input type="text" id="rec-ai-question" placeholder="可选：补充你的关注点，如：预算有限先抓哪一类？留空则让模型全面分析" style="flex:1;min-width:220px;padding:8px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;" />
-          <button id="btn-rec-ai" class="btn btn-primary">🤖 AI 解读</button>
+          <button id="btn-rec-ai" class="btn btn-primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg> AI 解读</button>
         </div>
-        <div style="margin-top:4px;font-size:19px;color:var(--text-muted);">需先在上方「💡 生成建议」得到结果；首次使用需下载本地模型（约 1.1GB），解读完全离线、不上传数据</div>
+        <div style="margin-top:4px;font-size:19px;color:var(--text-muted);">需先在上方「生成建议」得到结果；首次使用需下载本地模型（约 1.1GB），解读完全离线、不上传数据</div>
         <div id="rec-ai-result" class="ana-result" style="margin-top:8px;white-space:pre-wrap;line-height:1.7;"></div>
         <!-- V3 7.3：反馈语料——用户对 AI 解读点👍/👎，问题+答案沉淀到本地语料库供 V4 微调 -->
         <div id="rec-ai-feedback" style="display:none;margin-top:8px;gap:10px;align-items:center;flex-wrap:wrap;">
           <span style="font-size:19px;color:var(--text-secondary);">这条解读有用吗？（帮你训练本地小模型）</span>
-          <button id="btn-rec-ai-like" class="btn btn-small">👍 有用</button>
-          <button id="btn-rec-ai-dislike" class="btn btn-small">👎 没用</button>
-          <span id="rec-ai-feedback-msg" style="font-size:19px;color:#10b981;"></span>
+          <button id="btn-rec-ai-like" class="btn btn-small">有用</button>
+          <button id="btn-rec-ai-dislike" class="btn btn-small">没用</button>
+          <span id="rec-ai-feedback-msg" style="font-size:19px;color:var(--success);"></span>
         </div>
         <div id="rec-result" class="ana-result"></div>
       </div>
@@ -250,11 +250,11 @@
     <!-- ============== 结果中心（各模式结果自动汇总，可合并导出多表 Excel） ============== -->
     <section id="center-panel" class="search-panel" style="display:none;">
       <div class="batch-section">
-        <div class="batch-header">📚 结果中心 — 查询 / 分析 / 建议 / 智能 / 文本 模式的结果自动汇总到这里；勾选多个可合并导出到同一个 Excel（每个结果一个工作表）</div>
+        <div class="batch-header">结果中心 — 查询 / 分析 / 建议 / 智能 / 文本 模式的结果自动汇总到这里；勾选多个可合并导出到同一个 Excel（每个结果一个工作表）</div>
         <div class="center-toolbar">
-          <button id="center-select-all" class="btn btn-small">☑ 全选 / 取消</button>
-          <button id="center-clear" class="btn btn-small">🗑 清空列表</button>
-          <button id="center-export" class="btn btn-primary">📥 导出选中到 Excel（多表）</button>
+          <button id="center-select-all" class="btn btn-small">全选 / 取消</button>
+          <button id="center-clear" class="btn btn-small"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg> 清空列表</button>
+          <button id="center-export" class="btn btn-primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><path d="M12 3v12m-5-5 5 5 5-5"/><path d="M4 21h16"/></svg> 导出选中到 Excel（多表）</button>
         </div>
         <div id="center-list" class="ana-result"></div>
       </div>
@@ -263,12 +263,12 @@
     <!-- ============== 知识库（让软件学习本地 Excel 结构，用大白话找到数据） ============== -->
     <section id="kb-panel" class="search-panel" style="display:none;">
       <div class="batch-section">
-        <div class="batch-header">🧠 知识库 — 让软件学习本地 Excel 的结构（文件 → 表 → 列），之后用大白话就能找到你要的数据；学习数据完全留在本机，不上传任何服务器</div>
+        <div class="batch-header">知识库 — 让软件学习本地 Excel 的结构（文件 → 表 → 列），之后用大白话就能找到你要的数据；学习数据完全留在本机，不上传任何服务器</div>
 
         <!-- ① 学习区：选择目录/文件，开始学习 -->
         <div class="batch-row" style="align-items:center;gap:10px;flex-wrap:wrap;">
           <span style="font-size:20px;font-weight:600;color:var(--text-secondary);">① 选择要学习的目录 / 文件：</span>
-          <button id="kb-add-dir" class="btn btn-small">➕ 添加目录</button>
+          <button id="kb-add-dir" class="btn btn-small"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><path d="M12 5v14M5 12h14"/></svg> 添加目录</button>
           <span style="flex:1;"></span>
           <label for="kb-depth" style="font-size:19px;color:var(--text-secondary);">深度：</label>
           <select id="kb-depth" style="padding:6px 10px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;">
@@ -277,7 +277,7 @@
             <option value="2">一层子目录</option>
             <option value="3">两层子目录</option>
           </select>
-          <button id="kb-learn-btn" class="btn btn-primary">🧠 开始学习</button>
+          <button id="kb-learn-btn" class="btn btn-primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 19a2 2 0 0 1 2-2h13"/></svg> 开始学习</button>
         </div>
         <div class="dir-list" id="kb-dir-list" style="margin-bottom:8px;"></div>
 
@@ -285,7 +285,7 @@
         <div id="kb-progress" style="display:none;margin-top:8px;">
           <div style="font-size:19px;color:var(--text-secondary);" id="kb-progress-text"></div>
           <div style="height:8px;background:var(--border);border-radius:4px;margin-top:6px;overflow:hidden;">
-            <div id="kb-progress-bar" style="height:100%;width:0%;background:var(--accent,#3b82f6);transition:width .2s;"></div>
+            <div id="kb-progress-bar" style="height:100%;width:0%;background:var(--accent);transition:width .2s;"></div>
           </div>
         </div>
 
@@ -301,19 +301,19 @@
             <option value="m3">BGE-M3（实验：稠密+稀疏三路召回/约2GB）</option>
           </select>
           <input type="text" id="kb-mirror" placeholder="模型下载镜像（可选，如下载失败可填 https://hf-mirror.com）" style="flex:1;min-width:220px;padding:8px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;" />
-          <button id="kb-vector-btn" class="btn btn-primary">🧠 生成向量索引</button>
+          <button id="kb-vector-btn" class="btn btn-primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><path d="M12 4a3 3 0 0 0-3 3v10a3 3 0 0 0 6 0V7a3 3 0 0 0-3-3z"/><path d="M9 7H6a2 2 0 0 0 0 4h3M15 7h3a2 2 0 0 1 0 4h-3"/></svg> 生成向量索引</button>
         </div>
         <div id="kb-vector-progress" style="display:none;margin-top:8px;">
           <div style="font-size:19px;color:var(--text-secondary);" id="kb-vector-progress-text"></div>
           <div style="height:8px;background:var(--border);border-radius:4px;margin-top:6px;overflow:hidden;">
-            <div id="kb-vector-progress-bar" style="height:100%;width:0%;background:#a855f7;transition:width .2s;"></div>
+            <div id="kb-vector-progress-bar" style="height:100%;width:0%;background:var(--accent);transition:width .2s;"></div>
           </div>
         </div>
         <div id="kb-vector-status"></div>
 
         <!-- ③.5 交叉重排：向量粗排后再用交叉编码器精排，纠正"长得像但意思不对"的误召回 -->
         <div class="batch-row" style="align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px;">
-          <span style="font-size:20px;font-weight:600;color:var(--text-secondary);">🔁 交叉重排（更准）：</span>
+          <span style="font-size:20px;font-weight:600;color:var(--text-secondary);">交叉重排（更准）：</span>
           <select id="kb-rerank-model" style="padding:6px 10px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;">
             <option value="base-int8">bge-reranker-base·量化版（推荐：更快更省/约279MB）</option>
             <option value="base-fp16">bge-reranker-base·半精度（更准/约531MB）</option>
@@ -321,12 +321,12 @@
             <option value="v2m3-int8">bge-reranker-v2-m3·量化版（更强多语/约570MB）</option>
             <option value="v2m3">bge-reranker-v2-m3（FP32 更强/约2.3GB）</option>
           </select>
-          <button id="kb-rerank-btn" class="btn btn-primary">🔁 加载重排模型</button>
+          <button id="kb-rerank-btn" class="btn btn-primary">加载重排模型</button>
         </div>
         <div id="kb-rerank-progress" style="display:none;margin-top:8px;">
           <div style="font-size:19px;color:var(--text-secondary);" id="kb-rerank-progress-text"></div>
           <div style="height:8px;background:var(--border);border-radius:4px;margin-top:6px;overflow:hidden;">
-            <div id="kb-rerank-progress-bar" style="height:100%;width:0%;background:#22c55e;transition:width .2s;"></div>
+            <div id="kb-rerank-progress-bar" style="height:100%;width:0%;background:var(--accent);transition:width .2s;"></div>
           </div>
         </div>
         <div id="kb-rerank-status"></div>
@@ -336,14 +336,14 @@
           <div class="search-input-group" style="flex:1;">
             <div class="search-input-row">
               <label style="display:flex;align-items:center;gap:6px;font-size:19px;color:var(--text-secondary);white-space:nowrap;cursor:pointer;" title="语义搜索：理解"意思"而不是只认字（需要先生成向量索引）">
-                <input type="checkbox" id="kb-semantic" checked style="width:18px;height:18px;cursor:pointer;" /> 🧠 语义搜索
+                <input type="checkbox" id="kb-semantic" checked style="width:18px;height:18px;cursor:pointer;" /> 语义搜索
               </label>
               <label style="display:flex;align-items:center;gap:6px;font-size:19px;color:var(--text-secondary);white-space:nowrap;cursor:pointer;" title="交叉重排：用重排模型对搜索结果精排，更准但需先在上方加载重排模型（约1.1GB）">
-                <input type="checkbox" id="kb-rerank" style="width:18px;height:18px;cursor:pointer;" /> 🔁 精排
+                <input type="checkbox" id="kb-rerank" style="width:18px;height:18px;cursor:pointer;" /> 精排
               </label>
               <input type="text" id="kb-query" placeholder="用大白话描述你要找的数据，例如：门诊收入 / 病人分类 / 医保报销 / 金额" style="flex:1;padding:8px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:21px;font-family:var(--font-sans);outline:none;" />
-              <button id="kb-query-btn" class="btn btn-primary">🔍 搜索知识库</button>
-              <button id="kb-clear-btn" class="btn btn-small" title="清空全部学习记录（不影响你的 Excel 文件）">🗑 清空</button>
+              <button id="kb-query-btn" class="btn btn-primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg> 搜索知识库</button>
+              <button id="kb-clear-btn" class="btn btn-small" title="清空全部学习记录（不影响你的 Excel 文件）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg> 清空</button>
             </div>
           </div>
         </div>
@@ -353,9 +353,9 @@
         <!-- ④ 本地智能解读：知识库召回 + 本地小模型（Qwen2.5-1.5B）离线生成财务解读 -->
         <div class="batch-row" style="align-items:center;gap:10px;flex-wrap:wrap;margin-top:14px;border-top:1px solid var(--border);padding-top:12px;">
           <span style="font-size:20px;font-weight:600;color:var(--text-secondary);">④ 本地智能解读（离线小模型 Qwen2.5-1.5B）：</span>
-          <button id="llm-download-btn" class="btn btn-primary">⬇ 下载模型（引擎约 40MB + 模型约 1.1GB）</button>
-          <button id="llm-status-btn" class="btn btn-small">🔄 检测状态</button>
-          <button id="llm-import-btn" class="btn btn-small" title="把 LLaMA-Factory 微调好的 GGUF 模型导入软件并立即使用（V4 闭环）">📥 导入微调模型</button>
+          <button id="llm-download-btn" class="btn btn-primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><path d="M12 3v12m-5-5 5 5 5-5"/><path d="M4 21h16"/></svg> 下载模型（引擎约 40MB + 模型约 1.1GB）</button>
+          <button id="llm-status-btn" class="btn btn-small"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M21 3v5h-5"/></svg> 检测状态</button>
+          <button id="llm-import-btn" class="btn btn-small" title="把 LLaMA-Factory 微调好的 GGUF 模型导入软件并立即使用（V4 闭环）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><path d="M12 3v12m-5-5 5 5 5-5"/><path d="M4 21h16"/></svg> 导入微调模型</button>
           <button id="llm-reset-btn" class="btn btn-small" style="display:none;" title="切回下载的默认 Qwen2.5-1.5B 模型">↩ 恢复默认模型</button>
           <input type="text" id="llm-mirror" placeholder="模型下载镜像（可选：hf-mirror.com 或 modelscope.cn，国内更快）" style="flex:1;min-width:220px;padding:8px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:19px;" />
         </div>
@@ -363,15 +363,15 @@
         <div id="llm-progress" style="display:none;margin-top:8px;">
           <div style="font-size:19px;color:var(--text-secondary);" id="llm-progress-text"></div>
           <div style="height:8px;background:var(--border);border-radius:4px;margin-top:6px;overflow:hidden;">
-            <div id="llm-progress-bar" style="height:100%;width:0%;background:#ec4899;transition:width .2s;"></div>
+            <div id="llm-progress-bar" style="height:100%;width:0%;background:var(--accent);transition:width .2s;"></div>
           </div>
         </div>
         <div class="search-row" style="margin-top:10px;margin-bottom:0;">
           <div class="search-input-group" style="flex:1;">
             <div class="search-input-row">
               <input type="text" id="llm-question" placeholder="输入你想分析的问题，例如：这个月营业额为什么下降了？门诊和住院哪个是主要收入来源？" style="flex:1;padding:8px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:21px;font-family:var(--font-sans);outline:none;" />
-              <button id="llm-interpret-btn" class="btn btn-primary">🤖 智能解读</button>
-              <button id="llm-new-btn" class="btn btn-small" title="清空当前对话，开始一轮新问答（多轮追问功能）">🔄 新对话</button>
+              <button id="llm-interpret-btn" class="btn btn-primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg> 智能解读</button>
+              <button id="llm-new-btn" class="btn btn-small" title="清空当前对话，开始一轮新问答（多轮追问功能）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M21 3v5h-5"/></svg> 新对话</button>
             </div>
           </div>
         </div>
@@ -380,17 +380,17 @@
         <!-- V3 7.3：反馈语料——与建议模式 AI 解读共用同一套👍/👎收集逻辑 -->
         <div id="llm-feedback" style="display:none;margin-top:8px;gap:10px;align-items:center;flex-wrap:wrap;">
           <span style="font-size:19px;color:var(--text-secondary);">这条解读有用吗？（帮你训练本地小模型）</span>
-          <button id="btn-llm-like" class="btn btn-small">👍 有用</button>
-          <button id="btn-llm-dislike" class="btn btn-small">👎 没用</button>
-          <span id="llm-feedback-msg" style="font-size:19px;color:#10b981;"></span>
+          <button id="btn-llm-like" class="btn btn-small">有用</button>
+          <button id="btn-llm-dislike" class="btn btn-small">没用</button>
+          <span id="llm-feedback-msg" style="font-size:19px;color:var(--success);"></span>
         </div>
         <!-- V3 7.4：语料反哺——把👍/👎沉淀的反馈导出成微调语料（alpaca / DPO），供 V4 训练本地小模型 -->
         <div class="batch-row" style="align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;border-top:1px solid var(--border);padding-top:10px;">
           <span style="font-size:20px;font-weight:600;color:var(--text-secondary);">语料反哺（V4 微调准备）：</span>
           <span id="feedback-stats" style="font-size:19px;color:var(--text-muted);">正在统计...</span>
-          <button id="feedback-export-alpaca-btn" class="btn btn-small">💾 导出微调语料（alpaca）</button>
-          <button id="feedback-export-dpo-btn" class="btn btn-small">🧬 导出 DPO 偏好对</button>
-          <button id="feedback-export-sharegpt-btn" class="btn btn-small" title="把带上下文的满意反馈导出为多轮对话，供 LLaMA-Factory sharegpt 微调">💬 导出多轮对话（sharegpt）</button>
+          <button id="feedback-export-alpaca-btn" class="btn btn-small">导出微调语料（alpaca）</button>
+          <button id="feedback-export-dpo-btn" class="btn btn-small">导出 DPO 偏好对</button>
+          <button id="feedback-export-sharegpt-btn" class="btn btn-small" title="把带上下文的满意反馈导出为多轮对话，供 LLaMA-Factory sharegpt 微调">导出多轮对话（sharegpt）</button>
         </div>
         <div id="feedback-export-msg" style="font-size:19px;color:var(--text-secondary);margin-top:6px;white-space:pre-wrap;line-height:1.6;"></div>
       </div>
@@ -399,23 +399,23 @@
     <section id="template-panel" class="search-panel" style="display:none;">
       <!-- 视图1：功能模板列表 -->
       <div id="tpl-feature-list" class="batch-section">
-        <div class="batch-header">📋 智慧入口 — 每个功能一个引导窗口：点卡片进入，按步骤填好「数据 / 字段」就能后台自动执行（不打断当前页面，结果自动进结果中心）</div>
+        <div class="batch-header">智慧入口 — 每个功能一个引导窗口：点卡片进入，按步骤填好「数据 / 字段」就能后台自动执行（不打断当前页面，结果自动进结果中心）</div>
         <div id="tpl-feature-grid" class="tpl-feature-grid"></div>
       </div>
       <!-- 视图2：功能模板编辑 -->
       <div id="tpl-editor" class="batch-section" style="display:none;">
         <div class="batch-row" style="margin-bottom:10px;">
-          <button id="tpl-back" class="btn btn-small">⬅ 返回功能列表</button>
+          <button id="tpl-back" class="btn btn-small"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="16" height="16" style="display:inline-block;vertical-align:-2px"><path d="M19 12H5M11 6l-6 6 6 6"/></svg> 返回功能列表</button>
           <span id="tpl-title" style="font-size:21px;font-weight:600;color:var(--text-primary);"></span>
         </div>
         <div>
-          <label style="font-size:19px;font-weight:600;color:var(--text-secondary);">✏️ 模板文字框（整段文字都可直接删改，字段名如「数据：」也一样）</label>
+          <label style="font-size:19px;font-weight:600;color:var(--text-secondary);">模板文字框（整段文字都可直接删改，字段名如「数据：」也一样）</label>
           <textarea id="tpl-input" rows="8" placeholder="目标：&#10;数据：&#10;比较：" style="width:100%;box-sizing:border-box;padding:8px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:21px;font-family:var(--font-sans);outline:none;resize:vertical;"></textarea>
         </div>
         <div class="center-toolbar" style="margin-top:10px;">
-          <button id="tpl-example" class="btn btn-small">📋 填入示例</button>
-          <button id="tpl-run" class="btn btn-primary">🚀 后台生成并执行</button>
-          <button id="tpl-editor-to-wizard" class="btn btn-small">🧭 改用引导填写</button>
+          <button id="tpl-example" class="btn btn-small"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><path d="M9 5h6M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2M9 5H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-3"/></svg> 填入示例</button>
+          <button id="tpl-run" class="btn btn-primary"><svg viewBox="0 0 24 24" fill="currentColor" width="13" height="13" style="display:inline-block;vertical-align:-2px"><path d="M7 5v14l12-7z"/></svg> 后台生成并执行</button>
+          <button id="tpl-editor-to-wizard" class="btn btn-small">改用引导填写</button>
           <span style="font-size:19px;color:var(--text-muted);align-self:center;">点下方字段卡片可定位到对应文字进行补充</span>
         </div>
         <div id="tpl-cards" class="ana-result"></div>
@@ -423,17 +423,17 @@
       <!-- 视图3：功能逐步引导（智慧入口主流程，默认视图） -->
       <div id="tpl-wizard" class="batch-section" style="display:none;">
         <div class="batch-row" style="margin-bottom:10px;gap:12px;align-items:center;">
-          <button id="tpl-wizard-back" class="btn btn-small">⬅ 返回功能列表</button>
+          <button id="tpl-wizard-back" class="btn btn-small"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="16" height="16" style="display:inline-block;vertical-align:-2px"><path d="M19 12H5M11 6l-6 6 6 6"/></svg> 返回功能列表</button>
           <span id="tpl-wizard-title" style="font-size:21px;font-weight:600;color:var(--text-primary);"></span>
           <span style="flex:1;"></span>
-          <button id="tpl-wizard-to-editor" class="btn btn-small">✍️ 直接编辑模板文字</button>
+          <button id="tpl-wizard-to-editor" class="btn btn-small">直接编辑模板文字</button>
         </div>
         <div id="tpl-wizard-progress" style="display:flex;gap:8px;margin-bottom:16px;padding:0 8px;"></div>
         <div id="tpl-wizard-content" style="min-height:220px;padding:8px;"></div>
         <div id="tpl-wizard-nav" style="display:flex;justify-content:center;gap:12px;margin-top:16px;padding:8px;">
-          <button id="tpl-wizard-prev" class="btn btn-small" style="visibility:hidden;">⬅ 上一步</button>
-          <button id="tpl-wizard-next" class="btn btn-primary">下一步 ➡</button>
-          <button id="tpl-wizard-reset" class="btn btn-small" style="visibility:hidden;">🔄 重新填写</button>
+          <button id="tpl-wizard-prev" class="btn btn-small" style="visibility:hidden;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="16" height="16" style="display:inline-block;vertical-align:-2px"><path d="M19 12H5M11 6l-6 6 6 6"/></svg> 上一步</button>
+          <button id="tpl-wizard-next" class="btn btn-primary">下一步</button>
+          <button id="tpl-wizard-reset" class="btn btn-small" style="visibility:hidden;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M21 3v5h-5"/></svg> 重新填写</button>
         </div>
       </div>
     </section>
@@ -441,12 +441,12 @@
     <!-- ============== 智能模式（用大白话提问） ============== -->
     <section id="assistant-panel" class="search-panel" style="display:none;">
       <div class="batch-section">
-        <div class="batch-header">🤖 智能模式 — 告诉我你想做的事</div>
+        <div class="batch-header">智能模式 — 告诉我你想做的事</div>
         <div class="search-row" style="margin-bottom:0;">
           <div class="search-input-group" style="flex:1;">
             <div class="search-input-row">
               <textarea id="assistant-question" rows="3" placeholder="例如：&#10;· 统计张三医生的病人分为几类，每类多少&#10;· 看看哪些人在名单里出现过&#10;· 营业额下降，和哪些字段最相关" style="flex:1;padding:7px 12px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:21px;font-family:var(--font-sans);outline:none;resize:vertical;"></textarea>
-              <button id="btn-assistant-ask" class="btn btn-primary">🤖 生成建议</button>
+              <button id="btn-assistant-ask" class="btn btn-primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg> 生成建议</button>
             </div>
           </div>
         </div>
@@ -455,7 +455,7 @@
         </div>
         <div id="assistant-result" class="ana-result" style="display:none;"></div>
         <div id="assistant-examples" class="ana-result" style="margin-top:8px;">
-          <div class="ana-note" style="font-weight:600;">💡 不知道怎么说？点下面示例自动填入：</div>
+          <div class="ana-note" style="font-weight:600;">不知道怎么说？点下面示例自动填入：</div>
           <div id="assistant-example-list"></div>
         </div>
       </div>
@@ -467,7 +467,7 @@
           <label for="input-keyword">关键字</label>
           <input type="text" id="input-keyword" placeholder="输入搜索关键字..." />
         </div>
-        <button id="btn-search" class="btn btn-primary">🔎 搜索</button>
+        <button id="btn-search" class="btn btn-primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg> 搜索</button>
       </div>
 
       <div class="options-row">
@@ -475,7 +475,7 @@
           <label for="input-root">搜索目录</label>
           <div class="dir-input">
             <input type="text" id="input-root" placeholder="选择或输入目录路径..." />
-            <button id="btn-browse" class="btn btn-small">📁 浏览</button>
+            <button id="btn-browse" class="btn btn-small"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="15" height="15" style="display:inline-block;vertical-align:-2px"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg> 浏览</button>
           </div>
         </div>
 
@@ -540,11 +540,11 @@
 
   <!-- 版本号查询参数：WebView2 会缓存 tauri:// 协议的 JS 模块，改前端代码后必须同步递增，
        否则 CDP 验证/真机运行会一直加载旧版 main.js（2026-08-07 踩坑：改代码后页面行为不变） -->
-  <script type="module" src="main.js?v=20260807-82"></script>
+  <script type="module" src="main.js?v=20260807-83"></script>
   <script>
     window.addEventListener('error', function(e) {
       var bar = document.getElementById('status-text');
-      if (bar) bar.textContent = '❌ JS加载错误: ' + (e.message || '未知');
+      if (bar) bar.textContent = '✕ JS加载错误: ' + (e.message || '未知');
     });
   </script>
 </body>

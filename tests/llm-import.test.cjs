@@ -36,10 +36,10 @@ const stDefault = {
   model_is_custom: false, server_running: true,
 };
 const p1 = llmStatusParts(stDefault).join(' · ');
-check('默认模型含引擎已下载', p1.includes('✅ 引擎已下载'), true);
+check('默认模型含引擎已下载', p1.includes('✓ 引擎已下载'), true);
 check('默认模型含模型已下载+文件名', p1.includes('qwen2.5-1.5b-instruct-q4_k_m.gguf'), true);
-check('默认模型不含微调模型标记', p1.includes('🧪 当前为导入的微调模型'), false);
-check('默认模型含服务运行中', p1.includes('🟢 本地服务运行中'), true);
+check('默认模型不含微调模型标记', p1.includes('当前为导入的微调模型'), false);
+check('默认模型含服务运行中', p1.includes('● 本地服务运行中'), true);
 
 // 2. 导入的微调模型：显示文件名 + 微调模型标记
 const stCustom = {
@@ -49,8 +49,8 @@ const stCustom = {
 };
 const p2 = llmStatusParts(stCustom).join(' · ');
 check('微调模型含导入文件名', p2.includes('finetuned-20260807-120000.gguf'), true);
-check('微调模型显示微调标记', p2.includes('🧪 当前为导入的微调模型'), true);
-check('微调模型含服务未启动提示', p2.includes('⚪ 本地服务未启动'), true);
+check('微调模型显示微调标记', p2.includes('当前为导入的微调模型'), true);
+check('微调模型含服务未启动提示', p2.includes('○ 本地服务未启动'), true);
 
 // 3. 下载中（默认模型半截）：显示下载百分比
 const stPartial = {
@@ -67,8 +67,8 @@ const stNone = {
   model_file: null, model_size: 0, model_is_custom: false, server_running: false,
 };
 const p4 = llmStatusParts(stNone).join(' · ');
-check('未下载显示引擎未下载', p4.includes('⬇ 引擎未下载'), true);
-check('未下载显示模型未下载', p4.includes('⬇ 模型未下载'), true);
+check('未下载显示引擎未下载', p4.includes('↓ 引擎未下载'), true);
+check('未下载显示模型未下载', p4.includes('↓ 模型未下载'), true);
 
 console.log('');
 console.log('通过 ' + passed + ' 项，失败 ' + failed + ' 项');

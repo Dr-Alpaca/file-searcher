@@ -1,6 +1,6 @@
 # File Searcher — 项目结构与功能文档
 
-> 最后更新：2026-08-07（v2.14.4 本地知识库 V3 全链路打通：本地小模型智能解读 / 建议模式 AI 解读 / 反馈语料与反哺 / 软件内导入微调模型 / 多轮追问）
+> 最后更新：2026-08-07（v2.15.0 前端 UI 极简主义改造：去 AI 味——去掉紫蓝渐变 / 彩色 emoji / Inter 字体，换为暖白中性色板 + 墨绿强调 + 线形 SVG 图标）
 
 ## 项目概览
 
@@ -16,14 +16,14 @@
 
 | 语言 | 文件 | 行数 |
 |---|---|---|
-| Rust | excel_search.rs | 2347 |
-| Rust | lib.rs | 1471 |
-| Rust | sqlite_index.rs | 1417 |
-| Rust | lightweight_xlsx.rs | 375 |
+| Rust | excel_search.rs | 2388 |
+| Rust | lib.rs | 2426 |
+| Rust | sqlite_index.rs | 1545 |
+| Rust | lightweight_xlsx.rs | 407 |
 | Rust | main.rs | 22 |
-| JavaScript | main.js | 1577 |
-| CSS | styles.css | 1102 |
-| HTML | index.html | 240 |
+| JavaScript | main.js | 5824 |
+| CSS | styles.css | 1773 |
+| HTML | index.html | 552 |
 | **合计** | | **8646** |
 
 （Rust 占 5632 行，前端 2919 行。v2.0→v2.1 净增约 254 行。）
@@ -1451,6 +1451,49 @@ unRecommendAi() 把最近一次建议结果（lastRecommendData）发给模型�
 8. **tauri://localhost 的 JS 模块会被 WebView2 缓存**：即使重编译嵌入新 HTML，若 script 标签 URL 不变（main.js），同一用户数据目录下可能继续用旧模块。稳妥做法：index.html 的 script 标签带版本号查询参数（main.js?v=YYYYMMDD-xx），每次前端改动同步递增——已在 index.html 注释里写明该约定。
 9. **智慧入口 CDP 驱动不能用全局变量（main.js 是 type="module"）**：脚本以 `<script type="module">` 加载，顶层 const/function 是模块作用域，CDP `Runtime.evaluate` 里 `typeof switchMode` 全是 undefined（页面 DOM 正常、window.__TAURI__ 正常，容易误判"JS 没加载"）。验证只能**纯 DOM 事件驱动**（点侧边栏/卡片 → 填 input 后 dispatch `input` 事件 → 点下一步 → 读 `#tab-list` 新标签 → 点标签读 `#guide-content` 文本）。
 10. **v2.3 重合检查靠"用户工作习惯"暴露缺口**：用户平时搜索都限制 D 列（姓名列），智慧入口改造时把 v2.3 引导里的「指定列 / 指定表」步骤删了，导致区域关键字全列搜索（慢且会被其它列干扰，如"陈银"误命中"陈银法"）。修复时对照 v2.3 引导补回 `scope` 步骤（指定列/指定表）+ `link` 关联校验步骤（源文件列用**列字母**更稳——`read_keywords_with_link` 的列名解析只读第 1 行，像 004 这种表头在第 3 行的文件，填列名会报"找不到关联列"）。
+
+## 四·补 V4 UI 极简主义改造记录（2026-08-07，v2.15.0）
+
+> 用户反馈「前端 AI 味太重」，要求学习前端设计 skill 后在**不破坏功能交互**的前提下全方位改造 UI（优雅极简主义）。
+
+### 4.1 学习资料与下载的 skill
+
+用户提供了三个学习链接（CSDN / 知乎 / 空厂），并让下载一些 skill：
+- 已通读 CSDN 文章（核心方法论：① 用 frontend-design skill 注入设计规则 ② 用 coolors 选专业配色并强制遵循 ③ 明确风格方向如 Minimalism；AI 味特征 = 紫蓝渐变、统一 8px 圆角卡片、左右分栏、Inter 字体、Emoji 凑图标）。
+- 知乎（403）与空厂（超时）无法直读，通过 search 确认主题为「让 AI 学会设计的开源 skill」并找到对应项目。
+- 已下载安装（npx skills add，纯指令型，无需外部服务）：
+  - **superdesign**（superdesigndev/superdesign-skill）：设计灵感 + 设计系统提取，但强依赖外部 CLI/登录，本改造未直接使用；
+  - **impeccable**（pbakaus/impeccable）：60 条确定性「AI 味检测规则」+ 23 个设计命令（audit/polish/typeset/layout…），本次审计方法论的来源；
+  - **avoid-ai-design**（funboy322/avoid-ai-design）：审计 + 重写流程，P0/P1/P2 分级（P0=普通人一眼认出 AI 做，P1=设计师能看出，P2=工艺打磨缺失）。
+- 安装位置：项目 `D:\file_searcher\.agents\skills\` + 用户级 `C:\Users\Huawei\.codex\skills\`（两个 skill 已复制到用户级，其它项目也能用）。
+
+### 4.2 改造前审计（AI 味清单）
+
+- P0：splash 紫蓝渐变 + 渐变文字；主按钮 `linear-gradient(135deg,#0284c7,#38bdf8)`；excel 表头渐变；guide 步骤点渐变。
+- P0：全站彩色 emoji 图标（侧边栏/顶栏/按钮/标题/动态状态，main.js 内 400+ 处）。
+- P0/P1：字体栈里带 Inter；主色为企业蓝（默认蓝按钮）；进度条 4 种颜色（蓝/紫/绿/粉）各管一段。
+- P1：guide-summary 亮绿卡片；批量卡片 hover 阴影加深；batch-header 亮蓝标题；tab 激活阴影。
+
+### 4.3 改造内容（只动视觉，交互零改动）
+
+- **调色板重构**：暖白中性灰阶（`#f6f6f4` 主背景 / `#ffffff` 表面 / `#1c1c1a` 近黑文字）+ 单一墨绿强调（浅色 `#2f6b58`、深色 `#83bfa8`）；深色主题同步换为暖黑；侧边栏换暖黑 `#1b1b19` 并加左侧激活指示条（inset 3px accent）。
+- **去渐变**：splash 改纯色 + 文字字距动画；按钮/表头/步骤点全部改实色。
+- **图标**：index.html 结构性 emoji 全部换为**线形内联 SVG**（stroke=currentColor）；main.js 动态图标/状态符号统一换为**文本几何符号**（📊→▤、📈→↗、🎯→◎、✅→✓、❌→✕、🚀→▶、🤖→✳、💡→✦…）；模板文字骨架去掉 emoji（「目标：↗ 相关性分析」）。
+- **字体**：去掉 Inter，改系统中文字体栈；圆角收敛 6/8/12px；阴影全部减到极轻。
+- **主题切换按钮 / 分离窗口按钮**：main.js 用 `textContent` 覆盖 HTML 里的 SVG → 统一改纯文字，避免图标被清掉。
+
+### 4.4 踩坑记录（重要）
+
+1. **改 UI 文本后测试断言没同步（8+1 个测试失败）**：llm-import / llm-multiturn / template 测试里硬编码了旧 emoji 状态文案（`'目标：📈 相关性分析'`、`/🧑 问：/g`、`'✅ 引擎已下载'`），全局替换 emoji 后断言失配。教训：**改用户可见文本时，先 rg 测试目录里的同款文案一并更新**。
+2. **main.js 的 `textContent` 赋值会清掉 index.html 里新加的 SVG**：主题按钮 / 分离窗口标题与合并按钮被 JS 用 `textContent` 重写（L1182 / L734 / L747），把「SVG+文字」覆盖成纯文本。教训：**给静态 HTML 加 SVG 后，必须检查 main.js 里对同一元素的所有 textContent/innerHTML 赋值点**。
+3. **emoji 正则拆分出游离变体选择符 U+FE0F**：`✏️`/☀️ 等含 VS16 的 emoji 在全局替换时被拆出 42 个独立的 U+FE0F 字符残留，最终又扫一遍删除。教训：替换 emoji 后要用正则再扫一次 `\uFE0F`。
+4. **`.tpl-feature-icon` 等几何符号字体渲染**：换成 Unicode 几何符号（⌕/⌘/∑/↗…）后用 CDP 确认以文本渲染（Windows Segoe UI 默认文本形），未出现 emoji 化。
+
+### 4.5 验证结果
+
+- 前端测试 226 → 226 全绿（5 个测试文件 0 失败）。
+- CDP 端到端验证：面板切换、模板卡片（11 个、几何图标）、主题切换、新建标签菜单（▦ 模板模式 / ≡ 结果中心）、presence 引导渲染（无 emoji）、深色主题颜色全部正常。
+- 残留审计：全站**渐变 0、蓝色系 0**；剩余「emoji」仅为文本符号（✓/✕/✦/✳/⚠）。
 
 ## 五、联网学习笔记（2026-08-06，fastembed-rs 进阶 / 本地向量库 / 本地 LLM 生态）
 

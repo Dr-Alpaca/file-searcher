@@ -131,7 +131,7 @@ check('功能列表：id 唯一', new Set(T.TEMPLATE_FEATURES.map(f => f.id)).si
 // ---- 8. 进入功能 → 编辑 → 返回（草稿保留） ----
 T.openTemplateFeature('corr');
 check('进入功能：当前功能为 corr', T.templateCurrentFeature, 'corr');
-check('进入功能：编辑器文本为骨架', document.getElementById('tpl-input').value.includes('目标：📈 相关性分析'), true);
+check('进入功能：编辑器文本为骨架', document.getElementById('tpl-input').value.includes('目标：↗ 相关性分析'), true);
 // 用户修改
 document.getElementById('tpl-input').value = '目标：📈 相关性分析\n数据：D:\\x\n比较：A ↔ B';
 T.backTemplateFeatureList();

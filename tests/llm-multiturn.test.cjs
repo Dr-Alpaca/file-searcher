@@ -52,8 +52,8 @@ const conv = [
   { role: 'assistant', content: '住院也降了。' },
 ];
 const html = llmConvHtml(conv);
-check('渲染 4 条消息', (html.match(/🧑 问：/g) || []).length, 2);
-check('渲染 2 条回答', (html.match(/🤖 答：/g) || []).length, 2);
+check('渲染 4 条消息', (html.match(/问：/g) || []).length, 2);
+check('渲染 2 条回答', (html.match(/✳ 答：/g) || []).length, 2);
 check('顺序：先问后答', html.indexOf('营业额为什么降了？') < html.indexOf('因为门诊人次下降。'), true);
 check('追问在历史之后', html.indexOf('那住院呢？') > html.indexOf('因为门诊人次下降。'), true);
 
