@@ -181,12 +181,21 @@ body {
   z-index: 30;
 }
 #sidebar.collapsed { width: 56px; }
-.sidebar-logo {
-  font-size:38px;
-  margin-bottom: 12px;
-  padding: 4px;
+.sidebar-avatar {
+  width: 44px;
+  height: 44px;
+  margin: 4px 0 14px;
+  border-radius: 50%;
+  background: var(--sidebar-active-bg);
+  border: 1px solid var(--sidebar-border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--sidebar-text);
+  flex-shrink: 0;
   cursor: default;
 }
+.sidebar-avatar svg { width: 26px; height: 26px; }
 .sidebar-nav {
   display: flex;
   flex-direction: column;
@@ -242,14 +251,6 @@ body {
   padding: 0 8px;
   box-sizing: border-box;
 }
-#sidebar-version {
-  font-size:16px;
-  color: var(--sidebar-text);
-  opacity: 0.85;
-  white-space: nowrap;
-  transition: opacity 0.2s ease;
-}
-#sidebar.collapsed #sidebar-version { opacity: 0; }
 .sidebar-toggle {
   width: 36px;
   height: 32px;
@@ -277,65 +278,7 @@ body {
   background: var(--bg-primary);
 }
 
-/* ============ 顶部栏（全局操作） ============ */
-#topbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 16px;
-  background: var(--bg-surface);
-  border-bottom: 1px solid var(--border);
-  flex-shrink: 0;
-  z-index: 25;
-}
-.topbar-brand {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.topbar-logo { font-size:29px; line-height: 1; }
-.topbar-title {
-  font-size:22px;
-  font-weight: 700;
-  color: var(--text-primary);
-  letter-spacing: 0.3px;
-  white-space: nowrap;
-}
-.topbar-version {
-  font-size:18px;
-  color: var(--accent);
-  background: var(--accent-light);
-  border-radius: 999px;
-  padding: 1px 8px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.topbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-.topbar-btn {
-  border: 1px solid var(--border);
-  background: var(--bg-surface);
-  color: var(--text-secondary);
-  border-radius: var(--radius-sm);
-  padding: 5px 12px;
-  font-size:19px;
-  cursor: pointer;
-  font-family: var(--font-sans);
-  transition: all 0.15s ease;
-  white-space: nowrap;
-}
-.topbar-btn:hover {
-  border-color: var(--accent-subtle);
-  color: var(--accent);
-  background: var(--accent-light);
-}
+/* 顶部栏已移除（原全局工具迁入侧边栏「设置」标签页） */
 
 /* ============ 多标签页栏（浏览器风格） ============ */
 #tab-strip {

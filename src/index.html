@@ -21,7 +21,9 @@
 
     <!-- ============== 左侧导航栏 ============== -->
     <aside id="sidebar">
-      <div class="sidebar-logo"><svg viewBox="0 0 24 24" fill="currentColor" width="20" height="20" style="display:inline-block;vertical-align:-3px"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5z"/></svg></div>
+      <div class="sidebar-avatar" title="用户">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20c1.4-3.4 4.2-5 7.5-5s6.1 1.6 7.5 5"/></svg>
+      </div>
       <nav class="sidebar-nav">
         <button class="sidebar-item active" data-target="template-panel" title="智慧入口 — 从功能卡片进入，填写后后台自动执行">
           <span class="sidebar-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="18" height="18" style="display:inline-block;vertical-align:-3px"><rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/></svg></span>
@@ -41,21 +43,12 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="20" height="20"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2.2" fill="var(--sidebar-bg)"/><circle cx="15" cy="12" r="2.2" fill="var(--sidebar-bg)"/><circle cx="7" cy="18" r="2.2" fill="var(--sidebar-bg)"/></svg>
           <span class="sidebar-settings-label">设置</span>
         </button>
-        <div id="sidebar-version">v2.15.0</div>
         <button id="sidebar-toggle" class="sidebar-toggle" title="收起侧边栏">«</button>
       </div>
     </aside>
 
     <!-- ============== 右侧主内容区 ============== -->
     <div id="main">
-
-      <!-- 顶部栏：全局操作（与左侧导航互补：左侧管"切到哪个功能"，顶部管"全局工具"） -->
-      <header id="topbar">
-        <div class="topbar-brand">
-          <span class="topbar-logo"><svg viewBox="0 0 24 24" fill="currentColor" width="22" height="22" style="display:inline-block;vertical-align:-3px"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5z"/></svg></span>
-        </div>
-        
-      </header>
 
       <!-- 多标签页栏（浏览器风格）：同一个功能可开多个标签（如两个查询搜索），
            每个标签独立保存状态；点标签文字可重命名，标签栏「＋」可再开一个 -->
@@ -462,6 +455,12 @@
               <div class="settings-desc">打开智能模式，用大白话提问或查看操作示例</div>
             </div>
             <button id="btn-open-help" class="btn btn-small">打开</button>
+          </div>
+          <div class="settings-item">
+            <div class="settings-info">
+              <div class="settings-name">关于</div>
+              <div class="settings-desc">Flash Searcher · 版本 v2.15.0</div>
+            </div>
           </div>
         </div>
       </div>

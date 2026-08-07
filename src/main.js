@@ -216,6 +216,7 @@ const MODE_META = {
   center:    { name: '结果中心', icon: '≡', panel: panelCenter },
   kb:        { name: '知识库', icon: '⌘', panel: panelKb },
   text:      { name: '文本搜索', icon: '¶', panel: panelText },
+  settings:  { name: '设置', icon: '⚙︎', panel: panelSettings },
 };
 
 // ---- 多标签页状态：tabs 记录所有标签，每个标签 = { id, mode, state } ----
@@ -1171,16 +1172,14 @@ function switchMode(mode) {
 sidebarItems.forEach(item => {
   item.addEventListener('click', () => {
     const mode = panelMap[item.dataset.target];
-    if (!mode) return;
-    if (mode === 'settings') switchMode('settings');   // 设置不是标签页模式：只切面板+高亮，不开新标签
-    else openTab(mode);
+    if (mode) openTab(mode);   // 设置也是标签页模式：优先聚焦已开标签，否则新建
   });
 });
 
 // 设置入口（侧边栏下方，不在 .sidebar-item 列表里，单独绑定）
 const sidebarSettingsBtn = document.getElementById('sidebar-settings');
 if (sidebarSettingsBtn) {
-  sidebarSettingsBtn.addEventListener('click', () => switchMode('settings'));
+  sidebarSettingsBtn.addEventListener('click', () => openTab('settings'));   // 设置是标签页模式：优先聚焦已开设置标签，否则新建
 }
 
 // ============================================================
