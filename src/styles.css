@@ -18,11 +18,11 @@
 
 :root {
   /* ---- 背景色：浅蓝清新系（用户要求：主窗口浅蓝，不要浅绿） ---- */
-  --bg-primary: #e9f1f8;        /* 主背景：浅蓝白 */
-  --bg-secondary: #dbe6f0;      /* 次背景：蓝灰（tab 栏/表头） */
+  --bg-primary: #cfdff2;        /* 主背景：蓝色 */
+  --bg-secondary: #bcd2e8;      /* 次背景：更深的蓝灰（tab 栏/表头） */
   --bg-surface: #ffffff;         /* 卡片/面板背景：纯白 */
-  --bg-hover: #f2f7fb;          /* 鼠标悬停背景 */
-  --bg-active: #d2e2f0;         /* 激活状态背景 */
+  --bg-hover: #e2ecf8;          /* 鼠标悬停背景 */
+  --bg-active: #b3cde6;         /* 激活状态背景 */
 
   /* ---- 文字颜色：深蓝黑 ---- */
   --text-primary: #1c2f3c;
@@ -47,11 +47,11 @@
   --danger-bg: #f9edea;
 
   /* ---- 边框与阴影：清晰细边框 + 极轻阴影（层次感） ---- */
-  --border: #cbd9e6;
-  --border-light: #dfe9f2;
-  --shadow-sm: 0 1px 2px rgba(28, 47, 60, 0.05);
-  --shadow-md: 0 2px 8px rgba(28, 47, 60, 0.07);
-  --shadow-lg: 0 6px 20px rgba(28, 47, 60, 0.1);
+  --border: #a8c2da;
+  --border-light: #c2d5e9;
+  --shadow-sm: 0 1px 2px rgba(28, 47, 60, 0.06);
+  --shadow-md: 0 2px 8px rgba(28, 47, 60, 0.09);
+  --shadow-lg: 0 6px 20px rgba(28, 47, 60, 0.12);
   --shadow-glow: 0 0 0 3px var(--accent-glow);
 
   /* ---- 圆角 ---- */

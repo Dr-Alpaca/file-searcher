@@ -1494,7 +1494,7 @@ unRecommendAi() 把最近一次建议结果（lastRecommendData）发给模型�
 1. **颜色太灰暗 → 淡绿淡蓝清新系**：暖白灰 #f6f6f4 + 墨绿 #2f6b58 换成淡蓝绿背景（#eaf3f5）+ 青绿强调（#0f9287，深色 #43c9b4），侧边栏同步换深蓝绿黑（#16333b）；文字保持深蓝黑保证对比度。
 2. **去掉顶部 Flash Searcher 与版本号**：topbar-brand 只保留闪电 logo；sidebar-footer 版本号更新为 v2.15.0。
 3. **顶部三个按钮迁入新「设置」界面**：新增 `#settings-panel`（深色模式 / 清空索引 / 使用帮助 三个设置项），入口为侧边栏下方的 sliders 设置图标（`#sidebar-settings`）。
-4. **设置改为标签页模式 + 界面清理（用户反馈第二轮）**：主窗口顶部栏整行删除（闪电 logo 彻底移除）；侧边栏顶部闪电 logo 换成虚拟用户头像（`.sidebar-avatar`，44px 圆形，纯展示无功能）；侧边栏版本号删除并放入设置面板「关于」项（v2.15.0）；`MODE_META` 新增 `settings` 模式（图标 `⚙︎` 带 VS15 强制文本渲染）——设置现在是独立标签页，点击侧边栏设置图标走 `openTab('settings')`，修复了之前「点设置后切到模板模式无反应」（当时 settings 只切面板不改 activeTab，focusTab 判定 prev.mode === tab.mode 跳过 switchMode）。
+4. **设置改为标签页模式 + 界面清理（用户反馈第二轮）**：主窗口顶部栏整行删除（闪电 logo 彻底移除）；侧边栏顶部闪电 logo 换成虚拟用户头像（`.sidebar-avatar`，44px 圆形，纯展示无功能）；侧边栏版本号删除并放入设置面板「关于」项（v2.15.0）；`MODE_META` 新增 `settings` 模式（图标 `⚙︎` 带 VS15 强制文本渲染）——设置现在是独立标签页，点击侧边栏设置图标走 `openTab('settings')`，修复了之前「点设置后切到模板模式无反应」（当时 settings 只切面板不改 activeTab，focusTab 判定 prev.mode === tab.mode 跳过 switchMode）。5. **浅蓝 → 蓝色（用户反馈第四轮）**：浅色主题主背景由纯浅蓝 #e9f1f8 加深为蓝色 #cfdff2，联动次背景 #bcd2e8（tab 栏/表头）、悬停 #e2ecf8、激活 #b3cde6、边框 #a8c2da，主背景 → 次背景 → 表面(卡片) → 边框 四层层次保留；侧边栏与深色主题不动。
 
 ### 4.6 验证结果
 
