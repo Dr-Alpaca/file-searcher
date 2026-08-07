@@ -24,6 +24,13 @@
   --bg-hover: #e2ecf8;          /* 鼠标悬停背景 */
   --bg-active: #b3cde6;         /* 激活状态背景 */
 
+  /* ---- 卡片渐变：蓝色区域（用户要求：智慧卡片蓝→白过渡，蓝色氛围更多） ---- */
+  --card-gradient: linear-gradient(315deg, #d3e3f3 0%, #e4eef9 30%, #f0f6fc 55%, #ffffff 85%);
+  --card-gradient-hover: linear-gradient(315deg, #c8dcef 0%, #ddeaf7 30%, #edf5fb 55%, #ffffff 88%);
+  --card-gradient-soft: linear-gradient(315deg, #ddeaf7 0%, #eef5fc 35%, #ffffff 80%);
+  --card-gradient-soft-hover: linear-gradient(315deg, #d4e4f4 0%, #e8f1fa 35%, #ffffff 85%);
+  --panel-gradient: linear-gradient(315deg, #e0ebf7 0%, #f2f8fc 40%, #ffffff 80%);
+
   /* ---- 文字颜色：深蓝黑 ---- */
   --text-primary: #1c2f3c;
   --text-secondary: #44606d;
@@ -82,6 +89,12 @@
   --bg-surface: #1e333d;        /* 卡片/面板背景 */
   --bg-hover: #263e4a;
   --bg-active: #2e4a58;
+
+  --card-gradient: linear-gradient(315deg, #24404c 0%, #1f3540 40%, #1b2f3a 100%);
+  --card-gradient-hover: linear-gradient(315deg, #2b4754 0%, #243d48 40%, #1e333d 100%);
+  --card-gradient-soft: linear-gradient(315deg, #203a45 0%, #1e333d 50%, #1c313c 100%);
+  --card-gradient-soft-hover: linear-gradient(315deg, #26434e 0%, #213a45 50%, #1e333d 100%);
+  --panel-gradient: linear-gradient(315deg, #1e3540 0%, #1e333d 50%, #1d323c 100%);
 
   --text-primary: #deedf1;
   --text-secondary: #a5c2c9;
@@ -515,7 +528,7 @@ header#toolbar {
 
 .search-panel {
   padding: 20px 28px;
-  background: var(--bg-surface);
+  background: var(--panel-gradient);
   border-bottom: 1px solid var(--border);
   box-shadow: var(--shadow-sm);
   border-top: 1px solid var(--border-light);
@@ -1532,10 +1545,11 @@ input[type="number"] {
   border: 1px solid var(--border);
   border-radius: 8px;
   margin-bottom: 8px;
-  background: var(--bg-surface);
+  background: var(--card-gradient-soft);
 }
 .center-item:hover {
   border-color: var(--accent-subtle);
+  background: var(--card-gradient-soft-hover);
 }
 .center-check {
   margin-top: 2px;
@@ -1598,13 +1612,13 @@ input[type="number"] {
   border: 1px solid var(--border);
   border-radius: 8px;
   margin-bottom: 6px;
-  background: var(--bg-surface);
+  background: var(--card-gradient-soft);
   cursor: pointer;
   transition: border-color 0.15s ease, background 0.15s ease;
 }
 .tpl-card:hover {
   border-color: var(--accent-subtle);
-  background: var(--bg-hover);
+  background: var(--card-gradient-soft-hover);
 }
 .tpl-card-key {
   flex-shrink: 0;
@@ -1644,13 +1658,13 @@ input[type="number"] {
   padding: 12px 14px;
   border: 1px solid var(--border);
   border-radius: 10px;
-  background: var(--bg-surface);
+  background: var(--card-gradient);
   cursor: pointer;
   transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
 }
 .tpl-feature-card:hover {
   border-color: var(--accent);
-  background: var(--bg-hover);
+  background: var(--card-gradient-hover);
   box-shadow: var(--shadow-sm);
 }
 .tpl-feature-icon {
