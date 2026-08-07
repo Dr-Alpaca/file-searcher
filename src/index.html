@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Flash Searcher</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="styles.css?v=20260807-85" />
 </head>
 <body>
   <!-- 启动欢迎 -->
@@ -37,7 +37,11 @@
         </button>
       </nav>
       <div class="sidebar-footer">
-        <div id="sidebar-version">v2.14.4</div>
+        <button id="sidebar-settings" class="sidebar-settings" title="设置" data-target="settings-panel">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="20" height="20"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2.2" fill="var(--sidebar-bg)"/><circle cx="15" cy="12" r="2.2" fill="var(--sidebar-bg)"/><circle cx="7" cy="18" r="2.2" fill="var(--sidebar-bg)"/></svg>
+          <span class="sidebar-settings-label">设置</span>
+        </button>
+        <div id="sidebar-version">v2.15.0</div>
         <button id="sidebar-toggle" class="sidebar-toggle" title="收起侧边栏">«</button>
       </div>
     </aside>
@@ -48,15 +52,9 @@
       <!-- 顶部栏：全局操作（与左侧导航互补：左侧管"切到哪个功能"，顶部管"全局工具"） -->
       <header id="topbar">
         <div class="topbar-brand">
-          <span class="topbar-logo"><svg viewBox="0 0 24 24" fill="currentColor" width="20" height="20" style="display:inline-block;vertical-align:-3px"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5z"/></svg></span>
-          <span class="topbar-title">Flash Searcher</span>
-          <span class="topbar-version" id="app-version">v2.14.4</span>
+          <span class="topbar-logo"><svg viewBox="0 0 24 24" fill="currentColor" width="22" height="22" style="display:inline-block;vertical-align:-3px"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5z"/></svg></span>
         </div>
-        <div class="topbar-actions">
-          <button id="btn-theme-toggle" class="topbar-btn" title="切换深色 / 浅色主题"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="16" height="16" style="display:inline-block;vertical-align:-3px"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg> 深色模式</button>
-          <button id="btn-clear-index-global" class="topbar-btn" title="清空 AppData 中的全部搜索索引，释放磁盘空间"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="16" height="16" style="display:inline-block;vertical-align:-3px"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg> 清空索引</button>
-          <button id="btn-open-help" class="topbar-btn" title="不知道怎么操作？打开智能模式"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="16" height="16" style="display:inline-block;vertical-align:-3px"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.2a2.6 2.6 0 1 1 4 2.1c-.9.6-1.5 1.1-1.5 2.2v.3"/><path d="M12 17.5h.01"/></svg> 使用帮助</button>
-        </div>
+        
       </header>
 
       <!-- 多标签页栏（浏览器风格）：同一个功能可开多个标签（如两个查询搜索），
@@ -438,6 +436,37 @@
       </div>
     </section>
 
+
+    <!-- ============== 设置（顶部按钮迁移至此；入口在侧边栏下方齿轮） ============== -->
+    <section id="settings-panel" class="search-panel" style="display:none;">
+      <div class="batch-section">
+        <div class="batch-header">设置</div>
+        <div class="settings-list">
+          <div class="settings-item">
+            <div class="settings-info">
+              <div class="settings-name">深色模式</div>
+              <div class="settings-desc">在深色与浅色主题之间切换，偏好会记住</div>
+            </div>
+            <button id="btn-theme-toggle" class="btn btn-small">深色模式</button>
+          </div>
+          <div class="settings-item">
+            <div class="settings-info">
+              <div class="settings-name">清空索引</div>
+              <div class="settings-desc">清空 AppData 中的全部搜索索引，释放磁盘空间（下次搜索自动重建）</div>
+            </div>
+            <button id="btn-clear-index-global" class="btn btn-small">清空</button>
+          </div>
+          <div class="settings-item">
+            <div class="settings-info">
+              <div class="settings-name">使用帮助</div>
+              <div class="settings-desc">打开智能模式，用大白话提问或查看操作示例</div>
+            </div>
+            <button id="btn-open-help" class="btn btn-small">打开</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ============== 智能模式（用大白话提问） ============== -->
     <section id="assistant-panel" class="search-panel" style="display:none;">
       <div class="batch-section">
@@ -540,7 +569,7 @@
 
   <!-- 版本号查询参数：WebView2 会缓存 tauri:// 协议的 JS 模块，改前端代码后必须同步递增，
        否则 CDP 验证/真机运行会一直加载旧版 main.js（2026-08-07 踩坑：改代码后页面行为不变） -->
-  <script type="module" src="main.js?v=20260807-83"></script>
+  <script type="module" src="main.js?v=20260807-85"></script>
   <script>
     window.addEventListener('error', function(e) {
       var bar = document.getElementById('status-text');

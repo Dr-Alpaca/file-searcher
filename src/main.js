@@ -62,6 +62,7 @@ const panelRecommend = document.getElementById('recommend-panel');
 const panelCenter = document.getElementById('center-panel');
 const panelKb = document.getElementById('kb-panel');
 const panelTemplate = document.getElementById('template-panel');
+const panelSettings = document.getElementById('settings-panel');
 
 // --- 批量搜索 ---
 const inputSourceFile = document.getElementById('input-source-file');
@@ -202,6 +203,7 @@ const panelMap = {
   'kb-panel': 'kb',
   'center-panel': 'center',
   'search-panel-text': 'text',
+  'settings-panel': 'settings',
 };
 
 // 每个模式的元信息（标签栏 / 新建菜单展示用）
@@ -1112,8 +1114,11 @@ function switchMode(mode) {
     const m = panelMap[item.dataset.target];
     item.classList.toggle('active', m === mode);
   });
+  // 设置按钮（不在 .sidebar-item 列表里，单独处理高亮）
+  const settingsSidebarBtn = document.getElementById('sidebar-settings');
+  if (settingsSidebarBtn) settingsSidebarBtn.classList.toggle('active', mode === 'settings');
   // 切换面板显隐
-  const panels = { guide: guidePanel, analyze: panelAnalyze, assistant: panelAssistant, recommend: panelRecommend, template: panelTemplate, center: panelCenter, kb: panelKb, text: panelText };
+  const panels = { guide: guidePanel, analyze: panelAnalyze, assistant: panelAssistant, recommend: panelRecommend, template: panelTemplate, center: panelCenter, kb: panelKb, text: panelText, settings: panelSettings };
   currentMode = mode;
   for (const k of Object.keys(panels)) panels[k].style.display = (k === mode) ? 'block' : 'none';
   // 结果面板只在 文本 模式显示；其它模式内容都在面板内滚动，避免下方出现空占位
@@ -1143,6 +1148,8 @@ function switchMode(mode) {
     statusText.textContent = '建议模式 - 输入想提升的指标，软件综合分析数据并给出提升建议';
   } else if (mode === 'template') {
     statusText.textContent = '智慧入口 - 选一个功能，按引导步骤填写，后台自动执行';
+  } else if (mode === 'settings') {
+    statusText.textContent = '设置 - 外观 / 数据 / 帮助';
     // 统一刷新三态视图（list / wizard / editor）
     if (typeof renderTemplateView === 'function') renderTemplateView();
     else {
@@ -1164,9 +1171,17 @@ function switchMode(mode) {
 sidebarItems.forEach(item => {
   item.addEventListener('click', () => {
     const mode = panelMap[item.dataset.target];
-    if (mode) openTab(mode);
+    if (!mode) return;
+    if (mode === 'settings') switchMode('settings');   // 设置不是标签页模式：只切面板+高亮，不开新标签
+    else openTab(mode);
   });
 });
+
+// 设置入口（侧边栏下方，不在 .sidebar-item 列表里，单独绑定）
+const sidebarSettingsBtn = document.getElementById('sidebar-settings');
+if (sidebarSettingsBtn) {
+  sidebarSettingsBtn.addEventListener('click', () => switchMode('settings'));
+}
 
 // ============================================================
 // 顶部栏：全局工具（深色模式 / 清空索引 / 使用帮助）
