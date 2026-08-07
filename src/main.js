@@ -1196,8 +1196,8 @@ function applyTheme(dark) {
   btnThemeToggle.textContent = dark ? ' 浅色模式' : ' 深色模式';
   try { localStorage.setItem('fs-theme', dark ? 'dark' : 'light'); } catch (e) { /* 存储失败不影响使用 */ }
 }
-let savedTheme = 'light';
-try { savedTheme = localStorage.getItem('fs-theme') || 'light'; } catch (e) { /* 读取失败用浅色 */ }
+let savedTheme = 'dark';   // 默认深色主题（深色/浅色互换：深色为主，浅色可切换）
+try { savedTheme = localStorage.getItem('fs-theme') || 'dark'; } catch (e) { /* 读取失败用深色 */ }
 applyTheme(savedTheme === 'dark');
 btnThemeToggle.addEventListener('click', () => {
   applyTheme(document.documentElement.getAttribute('data-theme') !== 'dark');

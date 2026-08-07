@@ -17,28 +17,28 @@
    去掉 AI 味的蓝紫渐变 / Inter / 多彩进度条，统一为克制的单一强调色。 */
 
 :root {
-  /* ---- 背景色：淡蓝绿清新系（用户要求：淡绿和淡蓝，避免灰暗） ---- */
-  --bg-primary: #eaf3f5;        /* 主背景：淡蓝绿 */
-  --bg-secondary: #dcebee;      /* 次背景：淡蓝灰绿 */
+  /* ---- 背景色：浅蓝清新系（用户要求：主窗口浅蓝，不要浅绿） ---- */
+  --bg-primary: #e9f1f8;        /* 主背景：浅蓝白 */
+  --bg-secondary: #dbe6f0;      /* 次背景：蓝灰（tab 栏/表头） */
   --bg-surface: #ffffff;         /* 卡片/面板背景：纯白 */
-  --bg-hover: #f2f9fa;          /* 鼠标悬停背景 */
-  --bg-active: #d4e8ec;         /* 激活状态背景 */
+  --bg-hover: #f2f7fb;          /* 鼠标悬停背景 */
+  --bg-active: #d2e2f0;         /* 激活状态背景 */
 
-  /* ---- 文字颜色：深蓝黑（清晰不灰） ---- */
-  --text-primary: #1d2f38;
-  --text-secondary: #445e68;
-  --text-muted: #718c96;
+  /* ---- 文字颜色：深蓝黑 ---- */
+  --text-primary: #1c2f3c;
+  --text-secondary: #44606d;
+  --text-muted: #75909e;
 
-  /* ---- 强调色：清新青绿（介于淡绿与淡蓝之间） ---- */
+  /* ---- 强调色：青绿（与浅蓝背景形成清爽对比） ---- */
   --accent: #0f9287;
   --accent-hover: #0b7a70;
-  --accent-light: #dcf0ec;       /* 淡绿背景 */
-  --accent-subtle: #b2d8d1;      /* 边框/轻量强调 */
+  --accent-light: #dcf0ec;
+  --accent-subtle: #b2d8d1;
   --accent-glow: rgba(15, 146, 135, 0.14);
   --green-accent: #2fa37e;
   --green-light: #ddf3ea;
 
-  /* ---- 语义色（克制版） ---- */
+  /* ---- 语义色 ---- */
   --danger: #c4553f;
   --danger-hover: #a94531;
   --success: #2e9e6f;
@@ -46,12 +46,12 @@
   --success-bg: #e2f4ea;
   --danger-bg: #f9edea;
 
-  /* ---- 边框与阴影：细边框 + 极轻阴影 ---- */
-  --border: #d2e1e5;
-  --border-light: #e0edf0;
-  --shadow-sm: 0 1px 2px rgba(29, 47, 56, 0.05);
-  --shadow-md: 0 2px 8px rgba(29, 47, 56, 0.06);
-  --shadow-lg: 0 6px 20px rgba(29, 47, 56, 0.09);
+  /* ---- 边框与阴影：清晰细边框 + 极轻阴影（层次感） ---- */
+  --border: #cbd9e6;
+  --border-light: #dfe9f2;
+  --shadow-sm: 0 1px 2px rgba(28, 47, 60, 0.05);
+  --shadow-md: 0 2px 8px rgba(28, 47, 60, 0.07);
+  --shadow-lg: 0 6px 20px rgba(28, 47, 60, 0.1);
   --shadow-glow: 0 0 0 3px var(--accent-glow);
 
   /* ---- 圆角 ---- */
@@ -59,7 +59,7 @@
   --radius-md: 8px;
   --radius-lg: 12px;
 
-  /* ---- 侧边栏（深蓝绿黑，独立于主题） ---- */
+  /* ---- 侧边栏（深蓝绿黑，独立于主窗口，用户要求不变） ---- */
   --sidebar-bg: #16333b;
   --sidebar-text: #a9c6cc;
   --sidebar-text-active: #eefafb;
@@ -74,24 +74,24 @@
   color-scheme: light;
 }
 
-/* ============ 深色主题（顶部栏 🌙 切换） ============ */
+/* ============ 深色主题（默认主题，与浅色互换；主窗口深蓝黑 + 强层次） ============ */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg-primary: #0f1f26;        /* 深蓝绿黑 */
-  --bg-secondary: #152a32;
-  --bg-surface: #1a3039;
-  --bg-hover: #203b45;
-  --bg-active: #274651;
+  --bg-primary: #0f1d26;        /* 主背景：深蓝黑 */
+  --bg-secondary: #172a34;      /* 次背景 */
+  --bg-surface: #1e333d;        /* 卡片/面板背景 */
+  --bg-hover: #263e4a;
+  --bg-active: #2e4a58;
 
-  --text-primary: #d8ecef;
-  --text-secondary: #a3c0c7;
-  --text-muted: #70939d;
+  --text-primary: #deedf1;
+  --text-secondary: #a5c2c9;
+  --text-muted: #74919b;
 
-  --accent: #43c9b4;            /* 亮青绿（深色下更亮） */
-  --accent-hover: #5cd8c4;
-  --accent-light: #16343a;
-  --accent-subtle: #2b4f56;
-  --accent-glow: rgba(67, 201, 180, 0.18);
+  --accent: #4dcbb6;            /* 亮青绿 */
+  --accent-hover: #66d8c5;
+  --accent-light: #17363c;
+  --accent-subtle: #2c5057;
+  --accent-glow: rgba(77, 203, 182, 0.18);
 
   --green-accent: #4fc694;
   --green-light: #14352b;
@@ -100,11 +100,11 @@
   --success-bg: #14352b;
   --danger-bg: #402a26;
 
-  --border: #2b434b;
-  --border-light: #223840;
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
-  --shadow-md: 0 3px 10px rgba(0, 0, 0, 0.35);
-  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --border: #2c4550;
+  --border-light: #233a44;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 3px 10px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.5);
 
   --sidebar-bg: #0b181d;
   --sidebar-text: #93b4bb;
@@ -1532,7 +1532,7 @@ input[type="number"] {
   border: 1px solid var(--border);
   border-radius: 8px;
   margin-bottom: 8px;
-  background: var(--bg-primary);
+  background: var(--bg-surface);
 }
 .center-item:hover {
   border-color: var(--accent-subtle);
@@ -1598,7 +1598,7 @@ input[type="number"] {
   border: 1px solid var(--border);
   border-radius: 8px;
   margin-bottom: 6px;
-  background: var(--bg-primary);
+  background: var(--bg-surface);
   cursor: pointer;
   transition: border-color 0.15s ease, background 0.15s ease;
 }
@@ -1644,7 +1644,7 @@ input[type="number"] {
   padding: 12px 14px;
   border: 1px solid var(--border);
   border-radius: 10px;
-  background: var(--bg-primary);
+  background: var(--bg-surface);
   cursor: pointer;
   transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
 }
