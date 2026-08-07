@@ -1449,6 +1449,8 @@ unRecommendAi() 把最近一次建议结果（lastRecommendData）发给模型�
 **V3 踩坑记录（补，2026-08-07 前端验证）：**
 7. **改前端代码后 CDP 验证"没生效"**：Tauri 会把 rontendDist（../src）**压缩嵌入到编译出的 exe 里**，直接跑 debug exe 时页面内容来自二进制内的旧副本——只改 src 目录不重新 cargo build 是无效的。排查时在 exe 里 grep 不到中文（brotli 压缩了），误判为 WebView2 缓存，浪费了时间。正确流程：**改前端 → cargo build → 重启 exe → CDP 验证**。
 8. **tauri://localhost 的 JS 模块会被 WebView2 缓存**：即使重编译嵌入新 HTML，若 script 标签 URL 不变（main.js），同一用户数据目录下可能继续用旧模块。稳妥做法：index.html 的 script 标签带版本号查询参数（main.js?v=YYYYMMDD-xx），每次前端改动同步递增——已在 index.html 注释里写明该约定。
+9. **智慧入口 CDP 驱动不能用全局变量（main.js 是 type="module"）**：脚本以 `<script type="module">` 加载，顶层 const/function 是模块作用域，CDP `Runtime.evaluate` 里 `typeof switchMode` 全是 undefined（页面 DOM 正常、window.__TAURI__ 正常，容易误判"JS 没加载"）。验证只能**纯 DOM 事件驱动**（点侧边栏/卡片 → 填 input 后 dispatch `input` 事件 → 点下一步 → 读 `#tab-list` 新标签 → 点标签读 `#guide-content` 文本）。
+10. **v2.3 重合检查靠"用户工作习惯"暴露缺口**：用户平时搜索都限制 D 列（姓名列），智慧入口改造时把 v2.3 引导里的「指定列 / 指定表」步骤删了，导致区域关键字全列搜索（慢且会被其它列干扰，如"陈银"误命中"陈银法"）。修复时对照 v2.3 引导补回 `scope` 步骤（指定列/指定表）+ `link` 关联校验步骤（源文件列用**列字母**更稳——`read_keywords_with_link` 的列名解析只读第 1 行，像 004 这种表头在第 3 行的文件，填列名会报"找不到关联列"）。
 
 ## 五、联网学习笔记（2026-08-06，fastembed-rs 进阶 / 本地向量库 / 本地 LLM 生态）
 

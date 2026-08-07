@@ -188,6 +188,39 @@ check('build text：深度默认 3', b('text', { searchDir: 'D:\\x', keywords: '
 check('build presence：关键字', b('presence', { searchDir: 'D:\\x', searchDepth: '1', keywords: '张三；李四' }).keywords, '张三；李四');
 check('build search：路径去空格', b('search', { searchDir: '  D:\\x  ', searchDepth: '1', keywords: '张三' }).searchDir, 'D:\\x');
 
+// ---- 12.5 智慧入口 v2.3 重合：区域关键字 + 关联校验 + 聚合字段 ----
+check('重合：presence 引导含关联校验步骤', T.TEMPLATE_GUIDES.presence.steps.some(st => st.type === 'link'), true);
+check('重合：count 引导含关联校验步骤', T.TEMPLATE_GUIDES.count.steps.some(st => st.type === 'link'), true);
+check('重合：search 引导含关联校验步骤', T.TEMPLATE_GUIDES.search.steps.some(st => st.type === 'link'), true);
+check('重合：aggregate 引导含聚合字段+关联校验', T.TEMPLATE_GUIDES.aggregate.steps.some(st => st.type === 'aggInput') && T.TEMPLATE_GUIDES.aggregate.steps.some(st => st.type === 'link'), true);
+check('重合：presence build 透传关联列', b('presence', { searchDir: 'D:\\x', searchDepth: '1', keywordSource: 'range', linkSourceCol: 'K', linkTargetCol: '住院号', linkThreshold: '0.8' }), { searchDir: 'D:\\x', searchDepth: 1, keywords: '', keywordSource: 'range', sourceFile: '', sourceSheet: '', sourceRange: '', searchCols: '', searchSheets: '', linkSourceCol: 'K', linkTargetCol: '住院号', linkThreshold: '0.8' });
+check('重合：aggregate build 透传去重字段', b('aggregate', { searchDir: 'D:\\x', searchDepth: '1', keywords: '内科', sumFields: '金额', distinctFields: '姓名', totalFields: '金额' }).distinctFields, '姓名');
+check('重合：aggregate build 透传合计字段', b('aggregate', { searchDir: 'D:\\x', searchDepth: '1', keywords: '内科', totalFields: '金额' }).totalFields, '金额');
+check('重合：presence 引导含搜索范围步骤', T.TEMPLATE_GUIDES.presence.steps.some(st => st.type === 'scope'), true);
+check('重合：count 引导含搜索范围步骤', T.TEMPLATE_GUIDES.count.steps.some(st => st.type === 'scope'), true);
+check('重合：aggregate 引导含搜索范围步骤', T.TEMPLATE_GUIDES.aggregate.steps.some(st => st.type === 'scope'), true);
+check('重合：search 引导含搜索范围步骤', T.TEMPLATE_GUIDES.search.steps.some(st => st.type === 'scope'), true);
+check('重合：presence build 透传指定列/表', [b('presence', { searchDir: 'D:\\x', searchDepth: '1', keywords: '张三', searchCols: 'D', searchSheets: '1月' }).searchCols, b('presence', { searchDir: 'D:\\x', searchDepth: '1', keywords: '张三', searchSheets: '1月' }).searchSheets], ['D', '1月']);
+
+// ---- 12.6 重合：presence 区域来源完整引导流程 ----
+T.openTemplateFeature('presence');
+T.templateWizard.answers.searchDir = 'D:\\x';
+T.templateWizard.answers.searchDepth = '1';
+T.templateWizard.answers.keywordSource = 'range';
+T.templateWizardNext();
+T.templateWizardNext();
+T.templateWizardNext();
+check('重合：选择区域后进入来源步骤', T.templateWizard.step, 3);
+T.templateWizard.answers.sourceFile = 'D:\\名单.xlsx';
+T.templateWizard.answers.sourceRange = 'G1:G5';
+T.templateWizardNext();
+check('重合：来源后进入搜索范围步骤', T.templateWizard.step, 5);
+T.templateWizard.answers.searchCols = 'D';
+T.templateWizardNext();
+check('重合：范围后进入关联校验步骤', T.templateWizard.step, 6);
+T.templateWizardNext();
+check('重合：关联校验后到达确认页', T.templateWizard.step, 7);
+
 // ---- 13.5 财务分析大师（smart）----
 check('大师：卡片存在且属于智能组', T.TEMPLATE_FEATURES.some(f => f.id === 'smart' && f.group === '智能'), true);
 check('大师：引导第 1 步是 textarea（提问）', T.TEMPLATE_GUIDES.smart.steps[0].type, 'textarea');

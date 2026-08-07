@@ -3106,12 +3106,15 @@ async function runBackgroundTemplateTab(tab, parsed) {
           sourceRange: a.sourceRange || '',
           searchDir: a.searchDir || '',
           searchFile: '',
-          searchSheets: '',
-          searchCols: '',
+          searchSheets: (a.searchSheets || '').trim(),
+          searchCols: (a.searchCols || '').trim(),
           searchDepth: String(defDepth),
           sumFields: a.sumFields || '',
-          distinctFields: '',
-          totalFields: '',
+          distinctFields: a.distinctFields || '',
+          totalFields: a.totalFields || '',
+          linkSourceCol: (a.linkSourceCol || '').trim(),
+          linkTargetCol: (a.linkTargetCol || '').trim(),
+          linkThreshold: (a.linkThreshold || '0.5'),
           _results: { loading: true, error: null, data: null },
         },
       },
@@ -3124,15 +3127,15 @@ async function runBackgroundTemplateTab(tab, parsed) {
       case_sensitive: false,
       max_results: 5000,
       use_index: true,
-      search_columns: '',
-      search_sheets: '',
+      search_columns: (a.searchCols || '').trim(),
+      search_sheets: (a.searchSheets || '').trim(),
       search_depth: defDepth,
       enable_count: parsed.goal === 'count',
       enable_presence: parsed.goal === 'presence',
       enable_aggregate: parsed.goal === 'aggregate',
       sum_fields: a.sumFields || '',
-      distinct_fields: '',
-      total_fields: '',
+      distinct_fields: a.distinctFields || '',
+      total_fields: a.totalFields || '',
     };
     if (isRange) {
       // 区域关键字：走 batch_search_excel（源文件+表+范围）；逐行展开不去重（与 v2.3 引导默认一致）
@@ -3140,9 +3143,10 @@ async function runBackgroundTemplateTab(tab, parsed) {
       config.source_sheet = a.sourceSheet || '';
       config.cell_range = a.sourceRange;
       config.search_dirs = [a.searchDir];
-      config.link_source_col = '';
-      config.link_target_col = '';
-      config.link_threshold = 0.5;
+      // 关联校验（可选，v2.3 引导同款）：源文件列 + 被搜索文件列都填了才启用
+      config.link_source_col = (a.linkSourceCol || '').trim();
+      config.link_target_col = (a.linkTargetCol || '').trim();
+      config.link_threshold = parseFloat(a.linkThreshold) || 0.5;
       config.dedup_keywords = false;
     }
     try {
@@ -3335,9 +3339,11 @@ const TEMPLATE_GUIDES = {
         ] },
       { key: 'source', label: '关键字来源区域', title: '关键字在哪个区域？', desc: '源文件 + 工作表 + 单元格范围（如 G1:G10000）', type: 'source', condition: (a) => a.keywordSource === 'range' },
       { key: 'keywords', label: '关键字', title: '要判断哪些关键字？', desc: '多个用分号分隔，逐一判断是否出现', type: 'text', placeholder: '如：张三；住院号12345', condition: (a) => a.keywordSource !== 'range' },
+      { key: 'scope', label: '搜索范围（可选）', title: '指定列 / 指定表？（可选）', desc: '限制只在某个列（如 D 或 姓名）或某个工作表里搜索，能大幅提速；留空=搜索全部', type: 'scope', required: false },
+      { key: 'link', label: '关联校验（可选）', title: '需要关联校验吗？（可选）', desc: '匹配关键字后，再校验两列值一致或高度相似；留空则跳过。源文件列=与关键字同行的列（如 住院号），目标列=被搜索文件里的对应列', type: 'link', required: false },
       { key: 'confirm', title: '确认并后台运行', desc: '确认无误后点「后台运行」', type: 'confirm' },
     ],
-    build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 1), keywords: (a.keywords || '').trim(), keywordSource: a.keywordSource || 'manual', sourceFile: (a.sourceFile || '').trim(), sourceSheet: (a.sourceSheet || '').trim(), sourceRange: (a.sourceRange || '').trim() }; },
+    build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 1), keywords: (a.keywords || '').trim(), keywordSource: a.keywordSource || 'manual', sourceFile: (a.sourceFile || '').trim(), sourceSheet: (a.sourceSheet || '').trim(), sourceRange: (a.sourceRange || '').trim(), searchCols: (a.searchCols || '').trim(), searchSheets: (a.searchSheets || '').trim(), linkSourceCol: (a.linkSourceCol || '').trim(), linkTargetCol: (a.linkTargetCol || '').trim(), linkThreshold: (a.linkThreshold || '').trim() }; },
   },
   count: {
     mode: 'guide', goal: 'count', icon: '🔢', title: '统计出现次数',
@@ -3352,9 +3358,11 @@ const TEMPLATE_GUIDES = {
         ] },
       { key: 'source', label: '关键字来源区域', title: '关键字在哪个区域？', desc: '源文件 + 工作表 + 单元格范围（如 G1:G10000）', type: 'source', condition: (a) => a.keywordSource === 'range' },
       { key: 'keywords', label: '关键字', title: '要统计哪些关键字？', desc: '多个用分号分隔，逐一统计出现行数', type: 'text', placeholder: '如：张三；李四', condition: (a) => a.keywordSource !== 'range' },
+      { key: 'scope', label: '搜索范围（可选）', title: '指定列 / 指定表？（可选）', desc: '限制只在某个列（如 D 或 姓名）或某个工作表里搜索，能大幅提速；留空=搜索全部', type: 'scope', required: false },
+      { key: 'link', label: '关联校验（可选）', title: '需要关联校验吗？（可选）', desc: '匹配关键字后，再校验两列值一致或高度相似；留空则跳过。源文件列=与关键字同行的列（如 住院号），目标列=被搜索文件里的对应列', type: 'link', required: false },
       { key: 'confirm', title: '确认并后台运行', desc: '确认无误后点「后台运行」', type: 'confirm' },
     ],
-    build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 1), keywords: (a.keywords || '').trim(), keywordSource: a.keywordSource || 'manual', sourceFile: (a.sourceFile || '').trim(), sourceSheet: (a.sourceSheet || '').trim(), sourceRange: (a.sourceRange || '').trim() }; },
+    build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 1), keywords: (a.keywords || '').trim(), keywordSource: a.keywordSource || 'manual', sourceFile: (a.sourceFile || '').trim(), sourceSheet: (a.sourceSheet || '').trim(), sourceRange: (a.sourceRange || '').trim(), searchCols: (a.searchCols || '').trim(), searchSheets: (a.searchSheets || '').trim(), linkSourceCol: (a.linkSourceCol || '').trim(), linkTargetCol: (a.linkTargetCol || '').trim(), linkThreshold: (a.linkThreshold || '').trim() }; },
   },
   aggregate: {
     mode: 'guide', goal: 'aggregate', icon: '📊', title: '聚合统计',
@@ -3369,10 +3377,12 @@ const TEMPLATE_GUIDES = {
         ] },
       { key: 'source', label: '关键字来源区域', title: '关键字在哪个区域？', desc: '源文件 + 工作表 + 单元格范围（如 G1:G10000）', type: 'source', condition: (a) => a.keywordSource === 'range' },
       { key: 'keywords', label: '关键字', title: '按哪些关键字聚合？', desc: '多个用分号分隔，每个关键字一组统计', type: 'text', placeholder: '如：内科；外科', condition: (a) => a.keywordSource !== 'range' },
-      { key: 'sumFields', label: '求和字段（可选）', title: '需要求和金额吗？（可选）', desc: '对匹配行按这些数值字段求和，逗号分隔', type: 'text', required: false, placeholder: '如：金额（可留空）' },
+      { key: 'scope', label: '搜索范围（可选）', title: '指定列 / 指定表？（可选）', desc: '限制只在某个列（如 D 或 姓名）或某个工作表里搜索，能大幅提速；留空=搜索全部', type: 'scope', required: false },
+      { key: 'agg', label: '聚合字段', title: '聚合统计字段（可选）', desc: '对匹配行求和 / 去重 / 合计，逗号分隔；留空则只统计行数', type: 'aggInput', required: false },
+      { key: 'link', label: '关联校验（可选）', title: '需要关联校验吗？（可选）', desc: '匹配关键字后，再校验两列值一致或高度相似；留空则跳过。源文件列=与关键字同行的列（如 住院号），目标列=被搜索文件里的对应列', type: 'link', required: false },
       { key: 'confirm', title: '确认并后台运行', desc: '确认无误后点「后台运行」', type: 'confirm' },
     ],
-    build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 1), keywords: (a.keywords || '').trim(), sumFields: (a.sumFields || '').trim(), keywordSource: a.keywordSource || 'manual', sourceFile: (a.sourceFile || '').trim(), sourceSheet: (a.sourceSheet || '').trim(), sourceRange: (a.sourceRange || '').trim() }; },
+    build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 1), keywords: (a.keywords || '').trim(), sumFields: (a.sumFields || '').trim(), distinctFields: (a.distinctFields || '').trim(), totalFields: (a.totalFields || '').trim(), keywordSource: a.keywordSource || 'manual', sourceFile: (a.sourceFile || '').trim(), sourceSheet: (a.sourceSheet || '').trim(), sourceRange: (a.sourceRange || '').trim(), searchCols: (a.searchCols || '').trim(), searchSheets: (a.searchSheets || '').trim(), linkSourceCol: (a.linkSourceCol || '').trim(), linkTargetCol: (a.linkTargetCol || '').trim(), linkThreshold: (a.linkThreshold || '').trim() }; },
   },
   search: {
     mode: 'guide', goal: 'search', icon: '📄', title: '普通搜索',
@@ -3387,9 +3397,11 @@ const TEMPLATE_GUIDES = {
         ] },
       { key: 'source', label: '关键字来源区域', title: '关键字在哪个区域？', desc: '源文件 + 工作表 + 单元格范围（如 G1:G10000）', type: 'source', condition: (a) => a.keywordSource === 'range' },
       { key: 'keywords', label: '关键字', title: '搜索什么关键字？', desc: '多个用分号分隔，分别搜索', type: 'text', placeholder: '如：张三', condition: (a) => a.keywordSource !== 'range' },
+      { key: 'scope', label: '搜索范围（可选）', title: '指定列 / 指定表？（可选）', desc: '限制只在某个列（如 D 或 姓名）或某个工作表里搜索，能大幅提速；留空=搜索全部', type: 'scope', required: false },
+      { key: 'link', label: '关联校验（可选）', title: '需要关联校验吗？（可选）', desc: '匹配关键字后，再校验两列值一致或高度相似；留空则跳过。源文件列=与关键字同行的列（如 住院号），目标列=被搜索文件里的对应列', type: 'link', required: false },
       { key: 'confirm', title: '确认并后台运行', desc: '确认无误后点「后台运行」', type: 'confirm' },
     ],
-    build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 1), keywords: (a.keywords || '').trim(), keywordSource: a.keywordSource || 'manual', sourceFile: (a.sourceFile || '').trim(), sourceSheet: (a.sourceSheet || '').trim(), sourceRange: (a.sourceRange || '').trim() }; },
+    build(a) { return { searchDir: (a.searchDir || '').trim(), searchDepth: wizNum(a.searchDepth, 1), keywords: (a.keywords || '').trim(), keywordSource: a.keywordSource || 'manual', sourceFile: (a.sourceFile || '').trim(), sourceSheet: (a.sourceSheet || '').trim(), sourceRange: (a.sourceRange || '').trim(), searchCols: (a.searchCols || '').trim(), searchSheets: (a.searchSheets || '').trim(), linkSourceCol: (a.linkSourceCol || '').trim(), linkTargetCol: (a.linkTargetCol || '').trim(), linkThreshold: (a.linkThreshold || '').trim() }; },
   },
   text: {
     mode: 'text', goal: 'text', icon: '🔍', title: '文本搜索',
@@ -3535,6 +3547,32 @@ function buildWizardSummary(g, a) {
       if (parts.length) rows.push('<strong>' + escapeHtml(st.label || st.title) + '：</strong>' + parts.join(' · '));
       continue;
     }
+    if (st.type === 'aggInput') {
+      // 聚合字段：求和 / 去重 / 合计（有填才显示）
+      const parts = [];
+      if ((a.sumFields || '').trim()) parts.push('求和 ' + escapeHtml(a.sumFields.trim()));
+      if ((a.distinctFields || '').trim()) parts.push('去重 ' + escapeHtml(a.distinctFields.trim()));
+      if ((a.totalFields || '').trim()) parts.push('合计 ' + escapeHtml(a.totalFields.trim()));
+      if (parts.length) rows.push('<strong>聚合字段：</strong>' + parts.join(' · '));
+      continue;
+    }
+    if (st.type === 'link') {
+      // 关联校验（可选）：两列都填才生效，阈值默认 0.5
+      const ls = (a.linkSourceCol || '').trim(), lt = (a.linkTargetCol || '').trim();
+      if (ls || lt) {
+        rows.push('<strong>关联校验：</strong>' + escapeHtml(ls + (ls && lt ? ' → ' : '') + lt) +
+          (a.linkThreshold ? '，阈值 ' + escapeHtml(String(a.linkThreshold)) : ''));
+      }
+      continue;
+    }
+    if (st.type === 'scope') {
+      // 搜索范围（可选）：指定列 / 指定表，有填才显示
+      const parts = [];
+      if ((a.searchCols || '').trim()) parts.push('列 ' + escapeHtml(a.searchCols.trim()));
+      if ((a.searchSheets || '').trim()) parts.push('表 ' + escapeHtml(a.searchSheets.trim()));
+      if (parts.length) rows.push('<strong>搜索范围：</strong>' + parts.join(' · '));
+      continue;
+    }
     if (st.key === 'keywordSource') {
       // 关键字来源：显示友好文字而不是原始值 range/manual
       const label = a.keywordSource === 'range' ? '📋 从 Excel 区域读取' : '⌨️ 手动输入';
@@ -3609,6 +3647,34 @@ function renderTemplateWizard() {
       '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">单元格范围</label>' +
       '<input type="text" id="tpl-wiz-source-range" placeholder="如: G1:G10000" value="' + escapeHtml(a.sourceRange || '') + '" /></div>' +
       '</div>';
+  } else if (s.type === 'aggInput') {
+    // 聚合统计字段（可选）：求和 / 去重 / 合计，全部可留空（留空则只统计行数）
+    html += '<div class="guide-row">' +
+      '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">Σ 求和字段（逗号分隔）</label>' +
+      '<input type="text" id="tpl-wiz-sum-fields" placeholder="如: 金额,押金（可留空）" value="' + escapeHtml(a.sumFields || '') + '" /></div>' +
+      '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">🔢 去重统计字段（逗号分隔）</label>' +
+      '<input type="text" id="tpl-wiz-distinct-fields" placeholder="如: 姓名,身份证号（可留空）" value="' + escapeHtml(a.distinctFields || '') + '" /></div>' +
+      '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">Σ 合计字段（求和字段的子集）</label>' +
+      '<input type="text" id="tpl-wiz-total-fields" placeholder="如: 红会金额,押金（可留空）" value="' + escapeHtml(a.totalFields || '') + '" /></div>' +
+      '</div>';
+  } else if (s.type === 'link') {
+    // 关联校验（可选，v2.3 引导同款）：源文件关联列 + 被搜索文件对应列 + 相似阈值；全部留空则跳过
+    html += '<div class="guide-row">' +
+      '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">🔗 源文件关联列（与关键字同行）</label>' +
+      '<input type="text" id="tpl-wiz-link-source" placeholder="如: K 或 住院号（可留空）" value="' + escapeHtml(a.linkSourceCol || '') + '" /></div>' +
+      '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">🔗 被搜索文件对应列</label>' +
+      '<input type="text" id="tpl-wiz-link-target" placeholder="如: G 或 住院号（可留空）" value="' + escapeHtml(a.linkTargetCol || '') + '" /></div>' +
+      '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">相似阈值</label>' +
+      '<input type="number" id="tpl-wiz-link-threshold" value="' + escapeHtml(String(a.linkThreshold || '0.5')) + '" min="0" max="1" step="0.1" style="width:70px;" title="电话号自动容错1-2位，不受此值影响" /></div>' +
+      '</div><p style="font-size:18px;color:var(--text-muted);margin:8px 0 0 0;">电话号自动容错 1-2 位 / 地址类看公共子串占比（不填则跳过）</p>';
+  } else if (s.type === 'scope') {
+    // 搜索范围（可选）：指定列 / 指定表，留空=搜索全部（恢复 v2.3 引导的"指定列/指定表"能力）
+    html += '<div class="guide-row">' +
+      '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">🎯 指定列（逗号分隔，可留空）</label>' +
+      '<input type="text" id="tpl-wiz-search-cols" placeholder="如: D 或 姓名（留空=全部列）" value="' + escapeHtml(a.searchCols || '') + '" /></div>' +
+      '<div><label style="font-size:19px;font-weight:600;color:var(--text-secondary);">📋 指定工作表（逗号分隔，可留空）</label>' +
+      '<input type="text" id="tpl-wiz-search-sheets" placeholder="如: 1月（留空=全部表）" value="' + escapeHtml(a.searchSheets || '') + '" /></div>' +
+      '</div><p style="font-size:18px;color:var(--text-muted);margin:8px 0 0 0;">常用：只搜姓名列 D，能大幅提速并避免其它列的干扰</p>';
   } else if (s.type === 'filter') {
     html += '<div class="guide-row">' +
       '<input type="text" id="tpl-wiz-filter-field" placeholder="筛选字段，如：医生（可留空）" value="' + escapeHtml(a.filterField || '') + '" />' +
@@ -3653,6 +3719,26 @@ function renderTemplateWizard() {
       const selected = await invoke('plugin:dialog|open', { options: { title: '选择包含关键字的 Excel 文件' } });
       if (selected) { a.sourceFile = selected; renderTemplateWizard(); }
     });
+  } else if (s.type === 'aggInput') {
+    // 聚合字段：求和 / 去重 / 合计（三个都可留空）
+    ['sumFields', 'distinctFields', 'totalFields'].forEach(k => {
+      const el = document.getElementById('tpl-wiz-' + k.replace(/([A-Z])/g, '-$1').toLowerCase());
+      if (el) el.addEventListener('input', () => { a[k] = el.value; });
+    });
+  } else if (s.type === 'link') {
+    // 关联校验（可选）：源文件列 / 目标列 / 阈值，全部留空则跳过
+    const ls = document.getElementById('tpl-wiz-link-source');
+    const lt = document.getElementById('tpl-wiz-link-target');
+    const th = document.getElementById('tpl-wiz-link-threshold');
+    if (ls) ls.addEventListener('input', () => { a.linkSourceCol = ls.value; });
+    if (lt) lt.addEventListener('input', () => { a.linkTargetCol = lt.value; });
+    if (th) th.addEventListener('input', () => { a.linkThreshold = th.value; });
+  } else if (s.type === 'scope') {
+    // 搜索范围（可选）：指定列 / 指定表，留空则搜索全部
+    const sc = document.getElementById('tpl-wiz-search-cols');
+    const ss = document.getElementById('tpl-wiz-search-sheets');
+    if (sc) sc.addEventListener('input', () => { a.searchCols = sc.value; });
+    if (ss) ss.addEventListener('input', () => { a.searchSheets = ss.value; });
   } else if (s.type === 'filter') {
     const f = document.getElementById('tpl-wiz-filter-field');
     const v = document.getElementById('tpl-wiz-filter-value');
